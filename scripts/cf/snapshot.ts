@@ -47,6 +47,9 @@ export function bundledJournalHash(files: Readonly<Record<string, string>> = FIX
   }));
 }
 
+/** The snapshot format version this commit restores (packages/db SNAPSHOT_VERSION). */
+export const snapshotFormatVersion = (): number => need<number>("SNAPSHOT_VERSION");
+
 function vaultKey(deploy: boolean): { key: string; fingerprint: string } {
   if (deploy) {
     const key = readEnvValue(CF_SECRETS_FILE, "WEFT_VAULT_KEY");
@@ -106,6 +109,8 @@ async function main(argv: string[]): Promise<void> {
   }
   // The journal hash this commit's bundled migrations restore under (pnpm cf:build checks a reused snapshot against it).
   if (argv.includes("--journal-hash")) { console.log(bundledJournalHash()); return; }
+  // The snapshot format version this commit's restore accepts (beginRestore throws on any other).
+  if (argv.includes("--snapshot-version")) { console.log(snapshotFormatVersion()); return; }
   const deploy = argv.includes("--deploy");
   // Fail before seeding when cf1's snapshot code is not here.
   const openDurableEmulator = need<(o: { path: string }) => unknown>("openDurableEmulator");

@@ -278,7 +278,7 @@ These must show:
    ```
 3. `pnpm cf:resources` (read-only billing check before and after; stops on any change).
 4. Generate secrets into `~/Developer/projects/.weft.cf.secrets.env` (mode 600) and install them with `scripts/cf/put-secret.sh`.
-5. `pnpm cf:deploy`, then the deployed transaction conformance route on the scratch `conformance` CompanyDO. Any failure means `wrangler rollback` for both scripts.
+5. The first deploy under the snapshot guard: `with-cf.sh pnpm cf:deploy record fcd265e1beb22381 d68ad88`, `pnpm cf:build --deploy-snapshot`, then `with-cf.sh pnpm cf:deploy --new-snapshot` (design 9.2 step 4); a later code-only deploy is `pnpm cf:build --reuse-deployed`, then `with-cf.sh pnpm cf:deploy`. Then the deployed transaction conformance route on the scratch `conformance` CompanyDO. Any failure means `with-cf.sh pnpm cf:deploy rollback <weft-core version> <weft version>`, which also puts the earlier snapshot back in KV and in the deploy record. After the smoke run, `with-cf.sh pnpm cf:deploy rotate WEFT_PROXY_SECRET` (design 10).
 6. `POST /api/_admin/provision` for UTC day 1 (showcase, `slot-smoke`, `slot-1`); days 2 and 3 follow under the Lobby's restore budget.
 7. Run the deployed checks:
    ```

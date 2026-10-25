@@ -62,14 +62,19 @@ export function deployConfigs(o: { resources: CfResources | null; accountId?: st
 interface Observability { enabled?: boolean; head_sampling_rate?: number; logs?: { enabled?: boolean; head_sampling_rate?: number; invocation_logs?: boolean } }
 
 /** Why a rendered config would store request headers in Workers Logs (empty when it would not, design 10). An
- * invocation log keeps the whole incoming request, headers included, and wrangler turns it on unless
- * observability.logs.invocation_logs is false; a logs block without its own sampling rate samples at 1. */
+ * invocation log keeps the whole incoming request, headers included, and Cloudflare turns it on unless
+ * observability.logs.invocation_logs is false. Logs are on when observability.enabled or observability.logs.enabled
+ * is true (wrangler reads either alone as on), so both forms are checked. A logs block without its own sampling rate
+ * samples at 1: it must repeat the top-level rate, or set one when there is no top-level rate. */
 export function observabilityProblems(name: WorkerName, cfg: Record<string, unknown>): string[] {
   const o = cfg.observability as Observability | undefined;
-  if (!o?.enabled) return [];
+  if (o?.enabled !== true && o?.logs?.enabled !== true) return [];
   const out: string[] = [];
   if (o.logs?.invocation_logs !== false) out.push(`${name}: observability.logs.invocation_logs is not false, so Workers Logs would store every request's headers`);
-  if (o.logs && o.logs.head_sampling_rate !== o.head_sampling_rate) out.push(`${name}: observability.logs.head_sampling_rate differs from observability.head_sampling_rate`);
+  if (o.logs) {
+    if (o.head_sampling_rate !== undefined && o.logs.head_sampling_rate !== o.head_sampling_rate) out.push(`${name}: observability.logs.head_sampling_rate differs from observability.head_sampling_rate`);
+    else if (o.head_sampling_rate === undefined && typeof o.logs.head_sampling_rate !== "number") out.push(`${name}: observability.logs sets no head_sampling_rate and there is no top-level one, so every request is logged`);
+  }
   return out;
 }
 

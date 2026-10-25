@@ -231,18 +231,32 @@ const SCENARIO_CHECKS: Check[] = [
 export const SMOKE_RECEIPT = { file: join(REPO_ROOT, "scripts/cf/smoke-receipt.png"), merchant: "Smoke Cafe", totalCents: 1062, date: "2026-10-20" } as const;
 
 type ReceiptExtractView = { totalCents: number; date: string; merchant?: string };
-export interface ExpenseOcrView { receiptExtract: ReceiptExtractView | null; trail?: { command: string }[] }
-export type OcrVerdict = { state: "waiting" } | { state: "unreadable" } | { state: "read"; extract: ReceiptExtractView };
+export interface ExpenseOcrView { receiptExtract: ReceiptExtractView | null; trail?: { command: string; summary?: string }[] }
+/** unreadable: the write-back is in the trail with no extract. failedRead: the OCR read itself failed (the write-back
+ * carried no extract at all, so its summary ends in "(unreadable)"), rather than the model answering with no total or
+ * date. */
+export type OcrVerdict = { state: "waiting" } | { state: "unreadable"; failedRead: boolean; summary: string | null } | { state: "read"; extract: ReceiptExtractView };
 
 /**
  * One read of GET /v1/expenses/:id for the OCR check. The extract appears once the weft-jobs consumer wrote it back
  * with a total and a date. When the write-back is already in the expense's trail but there is still no extract, the
- * model read neither from the receipt: the check fails then, not after its 60 s.
+ * check fails then, not after its 60 s, and the write-back's summary says which way: "attached (unreadable)" when the
+ * read failed (the Images binding could not prepare the upload, or the reply held no JSON) and the job wrote back no
+ * extract, plain "attached" when the model answered but read no total or date.
  */
 export function receiptOcrVerdict(x: ExpenseOcrView): OcrVerdict {
   if (x.receiptExtract) return { state: "read", extract: x.receiptExtract };
-  if ((x.trail ?? []).some((a) => a.command === HIDDEN_SERVICE_COMMANDS.receiptExtract)) return { state: "unreadable" };
+  const wb = (x.trail ?? []).find((a) => a.command === HIDDEN_SERVICE_COMMANDS.receiptExtract);
+  if (wb) return { state: "unreadable", failedRead: /\(unreadable\)\s*$/.test(wb.summary ?? ""), summary: wb.summary ?? null };
   return { state: "waiting" };
+}
+
+/** The OCR check's failure line for an extract that was attached without a total and a date. */
+export function receiptOcrFailure(id: string, v: Extract<OcrVerdict, { state: "unreadable" }>): string {
+  if (v.failedRead) {
+    return `${id}: the OCR read itself failed, so the job wrote back no extract ("${v.summary}"): the Images binding could not prepare the upload or the model's reply held no JSON; the job's outcome in D1 weft-ops jobs (attached:<code>) says which`;
+  }
+  return `${id}: the extract was attached but the model read no total or date from the receipt (${SMOKE_RECEIPT.file})`;
 }
 
 /** Where the extract differs from what the receipt prints (a note, not a failure: the model's reading may vary). */
@@ -255,6 +269,15 @@ export function receiptOcrMismatches(x: ReceiptExtractView): string[] {
 
 /** Who the smoke's raw requests act as: Dana, the admin persona frontFetch sends on every other smoke call. */
 export const SMOKE_PRINCIPAL = "usr_dana";
+
+/**
+ * The headers of the smoke's hosted PDF request. The route reads the document as the request's x-weft-principal, as
+ * the web's PDF button sends it; without one it answers PRINCIPAL_REQUIRED (before 2026-10-24, the app's bare 401).
+ * The smoke signature covers the method and path only.
+ */
+export async function pdfRequestHeaders(sign: Pick<Signers, "smoke">, path: string): Promise<Record<string, string>> {
+  return { "x-weft-smoke": await sign.smoke("GET", path), "x-weft-principal": SMOKE_PRINCIPAL };
+}
 
 const EXTRAS: Check[] = [
   {
@@ -270,7 +293,8 @@ const EXTRAS: Check[] = [
       const id = r.body!.data!.expense_id;
       const t0 = Date.now();
       const v = receiptOcrVerdict(await until("the receipt's OCR extract", () => e.smoke.get<ExpenseOcrView>(`/api/v1/expenses/${id}`), (x) => receiptOcrVerdict(x).state !== "waiting", 60_000, 1000));
-      if (v.state !== "read") throw new Error(`${id}: the extract was attached but the model read no total or date from the receipt (${SMOKE_RECEIPT.file})`);
+      if (v.state === "unreadable") throw new Error(receiptOcrFailure(id, v));
+      if (v.state !== "read") throw new Error(`${id}: no OCR verdict`);
       const x = v.extract;
       const off = receiptOcrMismatches(x);
       return `${id}'s receipt has an OCR extract after ${((Date.now() - t0) / 1000).toFixed(1)} s (within 60 s): ${x.merchant ?? "no merchant"}, ${x.totalCents} cents, ${x.date}${off.length ? `; note: ${off.join("; ")}` : ""}`;
@@ -283,9 +307,7 @@ const EXTRAS: Check[] = [
       const offer = await e.smoke.get<{ id: string; documentId: string | null }>("/api/v1/offers/offr_0004");
       ensure(offer.documentId, "offr_0004 has no documentId");
       const path = `/api/_hosted/pdf/offer_letter/${offer.documentId}`;
-      // The route reads the document as the request's x-weft-principal, as the web's PDF button sends it; without one
-      // the app's own auth answers 401. The smoke signature covers the method and path only.
-      const headers = async () => ({ "x-weft-smoke": await e.sign.smoke("GET", path), "x-weft-principal": SMOKE_PRINCIPAL });
+      const headers = () => pdfRequestHeaders(e.sign, path);
       const t0 = Date.now();
       let first: Response | null = null;
       for (;;) {

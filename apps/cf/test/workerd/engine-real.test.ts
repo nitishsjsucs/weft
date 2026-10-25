@@ -22,7 +22,7 @@ import { ROUTES } from "../../../../packages/contracts/src/api";
 import { DO_NAMES, MAX_FETCHES_PER_ALARM, type SeedIndexProgress } from "../../src/shared/contracts";
 import { exportObjectKey } from "../../src/extras/queues";
 import { Harness, ORIGIN } from "../support/harness";
-import { receiptOcrVerdict, SMOKE_RECEIPT, type ExpenseOcrView } from "../../../../scripts/cf/smoke";
+import { pdfRequestHeaders, receiptOcrVerdict, SMOKE_RECEIPT, type ExpenseOcrView } from "../../../../scripts/cf/smoke";
 import { MANIFEST_FILE as manifestFile, realEngine, realEngineProblems, skipReason } from "../support/real-engine";
 import { DELTA_RESET_SQL_MEMORY_BASELINE_ROWS, DELTA_RESET_SQL_MEMORY_MAX_ROWS } from "../../../../packages/db/test-workerd/flows";
 
@@ -432,6 +432,11 @@ describe.skipIf(!realEngine.run)("real engine in workerd", () => {
     };
     expect(await as("usr_dana")).toEqual({ status: 404, body: { _tag: "NotFound", message: "No paycheck doc_0001" } });
     expect(await as(undefined)).toMatchObject({ status: 401, body: { code: "PRINCIPAL_REQUIRED" } });
+    // The deployed smoke's own request (extras.offer-pdf builds it with pdfRequestHeaders) names its principal itself:
+    // sent with no principal from the harness, it reads the document instead of answering PRINCIPAL_REQUIRED.
+    const sign = { smoke: async (method: string, p: string) => (await h.smokeHeaders(p, method))["x-weft-smoke"]! };
+    const r = await h.fetch(path, { headers: await pdfRequestHeaders(sign, path) }, { origin: null, ip: `192.0.2.${(ipSeq++ % 200) + 20}` });
+    expect({ status: r.status, body: await r.json() }).toEqual({ status: 404, body: { _tag: "NotFound", message: "No paycheck doc_0001" } });
   });
 
   it("stores a receipt the model reads nothing from as unreadable, which the API shows as no extract and the smoke fails at once", async () => {
@@ -450,7 +455,8 @@ describe.skipIf(!realEngine.run)("real engine in workerd", () => {
     expect(JSON.parse(row.j!)).toMatchObject({ totalCents: null, date: null, merchant: null, read: true, source: "ocr" });
     const detail = (await smokeJson<ExpenseOcrView>(`/api/v1/expenses/${id}`)).body;
     expect(detail.receiptExtract).toBeNull();
-    expect(receiptOcrVerdict(detail)).toEqual({ state: "unreadable" });
+    // The model answered (with nulls), so the smoke blames the reading, not the OCR read.
+    expect(receiptOcrVerdict(detail)).toEqual({ state: "unreadable", failedRead: false, summary: `Receipt extract for ${id}: attached` });
   }, 120_000);
 
   it("runs weft-core's deployed cron handler: the Lobby sweep, then a parked job that is due goes back to its queue and runs", async () => {

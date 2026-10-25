@@ -1,5 +1,6 @@
 // The cf scripts' logic without the network (design 9.1 to 9.4 and 10): config rendering, idempotent resources with a
 // read-only billing check, the build's size limits and import scan, the deploy refusals, and the budget findings.
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -14,14 +15,14 @@ import { scanImports } from "../../../../scripts/cf/lib/import-scan";
 import { SNAPSHOT_STAND_INS, withSnapshotStandIns } from "../../../../scripts/cf/lib/core-scan";
 import { ensureResources, NAMES } from "../../../../scripts/cf/resources";
 import { buildDeployable, DEPLOY_ORIGIN, filesWithTestSitekey, parseUploadSize, sizeProblems, snapshotRef, TURNSTILE_TEST_SITEKEY, webBuildEnv, type BuildRecord } from "../../../../scripts/cf/build";
-import { FULL_RESTORE_ROWS, loadSnapshot, readDeployed, recordDeploy, snapshotChangeRefusal, SNAPSHOT_FILES, storedIds, storeIgnoredProblem, storeSnapshot, type DeployRecord } from "../../../../scripts/cf/lib/snapshot-store";
+import { deployRecordWarning, FULL_RESTORE_ROWS, loadSnapshot, readDeployed, readHistory, recordDeploy, rollbackTarget, snapshotChangeRefusal, SNAPSHOT_FILES, storedIds, storeIgnoredProblem, storeSnapshot, type DeployRecord } from "../../../../scripts/cf/lib/snapshot-store";
 import { TURNSTILE_TEST_SITEKEY as WEB_TEST_SITEKEY } from "../../../web/src/lib/hosted/flags";
-import { deployConfigRefusals, deployRefusals, recordDeployed } from "../../../../scripts/cf/deploy";
+import { deployConfigRefusals, deployRefusals, parseKvSnapshotRead, recordDeployed, rollbackArgs, rotationProblem } from "../../../../scripts/cf/deploy";
 import { summarize, type BudgetData } from "../../../../scripts/cf/budget";
 import { snapshotId, snapshotMemoryProblem, unrevokedSeedKeys, vaultFingerprint } from "../../../../scripts/cf/snapshot";
 import { deferredWorlds, devVars, poolRestoreProblem, portInUse, turnstileVerifyUrl } from "../../../../scripts/cf/dev";
 import { REPO } from "../support/config-files";
-import { receiptOcrMismatches, receiptOcrVerdict, SMOKE_RECEIPT } from "../../../../scripts/cf/smoke";
+import { pdfRequestHeaders, receiptOcrFailure, receiptOcrMismatches, receiptOcrVerdict, SMOKE_PRINCIPAL, SMOKE_RECEIPT } from "../../../../scripts/cf/smoke";
 import { FAKE_OCR_MIN_EDGE_PX, fakeReceiptReply } from "../support/fake-ocr";
 import { imageSize, sniff, toBase64 } from "../../../../packages/cf-extras/src/bytes";
 import { normalizeReceipt } from "../../../../packages/cf-extras/src/ocr";
@@ -87,6 +88,14 @@ describe("config rendering", () => {
     expect(observabilityProblems("front", { observability: { enabled: true, head_sampling_rate: 0.2 } })).toEqual(["front: observability.logs.invocation_logs is not false, so Workers Logs would store every request's headers"]);
     expect(observabilityProblems("core", { observability: { enabled: true, head_sampling_rate: 0.5, logs: { enabled: true, invocation_logs: false } } })).toEqual(["core: observability.logs.head_sampling_rate differs from observability.head_sampling_rate"]);
     expect(observabilityProblems("core", { observability: { enabled: false } })).toEqual([]);
+    expect(observabilityProblems("core", { observability: { logs: { enabled: false } } })).toEqual([]);
+    // logs.enabled alone turns Workers Logs on (wrangler reads either flag as on), so the nested form is checked too.
+    expect(observabilityProblems("front", { observability: { logs: { enabled: true } } })).toEqual([
+      "front: observability.logs.invocation_logs is not false, so Workers Logs would store every request's headers",
+      "front: observability.logs sets no head_sampling_rate and there is no top-level one, so every request is logged",
+    ]);
+    expect(observabilityProblems("core", { observability: { enabled: false, logs: { enabled: true, invocation_logs: true, head_sampling_rate: 0.2 } } })).toEqual(["core: observability.logs.invocation_logs is not false, so Workers Logs would store every request's headers"]);
+    expect(observabilityProblems("core", { observability: { logs: { enabled: true, invocation_logs: false, head_sampling_rate: 0.2 } } })).toEqual([]);
     // cf:deploy reads the build's rendered configs and refuses invocation logs.
     const appsCf = join(dir, "deploy-cfg");
     mkdirSync(appsCf, { recursive: true });
@@ -95,6 +104,8 @@ describe("config rendering", () => {
     expect(deployConfigRefusals(appsCf)).toEqual([]);
     writeDeployConfigs({ ...rendered, front: { ...rendered.front, observability: { enabled: true, head_sampling_rate: 0.2 } } }, "deploy", appsCf);
     expect(deployConfigRefusals(appsCf)).toEqual(["front: observability.logs.invocation_logs is not false, so Workers Logs would store every request's headers"]);
+    writeDeployConfigs({ ...rendered, core: { ...rendered.core, observability: { logs: { enabled: true, head_sampling_rate: 0.2 } } } }, "deploy", appsCf);
+    expect(deployConfigRefusals(appsCf)).toEqual(["core: observability.logs.invocation_logs is not false, so Workers Logs would store every request's headers"]);
   });
 
   it("counts the credential shapes in Workers Logs events, a v1. session, grant or ctx token among them", () => {
@@ -390,34 +401,49 @@ describe("the sealed snapshot store (cf:build and cf:deploy)", () => {
     writeFileSync(join(bad.dir, "manifest.json"), JSON.stringify({ ...m, digest: "edited" }));
     expect(() => storeSnapshot(bad.dir, { store })).toThrow(/does not recompute/);
     expect(storedIds(store)).toEqual([]);
-    // The default store is gitignored; a directory in the repo that is not ignored is refused before anything is written.
-    expect(storeIgnoredProblem(join(REPO, ".scratch/snapshots"), REPO)).toBeNull();
-    expect(storeIgnoredProblem(join(dir, "anywhere"), REPO)).toBeNull();
+    // A gitignored directory in this repo, or one in no git work tree, may hold snapshots; a directory in this repo
+    // that is not ignored is refused before anything is written.
+    expect(storeIgnoredProblem(join(REPO, ".scratch/snapshots"))).toBeNull();
+    expect(storeIgnoredProblem(join(dir, "anywhere", "deeper"))).toBeNull();
     const tracked = join(REPO, "scripts/cf/snapshot-store-test");
-    expect(storeIgnoredProblem(tracked, REPO)).toMatch(/not gitignored/);
-    expect(() => storeSnapshot(sealed("c").dir, { store: tracked, repoRoot: REPO })).toThrow(/not gitignored/);
+    expect(storeIgnoredProblem(tracked)).toMatch(/not gitignored/);
+    expect(() => storeSnapshot(sealed("c").dir, { store: tracked })).toThrow(/not gitignored/);
     expect(existsSync(tracked)).toBe(false);
+    // So is one in another checkout (WEFT_CF_SNAPSHOT_STORE pointed at the main checkout, say), checked in that work
+    // tree: before 2026-10-25 anything outside this repo passed, and a `git add -A` there would commit the ciphertext.
+    const other = join(dir, "other-checkout");
+    mkdirSync(other, { recursive: true });
+    execFileSync("git", ["init", "-q", other]);
+    const there = join(other, "cf-snapshots");
+    expect(storeIgnoredProblem(there)).toMatch(/inside the git work tree .*other-checkout and not gitignored there/);
+    expect(() => storeSnapshot(sealed("d").dir, { store: there })).toThrow(/not gitignored there/);
+    expect(existsSync(there)).toBe(false);
+    writeFileSync(join(other, ".gitignore"), "cf-snapshots/\n");
+    expect(storeIgnoredProblem(there)).toBeNull();
   });
 
   it("reuses a stored snapshot by id or directory only when every file, the id, the key and the journal hash hold", () => {
     const store = join(dir, "store-3");
     const a = sealed("reuse");
     const { dir: storedDir } = storeSnapshot(a.dir, { store });
-    expect(loadSnapshot(a.id, { store, journalHash: J })).toEqual({ id: a.id, dir: storedDir, sealed: true });
-    expect(loadSnapshot(storedDir, { store, journalHash: J })).toMatchObject({ id: a.id, sealed: true });
+    const V = 1;
+    expect(loadSnapshot(a.id, { store, journalHash: J, snapshotVersion: V })).toEqual({ id: a.id, dir: storedDir, sealed: true });
+    expect(loadSnapshot(storedDir, { store, journalHash: J, snapshotVersion: V })).toMatchObject({ id: a.id, sealed: true });
     // The older form: a directory of the four files without a seal (as .scratch/snapshot-f66999a3 is).
     const loose = sealed("loose");
-    expect(loadSnapshot(loose.dir, { store, journalHash: J })).toEqual({ id: loose.id, dir: loose.dir, sealed: false });
-    expect(() => loadSnapshot("0123456789abcdef", { store, journalHash: J })).toThrow(new RegExp(`not in the store .*stored: ${a.id}`));
+    expect(loadSnapshot(loose.dir, { store, journalHash: J, snapshotVersion: V })).toEqual({ id: loose.id, dir: loose.dir, sealed: false });
+    expect(() => loadSnapshot("0123456789abcdef", { store, journalHash: J, snapshotVersion: V })).toThrow(new RegExp(`not in the store .*stored: ${a.id}`));
     // A migration since the snapshot was built: a code-only redeploy is refused.
-    expect(() => loadSnapshot(a.id, { store, journalHash: "b".repeat(64) })).toThrow(/journal hash .*a migration in between/);
-    expect(() => loadSnapshot(sealed("lk", { fingerprint: "local:fp_0123456789ab" }).dir, { store, journalHash: J })).toThrow(/local vault key/);
+    expect(() => loadSnapshot(a.id, { store, journalHash: "b".repeat(64), snapshotVersion: V })).toThrow(/journal hash .*a migration in between/);
+    // A commit that bumps packages/db SNAPSHOT_VERSION without a migration: the restore would refuse the old format.
+    expect(() => loadSnapshot(a.id, { store, journalHash: J, snapshotVersion: 2 })).toThrow(/format version 1, and this commit restores only version 2 .*build a new snapshot/);
+    expect(() => loadSnapshot(sealed("lk", { fingerprint: "local:fp_0123456789ab" }).dir, { store, journalHash: J, snapshotVersion: V })).toThrow(/local vault key/);
     const gone = sealed("gone");
     rmSync(join(gone.dir, "seed-rows.json.gz"));
-    expect(() => loadSnapshot(gone.dir, { store, journalHash: J })).toThrow(/has no seed-rows\.json\.gz/);
+    expect(() => loadSnapshot(gone.dir, { store, journalHash: J, snapshotVersion: V })).toThrow(/has no seed-rows\.json\.gz/);
     // A byte changed after it was stored.
     writeFileSync(join(storedDir, "snapshot-rich.sql.gz"), "flipped");
-    expect(() => loadSnapshot(a.id, { store, journalHash: J })).toThrow(/snapshot-rich\.sql\.gz no longer match/);
+    expect(() => loadSnapshot(a.id, { store, journalHash: J, snapshotVersion: V })).toThrow(/snapshot-rich\.sql\.gz no longer match/);
   });
 
   it("picks the snapshot to reuse from the flags and the deploy record", () => {
@@ -430,30 +456,86 @@ describe("the sealed snapshot store (cf:build and cf:deploy)", () => {
     expect(() => snapshotRef({ from: "x", reuseDeployed: true, deploySnapshot: false }, deployed)).toThrow(/not both/);
   });
 
-  it("refuses to change the deployed snapshot without --new-snapshot, and records each deploy", () => {
+  it("refuses to change the live KV snapshot without --new-snapshot, and records each deploy", () => {
     const deployed: DeployRecord = { sha: "d68ad880e6c8aaaa", snapshotId: "fcd265e1beb22381", vaultKeyFingerprint: "fp_f08504db2046", buildDir: "/b", deployedAt: "2026-10-25T03:20:00Z" };
-    expect(snapshotChangeRefusal("fcd265e1beb22381", deployed, { newSnapshot: false })).toBeNull();
-    const other = snapshotChangeRefusal("26e43049f3ba15af", deployed, { newSnapshot: false })!;
-    expect(other).toContain("26e43049f3ba15af");
-    expect(other).toContain("fcd265e1beb22381 is deployed");
+    const O = "fcd265e1beb22381", N = "26e43049f3ba15af";
+    const no = { newSnapshot: false };
+    expect(snapshotChangeRefusal(O, { live: O, deployed, stored: [O] }, no)).toBeNull();
+    const other = snapshotChangeRefusal(N, { live: O, deployed, stored: [O] }, no)!;
+    expect(other).toContain(`the build carries snapshot ${N}, and KV snapshot.version is ${O}`);
     expect(other).toContain(`${FULL_RESTORE_ROWS.toLocaleString("en-US")} Durable Object rows`);
-    expect(other).toContain("--reuse-deployed");
-    expect(snapshotChangeRefusal("26e43049f3ba15af", deployed, { newSnapshot: true })).toBeNull();
-    expect(snapshotChangeRefusal("26e43049f3ba15af", null, { newSnapshot: false })).toMatch(/nothing records which snapshot is deployed/);
-    expect(snapshotChangeRefusal("26e43049f3ba15af", null, { newSnapshot: true })).toBeNull();
+    expect(other).toContain("pnpm cf:build --reuse-deployed");
+    expect(snapshotChangeRefusal(N, { live: O, deployed, stored: [O] }, { newSnapshot: true })).toBeNull();
+    // A manual KV rollback to O left deployed.json naming N: a --reuse-deployed build of N matches the record but not
+    // KV, and is refused (before 2026-10-25 it passed and KV flipped back to N unasked). The way out reuses O itself.
+    const stale = { ...deployed, snapshotId: N };
+    const flip = snapshotChangeRefusal(N, { live: O, deployed: stale, stored: [O, N] }, no)!;
+    expect(flip).toContain(`KV snapshot.version is ${O}`);
+    expect(flip).toContain(`pnpm cf:build --snapshot-from ${O}`);
+    expect(flip).not.toContain("--reuse-deployed");
+    expect(deployRecordWarning(O, stale)).toMatch(new RegExp(`names snapshot ${N} .*KV snapshot.version is ${O}: the record is stale`));
+    expect(deployRecordWarning(O, deployed)).toBeNull();
+    expect(deployRecordWarning(O, null)).toMatch(/nothing records which snapshot is deployed/);
+    expect(deployRecordWarning(null, deployed)).toBeNull();
+    // KV holds what the record says even when the record is stale or missing: a code-only deploy passes.
+    expect(snapshotChangeRefusal(O, { live: O, deployed: stale, stored: [] }, no)).toBeNull();
+    expect(snapshotChangeRefusal(O, { live: O, deployed: null, stored: [] }, no)).toBeNull();
+    // The live snapshot's files are in no store (fcd265e1's, wiped on 2026-10-24): --reuse-deployed cannot work, so it
+    // is not offered, and --new-snapshot is the only way through.
+    const lost = snapshotChangeRefusal(N, { live: O, deployed, stored: [N] }, no)!;
+    expect(lost).toMatch(new RegExp(`Snapshot ${O}'s files are not in the snapshot store .*a code-only deploy is not possible: pass --new-snapshot`));
+    expect(lost).not.toContain("--reuse-deployed");
+    expect(snapshotChangeRefusal(N, { live: null, deployed: null, stored: [] }, no)).toMatch(/KV snapshot.version is not set, so shipping snapshot .* sets it/);
+    expect(snapshotChangeRefusal(N, { live: null, deployed: null, stored: [] }, { newSnapshot: true })).toBeNull();
+    // What `wrangler kv key get` answered: an id, a 404 (the key is not set), or a failure the gate never guesses past.
+    expect(parseKvSnapshotRead({ status: 0, stdout: `${O}`, stderr: "" })).toBe(O);
+    expect(parseKvSnapshotRead({ status: 1, stdout: "", stderr: "X [ERROR] Failed to fetch https://api.cloudflare.com/client/v4/accounts/a/storage/kv/namespaces/n/values/snapshot.version - 404: Not Found" })).toBeNull();
+    expect(() => parseKvSnapshotRead({ status: 1, stdout: "", stderr: "X [ERROR] Authentication error [code: 10000]" })).toThrow(/could not read KV snapshot.version: .*Authentication error/);
+    expect(() => parseKvSnapshotRead({ status: 0, stdout: "placeholder", stderr: "" })).toThrow(/not a 16-hex snapshot id/);
     const file = join(dir, "cf-deploy", "deployed.json");
     expect(readDeployed(file)).toBeNull();
     recordDeploy(deployed, { file });
-    recordDeploy({ ...deployed, snapshotId: "26e43049f3ba15af", deployedAt: "2026-10-26T00:00:00Z" }, { file });
-    expect(readDeployed(file)).toMatchObject({ snapshotId: "26e43049f3ba15af" });
+    recordDeploy({ ...deployed, snapshotId: N, deployedAt: "2026-10-26T00:00:00Z" }, { file });
+    expect(readDeployed(file)).toMatchObject({ snapshotId: N });
     const lines = readFileSync(join(dir, "cf-deploy", "history.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as DeployRecord);
-    expect(lines.map((l) => l.snapshotId)).toEqual(["fcd265e1beb22381", "26e43049f3ba15af"]);
+    expect(lines.map((l) => l.snapshotId)).toEqual([O, N]);
+    expect(readHistory(join(dir, "cf-deploy", "history.jsonl")).map((l) => l.snapshotId)).toEqual([O, N]);
     expect(mode(file)).toBe(0o600);
-    // A deploy made before the record existed is recorded by hand, with no account call.
+    // A deploy made before the record existed is recorded by hand, and only with the id KV holds: a mistyped id never
+    // becomes the record a later --reuse-deployed or rollback trusts.
     const boot = join(dir, "cf-deploy-2", "deployed.json");
-    expect(recordDeployed(["fcd265e1beb22381", "d68ad880e6c8"], boot)).toContain("recorded snapshot fcd265e1beb22381");
-    expect(readDeployed(boot)).toMatchObject({ snapshotId: "fcd265e1beb22381", sha: "d68ad880e6c8" });
-    expect(() => recordDeployed(["fcd265e1", "d68ad880e6c8"], boot)).toThrow(/usage/);
+    expect(recordDeployed([O, "d68ad880e6c8"], { live: O, file: boot })).toContain(`recorded snapshot ${O}`);
+    expect(readDeployed(boot)).toMatchObject({ snapshotId: O, sha: "d68ad880e6c8", via: "record" });
+    expect(() => recordDeployed([N, "d68ad880e6c8"], { live: O, file: boot })).toThrow(new RegExp(`holds ${O}, not ${N}`));
+    expect(() => recordDeployed([O, "d68ad880e6c8"], { live: null, file: boot })).toThrow(/is not set/);
+    expect(() => recordDeployed(["fcd265e1", "d68ad880e6c8"], { live: O, file: boot })).toThrow(/usage/);
+  });
+
+  it("rolls back to the snapshot the earlier deploy set, and refuses when nothing says which that is", () => {
+    const rec = (snapshotId: string, sha: string, via?: DeployRecord["via"]): DeployRecord => ({ sha, snapshotId, vaultKeyFingerprint: null, buildDir: "", deployedAt: "t", ...(via ? { via } : {}) });
+    const O = rec("fcd265e1beb22381", "d68ad880e6c8", "record"), X = rec("0123456789abcdef", "9d608de00000");
+    // Tomorrow's deploy of X fails conformance: the rollback puts O back in KV and in deployed.json, so the rolled-back
+    // weft-core's restores match KV (no restore loop) and the next --reuse-deployed build carries O, not X.
+    expect(rollbackTarget([O, X], null)).toBe(O);
+    expect(() => rollbackTarget([X], null)).toThrow(/no deploy before the current one.*pass --snapshot <id>/);
+    expect(() => rollbackTarget([], null)).toThrow(/pass --snapshot <id>/);
+    expect(() => rollbackTarget([O, X, { ...O, via: "rollback" }], null)).toThrow(/itself a rollback.*pass --snapshot <id>/);
+    expect(rollbackTarget([O, X], "fcd265e1beb22381")).toBe(O);
+    expect(rollbackTarget([X], "fcd265e1beb22381")).toMatchObject({ snapshotId: "fcd265e1beb22381", sha: "unknown" });
+    expect(() => rollbackTarget([O, X], "fcd265e1")).toThrow(/16-hex/);
+    expect(rollbackArgs(["c1", "f1"])).toEqual({ core: "c1", front: "f1", snapshot: null });
+    expect(rollbackArgs(["c1", "--snapshot", "fcd265e1beb22381", "f1"])).toEqual({ core: "c1", front: "f1", snapshot: "fcd265e1beb22381" });
+    expect(() => rollbackArgs(["c1"])).toThrow(/usage/);
+  });
+
+  it("rotates one generated secret, never the vault key or a secret made elsewhere", () => {
+    expect(rotationProblem("WEFT_PROXY_SECRET")).toBeNull();
+    expect(rotationProblem("WEFT_CTX_SECRET")).toBeNull();
+    expect(rotationProblem("WEFT_VAULT_KEY")).toMatch(/seals every stored snapshot/);
+    expect(rotationProblem("TURNSTILE_SECRET")).toMatch(/not generated here/);
+    expect(rotationProblem("OPENAI_API_KEY")).toMatch(/not generated here/);
+    expect(rotationProblem(undefined)).toMatch(/usage: .*WEFT_PROXY_SECRET/);
+    expect(rotationProblem(undefined)).not.toMatch(/WEFT_VAULT_KEY/);
   });
 });
 
@@ -480,11 +562,33 @@ describe("pnpm cf:smoke", () => {
     const writeBack = { command: "expenses.attach_receipt_extract" };
     expect(receiptOcrVerdict({ receiptExtract: null, trail: [{ command: "expenses.submit" }] })).toEqual({ state: "waiting" });
     expect(receiptOcrVerdict({ receiptExtract: null })).toEqual({ state: "waiting" });
-    expect(receiptOcrVerdict({ receiptExtract: null, trail: [{ command: "expenses.submit" }, writeBack] })).toEqual({ state: "unreadable" });
+    expect(receiptOcrVerdict({ receiptExtract: null, trail: [{ command: "expenses.submit" }, writeBack] })).toEqual({ state: "unreadable", failedRead: false, summary: null });
     const read = { totalCents: 1062, date: "2026-10-20", merchant: "Smoke Cafe" };
     expect(receiptOcrVerdict({ receiptExtract: read, trail: [writeBack] })).toEqual({ state: "read", extract: read });
     expect(receiptOcrMismatches(read)).toEqual([]);
     expect(receiptOcrMismatches({ totalCents: 1026, date: "2026-10-02" })).toEqual(["total 1026 cents, the receipt prints 1062", "date 2026-10-02, the receipt prints 2026-10-20"]);
+  });
+
+  it("tells a failed OCR read (no extract written back) from a model that read no total or date", () => {
+    // attachReceiptExtract's summary: "(unreadable)" only when the job wrote back no extract, as after OCR_UNSUPPORTED
+    // (the Images binding could not prepare the upload) or OCR_UNREADABLE (the reply held no JSON).
+    const failed = receiptOcrVerdict({ receiptExtract: null, trail: [{ command: "expenses.attach_receipt_extract", summary: "Receipt extract for exp_0042: attached (unreadable)" }] });
+    expect(failed).toEqual({ state: "unreadable", failedRead: true, summary: "Receipt extract for exp_0042: attached (unreadable)" });
+    const failLine = receiptOcrFailure("exp_0042", failed as Extract<typeof failed, { state: "unreadable" }>);
+    expect(failLine).toMatch(/the OCR read itself failed.*Images binding.*reply held no JSON.*D1 weft-ops jobs \(attached:<code>\)/);
+    expect(failLine).not.toMatch(/the model read no total or date/);
+    const blank = receiptOcrVerdict({ receiptExtract: null, trail: [{ command: "expenses.attach_receipt_extract", summary: "Receipt extract for exp_0042: attached" }] });
+    expect(blank).toEqual({ state: "unreadable", failedRead: false, summary: "Receipt extract for exp_0042: attached" });
+    expect(receiptOcrFailure("exp_0042", blank as Extract<typeof blank, { state: "unreadable" }>)).toMatch(/the model read no total or date from the receipt/);
+  });
+
+  it("sends the hosted PDF request as Dana, signed over GET and its path", async () => {
+    const calls: [string, string][] = [];
+    const sign = { smoke: async (method: string, path: string) => { calls.push([method, path]); return `sig:${method}:${path}`; } };
+    const path = "/api/_hosted/pdf/offer_letter/doc_0007";
+    expect(await pdfRequestHeaders(sign, path)).toEqual({ "x-weft-smoke": `sig:GET:${path}`, "x-weft-principal": "usr_dana" });
+    expect(SMOKE_PRINCIPAL).toBe("usr_dana");
+    expect(calls).toEqual([["GET", path]]);
   });
 });
 

@@ -6,7 +6,8 @@
 //   2. the fixtures module is fresh (pnpm cf:fixtures --check)
 //   3. the snapshot (pnpm cf:snapshot, `--deploy-snapshot` sealed with the deploy vault key and kept in the snapshot
 //      store, scripts/cf/lib/snapshot-store.ts), or a stored one: `--snapshot-from <id or dir>`, or `--reuse-deployed`
-//      for the snapshot .scratch/cf-deploy/deployed.json records (a code-only redeploy keeps KV snapshot.version)
+//      for the snapshot the deploy record (<state>/cf-deploy/deployed.json) names (a code-only redeploy keeps KV
+//      snapshot.version); a stored one must match this commit's bundled journal hash and snapshot format version
 //   4. apps/cf/resources.json (pnpm cf:resources), read before the web build: it holds the weft widget's sitekey
 //   5. the web export: the snapshot's stats.json into apps/web/public (the landing's HTML carries its numbers), then
 //      WEFT_STATIC_EXPORT=1 NEXT_PUBLIC_WEFT_HOSTED=1 pnpm --filter @weft/web build with
@@ -30,7 +31,7 @@ import { extname, join } from "node:path";
 import { deployConfigs, readResources, readWranglerConfig, usesMcpPlaceholder, writeDeployConfigs, type CfResources } from "./lib/configs";
 import { REPO_ROOT } from "./lib/env-file";
 import { scanImports, type Metafile } from "./lib/import-scan";
-import { copySnapshot, loadSnapshot, readDeployed, storeSnapshot, type DeployRecord } from "./lib/snapshot-store";
+import { copySnapshot, DEPLOYED_FILE, loadSnapshot, readDeployed, shownPath, storeSnapshot, type DeployRecord } from "./lib/snapshot-store";
 import { LOCAL_FINGERPRINT_PREFIX } from "./lib/vault-key";
 
 export const LIMITS = { frontKiB: 1024, coreKiB: 16 * 1024 } as const;
@@ -67,7 +68,7 @@ export function snapshotRef(o: { from: string | null; reuseDeployed: boolean; de
   if (o.from && o.reuseDeployed) throw new Error("pass --snapshot-from or --reuse-deployed, not both");
   if (o.from) return o.from;
   if (!o.reuseDeployed) return null;
-  if (!deployed) throw new Error("--reuse-deployed: nothing records which snapshot is deployed (.scratch/cf-deploy/deployed.json); pnpm cf:deploy record <snapshot id> <commit> writes it");
+  if (!deployed) throw new Error(`--reuse-deployed: nothing records which snapshot is deployed (${shownPath(DEPLOYED_FILE)}); with-cf.sh pnpm cf:deploy record <snapshot id> <commit> writes it`);
   return deployed.snapshotId;
 }
 
@@ -165,9 +166,12 @@ async function main(argv: string[]): Promise<void> {
   const deploySnapshot = argv.includes("--deploy-snapshot");
   const ref = snapshotRef({ from: arg("--snapshot-from"), reuseDeployed: argv.includes("--reuse-deployed"), deploySnapshot }, readDeployed());
   if (ref) {
-    // Checked against this commit's own bundled migrations, not the checkout's.
-    const journalHash = sh(tsx, ["scripts/cf/snapshot.ts", "--journal-hash"], { cwd: dir, log }).trim().split("\n").at(-1)!;
-    const s = loadSnapshot(ref, { journalHash });
+    // Checked against this commit's own bundled migrations and snapshot format, not the checkout's.
+    const last = (out: string) => out.trim().split("\n").at(-1)!;
+    const journalHash = last(sh(tsx, ["scripts/cf/snapshot.ts", "--journal-hash"], { cwd: dir, log }));
+    const snapshotVersion = Number(last(sh(tsx, ["scripts/cf/snapshot.ts", "--snapshot-version"], { cwd: dir, log })));
+    if (!Number.isInteger(snapshotVersion)) throw new Error("cf:snapshot --snapshot-version printed no format version");
+    const s = loadSnapshot(ref, { journalHash, snapshotVersion });
     copySnapshot(s.dir, gen);
     snapshotSource = "reused";
     stored = s.sealed ? s.dir : null;
