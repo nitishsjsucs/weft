@@ -45,7 +45,7 @@ import { cardTaint, chipLabel, clipAnswer, effectTrailLabel, fitAssistRequest, p
 import { closingPlays, composing, iconHidden, isAssistHotkey, mayShowNow, sheetReserve, stopAfterCancel, viewPatch, type StopState } from "./surface-core";
 import { pushTrail, startTrail, syncTrail, trailEvents } from "./trail";
 import { AssistPointer, CursorIcon, FloatingCard, InLayer, useLayerHost, useTrackedRect, WeftMenu } from "./visuals";
-import { browserVoiceInMode, listen, VOICE_COPY, type Listening } from "./voice-in";
+import { browserNoVoiceMessage, browserVoiceInMode, dictationKnown, listen, useVoiceInMode, type Listening } from "./voice-in";
 import { primeVoice, speak, stopSpeaking } from "./voice-out";
 import { WalkPlayer } from "./walk";
 
@@ -404,7 +404,8 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
   const startListening = () => {
     const mode = browserVoiceInMode();
     setVoiceNote(null);
-    if (mode === "none") { setVoiceNote(VOICE_COPY.none); return; }
+    // Before health has answered (the first gesture in the page), listen waits for it and works the mode out again.
+    if (mode === "none" && dictationKnown()) { setVoiceNote(browserNoVoiceMessage()); return; }
     listening.current?.cancel();
     if (voiceRef.current) primeVoice();
     // Each session's handlers act only while it is the current one: a late word from one that was cancelled (a
@@ -627,7 +628,7 @@ function Composer({ at, sheet, about, onClearAbout, text, setText, voice, voiceN
     const t = [setTimeout(again, 200), setTimeout(again, 450)];
     return () => { cancelAnimationFrame(r); t.forEach(clearTimeout); };
   }, []);
-  const micMode = browserVoiceInMode();
+  const micMode = useVoiceInMode();
   const aboutLabel = about ? about.label || about.kind.replaceAll("_", " ") : null;
   return (
     <FloatingCard at={at} avoid={null} sheet={sheet} testId={ASSIST_TID.composer} label={ASSIST_COPY.placeholder}>

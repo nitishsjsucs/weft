@@ -1,11 +1,21 @@
 "use client";
-// Voice in for the cursor assistant (research/cursor-assistant.md 7.4): the browser's live speech recognition with a
-// live transcript where it exists; otherwise, on the hosted app, a clip recorded as 16 kHz mono WAV and sent to
-// Weft's own dictation route (Workers AI whisper); otherwise none, and the composer says to type. A refused
-// microphone is said plainly. Nothing is sent anywhere else.
+// Voice in for the cursor assistant (research/cursor-assistant.md 7.4 and 7.8): the browser's live speech recognition
+// with a live transcript where it exists and works; otherwise a clip recorded as 16 kHz mono WAV and sent to the
+// dictation route at the same path on both apps: Weft's own on the hosted app (Workers AI whisper), and on the local
+// app the local API's (OpenAI's transcription with the API's key), when /v1/health says `dictation`. Live
+// recognition that fails for want of its service (a Chromium build without Google's, such as Helium, answers
+// "network") starts over as a clip, and later questions in the page go straight to a clip. Every stop says why and
+// what to do (voice-core.ts VOICE_COPY). Nothing is sent anywhere else.
+import { useEffect, useSyncExternalStore } from "react";
 import { HOSTED } from "@/lib/hosted/flags";
-import { toDictationWav, transcribe } from "../hosted/dictate-button";
-import { voiceInMode, type VoiceInMode } from "./voice-core";
+import { apiFetch } from "@/lib/api/client";
+import { DictationError, toDictationWav, transcribe } from "../hosted/dictate-button";
+import {
+  dictationErrorMessage, liveErrorMessage, micErrorMessage, noVoiceMessage, SERVICE_ERRORS, VOICE_COPY, voiceInFallback, voiceInMode,
+  type VoiceInEnv, type VoiceInMode,
+} from "./voice-core";
+
+export { VOICE_COPY };
 
 interface Recognition {
   lang: string; interimResults: boolean; continuous: boolean; maxAlternatives: number;
@@ -20,44 +30,107 @@ const ctor = (): RecognitionCtor | null => {
   const w = window as unknown as { SpeechRecognition?: RecognitionCtor; webkitSpeechRecognition?: RecognitionCtor };
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 };
+const browserCanRecord = () => typeof window !== "undefined" && typeof window.MediaRecorder !== "undefined" && typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
 
-export function browserVoiceInMode(): VoiceInMode {
-  return voiceInMode({
-    speechRecognition: !!ctor(), hosted: HOSTED,
-    mediaRecorder: typeof window !== "undefined" && typeof window.MediaRecorder !== "undefined",
-    getUserMedia: typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia,
-  });
+/** The cursor assistant's clips stop at 15 s (the local route takes at most 16 s, the hosted one 30 s). */
+export const VOICE_IN_MAX_SECONDS = 15;
+
+// ---- whether the local API transcribes clips (/v1/health `dictation`) ---------------------------------------------
+
+const dictationState: { value: boolean | null; at: number; loading: Promise<boolean> | null } = { value: null, at: 0, loading: null };
+const dictationSubs = new Set<() => void>();
+/** Health is asked again after this long, so an API restarted with the OpenAI provider is noticed without a reload. */
+const DICTATION_RECHECK_MS = 60_000;
+
+/**
+ * Whether the local API will transcribe a clip, from /v1/health (read once, again after a minute). Always false on
+ * the hosted app, whose route is its own. A failed read counts as false and is tried again next time.
+ */
+export function loadLocalDictation(f: typeof fetch = apiFetch, now: number = Date.now()): Promise<boolean> {
+  if (HOSTED || typeof window === "undefined") return Promise.resolve(false);
+  if (dictationState.value !== null && now - dictationState.at < DICTATION_RECHECK_MS) return Promise.resolve(dictationState.value);
+  dictationState.loading ??= f("/api/v1/health", { headers: { accept: "application/json" } })
+    .then((r) => (r.ok ? (r.json() as Promise<{ dictation?: unknown }>) : null))
+    .then((j) => {
+      const v = j?.dictation === true;
+      const changed = v !== dictationState.value;
+      Object.assign(dictationState, { value: v, at: Date.now(), loading: null });
+      if (changed) dictationSubs.forEach((s) => s());
+      return v;
+    }, () => { dictationState.loading = null; return false; });
+  return dictationState.loading;
+}
+/** Whether health has answered yet (until it does, a browser without live recognition may still have a clip route). */
+export function dictationKnown(): boolean {
+  return HOSTED || dictationState.value !== null;
+}
+/** For tests: forget what health said. */
+export function resetVoiceInState(): void {
+  Object.assign(dictationState, { value: null, at: 0, loading: null });
+  liveFailed = false;
 }
 
-export const VOICE_COPY = {
-  none: "Voice is not available in this browser. Type your question instead.",
-  denied: "The browser did not allow the microphone. Type your question, or allow the microphone and try again.",
-  noSpeech: "No speech was heard. Try again, or type.",
-  failed: "Voice input stopped. Type your question instead.",
-} as const;
+/** Set once live recognition fails for want of its service, so the next question records straight away. */
+let liveFailed = false;
+
+function browserEnv(): VoiceInEnv {
+  return {
+    speechRecognition: !!ctor(), hosted: HOSTED, dictation: dictationState.value === true, liveFailed,
+    mediaRecorder: typeof window !== "undefined" && typeof window.MediaRecorder !== "undefined",
+    getUserMedia: typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia,
+  };
+}
+
+/** The voice in this browser has now (with what health last said; loadLocalDictation refreshes it). */
+export function browserVoiceInMode(): VoiceInMode {
+  if (dictationState.value === null) void loadLocalDictation();
+  return voiceInMode(browserEnv());
+}
+/** Why voice in is not available here, and what to do. */
+export function browserNoVoiceMessage(): string {
+  return noVoiceMessage(browserEnv());
+}
+
+/** The voice in mode, kept current as health answers (the mic button appears once the local route is known). */
+export function useVoiceInMode(): VoiceInMode {
+  useEffect(() => { void loadLocalDictation(); }, []);
+  return useSyncExternalStore((cb) => { dictationSubs.add(cb); return () => dictationSubs.delete(cb); }, browserVoiceInMode, () => "none");
+}
+
+/** The mode to try when live recognition fails with `error`: a clip on either app, when its route can take one. */
+export function fallbackMode(error: string, hosted = HOSTED, recordable = browserCanRecord(), dictation = dictationState.value === true): VoiceInMode | null {
+  return voiceInFallback(error, { hosted, dictation, mediaRecorder: recordable, getUserMedia: recordable });
+}
 
 export interface Listening { stop(): void; cancel(): void }
 export interface ListenHandlers { onPartial(text: string): void; onFinal(text: string): void; onError(message: string): void; onState?(s: "listening" | "transcribing" | "idle"): void }
 
-/** The mode to try when live recognition fails for want of its service (hosted only: the dictation route is Weft's own). */
-export function fallbackMode(error: string, hosted = HOSTED, recordable = browserCanRecord()): VoiceInMode | null {
-  return (error === "network" || error === "service-not-allowed") && hosted && recordable ? "record" : null;
-}
-const browserCanRecord = () => typeof window !== "undefined" && typeof window.MediaRecorder !== "undefined" && typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
+/**
+ * The person's id for the local route (the hosted front Worker knows the visitor from its own cookie). Loaded when a
+ * clip is sent, so this module does not pull the data hooks (and their mocks) in with it.
+ */
+const principalHeaders = async (): Promise<Record<string, string>> => {
+  if (HOSTED) return {};
+  try { return { "x-weft-principal": (await import("@/lib/api/hooks")).getPrincipal() }; } catch { return {}; }
+};
 
 /**
  * Starts listening in the best mode this browser has; `stop` ends the clip (the transcript arrives in onFinal). Live
- * recognition whose service is unreachable (a network error, a browser that blocks the service) starts over once in
- * record mode on the hosted app, so the person can still speak.
+ * recognition whose service is missing or refused (network, service-not-allowed, language-not-supported) starts over
+ * once in record mode when either app's route can take a clip, so the person can still speak.
  */
 export function listen(h: ListenHandlers, mode: VoiceInMode = browserVoiceInMode()): Listening {
   if (mode === "live") {
     let inner: Listening | null = null;
+    let cancelled = false;
+    // Stop pressed while the fallback is being decided: the clip it starts is stopped at once (nothing is recorded).
+    let stopAsked = false;
     const R = ctor()!;
     const r = new R();
     r.lang = "en-US"; r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
     let final = "";
     let done = false;
+    const fail = (message: string) => { h.onState?.("idle"); h.onError(message); };
     r.onresult = (e) => {
       let interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -69,16 +142,26 @@ export function listen(h: ListenHandlers, mode: VoiceInMode = browserVoiceInMode
     r.onerror = (e) => {
       if (done) return;
       done = true;
-      const next = fallbackMode(e.error);
-      if (next && !final.trim()) { inner = listen(h, next); return; }
-      h.onState?.("idle");
-      h.onError(e.error === "not-allowed" || e.error === "service-not-allowed" ? VOICE_COPY.denied : e.error === "no-speech" ? VOICE_COPY.noSpeech : VOICE_COPY.failed);
+      if (!SERVICE_ERRORS.has(e.error)) { fail(liveErrorMessage(e.error, browserEnv())); return; }
+      // The service went away after some words were written down: they are the question, as when it ends.
+      if (final.trim()) { h.onState?.("idle"); h.onFinal(final.trim()); return; }
+      // The service is the problem: a clip, once health has said whether the local route takes one.
+      void loadLocalDictation().then(() => {
+        if (cancelled) return;
+        const next = fallbackMode(e.error);
+        if (!next) { fail(liveErrorMessage(e.error, browserEnv())); return; }
+        if (!liveFailed) { liveFailed = true; dictationSubs.forEach((s) => s()); }
+        // Stop was pressed before the service said it was missing: what was said is gone, and a clip started now
+        // would ask for the microphone unasked. The next press records one.
+        if (stopAsked) { fail(VOICE_COPY.switchedToClip); return; }
+        inner = listen(h, next);
+      });
     };
     r.onend = () => { if (done) return; done = true; h.onState?.("idle"); if (final.trim()) h.onFinal(final.trim()); else h.onError(VOICE_COPY.noSpeech); };
-    try { r.start(); h.onState?.("listening"); } catch { done = true; h.onError(VOICE_COPY.failed); }
+    try { r.start(); h.onState?.("listening"); } catch { done = true; fail(VOICE_COPY.failed); }
     return {
-      stop: () => { if (inner) inner.stop(); else try { r.stop(); } catch { /* ended */ } },
-      cancel: () => { if (inner) { inner.cancel(); return; } done = true; try { r.abort(); } catch { /* ended */ } h.onState?.("idle"); },
+      stop: () => { if (inner) inner.stop(); else { stopAsked = true; try { r.stop(); } catch { /* ended */ } } },
+      cancel: () => { if (inner) { inner.cancel(); return; } cancelled = true; done = true; try { r.abort(); } catch { /* ended */ } h.onState?.("idle"); },
     };
   }
   if (mode === "record") {
@@ -88,41 +171,92 @@ export function listen(h: ListenHandlers, mode: VoiceInMode = browserVoiceInMode
     let stopEarly = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     void (async () => {
+      let stream: MediaStream;
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
-        if (stopEarly) { stream.getTracks().forEach((t) => t.stop()); h.onState?.("idle"); h.onError(VOICE_COPY.noSpeech); return; }
-        const chunks: Blob[] = [];
-        rec = new MediaRecorder(stream);
-        rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-        rec.onstop = () => {
-          clearTimeout(timer);
-          stream.getTracks().forEach((t) => t.stop());
-          if (cancelled) return;
-          h.onState?.("transcribing");
-          void toDictationWav(new Blob(chunks, { type: rec!.mimeType || "audio/webm" }))
-            .then((wav) => transcribe(wav))
-            // Cancelled while the clip was being written down: the transcript is dropped, never asked.
-            .then((t) => { if (cancelled) return; h.onState?.("idle"); if (t) h.onFinal(t); else h.onError(VOICE_COPY.noSpeech); }, (e: unknown) => { if (cancelled) return; h.onState?.("idle"); h.onError(e instanceof Error ? e.message : VOICE_COPY.failed); });
-        };
-        rec.start();
-        // The 15 s cap counts from when the clip starts, not from the permission prompt (which may take longer).
-        timer = setTimeout(() => { if (rec?.state === "recording") rec.stop(); }, 15_000);
-        h.onState?.("listening");
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       } catch (e) {
-        clearTimeout(timer);
         // Cancelled during the prompt (Escape, a new question): a denial that arrives later says nothing, so it can
         // never clear or note over a newer listening session.
         if (cancelled) return;
         h.onState?.("idle");
-        h.onError(e instanceof Error && e.name === "NotAllowedError" ? VOICE_COPY.denied : VOICE_COPY.failed);
+        h.onError(micErrorMessage(e instanceof Error ? e.name : null));
+        return;
       }
+      if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
+      if (stopEarly) { stream.getTracks().forEach((t) => t.stop()); h.onState?.("idle"); h.onError(VOICE_COPY.noSpeech); return; }
+      const chunks: Blob[] = [];
+      try {
+        rec = new MediaRecorder(stream);
+      } catch (e) {
+        stream.getTracks().forEach((t) => t.stop());
+        h.onState?.("idle");
+        h.onError(micErrorMessage(e instanceof Error && e.name !== "Error" ? e.name : "NotSupportedError"));
+        return;
+      }
+      const recorder = rec;
+      recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      recorder.onstop = () => {
+        clearTimeout(timer);
+        stream.getTracks().forEach((t) => t.stop());
+        if (cancelled) return;
+        if (!chunks.length) { h.onState?.("idle"); h.onError(VOICE_COPY.noSpeech); return; }
+        h.onState?.("transcribing");
+        const clip = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+        void (async () => {
+          let wav: Blob;
+          try { wav = await toDictationWav(clip, undefined, VOICE_IN_MAX_SECONDS); } catch {
+            if (!cancelled) { h.onState?.("idle"); h.onError(VOICE_COPY.unreadable); }
+            return;
+          }
+          try {
+            const t = await transcribe(wav, undefined, await principalHeaders());
+            // Cancelled while the clip was being written down: the transcript is dropped, never asked.
+            if (cancelled) return;
+            h.onState?.("idle");
+            if (t) h.onFinal(t); else h.onError(VOICE_COPY.noSpeech);
+          } catch (e) {
+            if (cancelled) return;
+            h.onState?.("idle");
+            h.onError(e instanceof DictationError ? dictationErrorMessage({ code: e.code, status: e.status, network: e.status === 0 }) : VOICE_COPY.failed);
+          }
+        })();
+      };
+      // A microphone unplugged or taken mid-clip ends its track: the clip stops there and is sent as it is.
+      stream.getTracks().forEach((t) => t.addEventListener?.("ended", () => { if (recorder.state === "recording") recorder.stop(); }));
+      try { recorder.start(); } catch (e) {
+        stream.getTracks().forEach((t) => t.stop());
+        h.onState?.("idle");
+        h.onError(micErrorMessage(e instanceof Error ? e.name : null));
+        return;
+      }
+      // The 15 s cap counts from when the clip starts, not from the permission prompt (which may take longer).
+      timer = setTimeout(() => { if (recorder.state === "recording") recorder.stop(); }, VOICE_IN_MAX_SECONDS * 1000);
+      h.onState?.("listening");
     })();
     return {
       stop: () => { if (rec?.state === "recording") rec.stop(); else if (!rec) stopEarly = true; },
       cancel: () => { cancelled = true; clearTimeout(timer); if (rec?.state === "recording") rec.stop(); h.onState?.("idle"); },
     };
   }
-  queueMicrotask(() => h.onError(VOICE_COPY.none));
+  if (!dictationKnown()) {
+    // The first gesture in the page, before health has said whether the local route takes clips: the mode is worked
+    // out again once it has, so a browser without live recognition still records when the route is there.
+    let inner: Listening | null = null;
+    let cancelled = false;
+    let stopAsked = false;
+    void loadLocalDictation().then(() => {
+      if (cancelled) return;
+      const next = voiceInMode(browserEnv());
+      if (next === "none") { h.onError(browserNoVoiceMessage()); return; }
+      // Stopped before anything was recorded: no microphone prompt, nothing heard.
+      if (stopAsked) { h.onState?.("idle"); h.onError(VOICE_COPY.noSpeech); return; }
+      inner = listen(h, next);
+    });
+    return {
+      stop: () => { if (inner) inner.stop(); else stopAsked = true; },
+      cancel: () => { if (inner) inner.cancel(); else cancelled = true; },
+    };
+  }
+  queueMicrotask(() => h.onError(browserNoVoiceMessage()));
   return { stop: () => undefined, cancel: () => undefined };
 }

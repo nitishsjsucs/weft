@@ -1,10 +1,15 @@
-// The cursor assistant's voice paths, mocked: which voice in a browser gets (live recognition, then the hosted WAV
-// route, then none), the spoken answer's engines in order with failures moving down the chain, the local voice pick
+// The cursor assistant's voice paths, mocked: which voice in a browser gets (live recognition, then a WAV clip to the
+// hosted route or the local API's, then none), the messages that say why voice stopped and what to do, the dictation
+// client's codes, the spoken answer's engines in order with failures moving down the chain, the local voice pick
 // that never sends text away, the spoken text, live recognition's transcript and errors, and the pure parts of the
 // in-browser voice (the voice file, half floats, sampling, the decoder's tokens).
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { pickLocalVoice, spokenText, voiceInMode, voiceOutChain, type VoiceOutEnv } from "../src/components/assist/voice-core";
+import {
+  dictationErrorMessage, liveErrorMessage, micErrorMessage, noVoiceMessage, pickLocalVoice, spokenText, voiceInFallback, voiceInMode, voiceOutChain,
+  type VoiceInEnv, type VoiceOutEnv,
+} from "../src/components/assist/voice-core";
 import { fallbackMode, listen, VOICE_COPY } from "../src/components/assist/voice-in";
+import { DictationError, toDictationWav, transcribe, type OfflineAudio } from "../src/components/hosted/dictate-button";
 import { applyRepetitionPenalty, concatSeq, decodeVoice, encodeVoice, halfToFloat, sampleToken, SILENCE, speechTokens, START_SPEECH, STOP_SPEECH, utterances, UTTERANCE_MAX_CHARS, type VoiceTensor } from "../src/components/assist/chatterbox-core";
 
 describe("voice in", () => {
@@ -14,12 +19,115 @@ describe("voice in", () => {
     expect(voiceInMode({ speechRecognition: false, mediaRecorder: true, getUserMedia: true, hosted: false })).toBe("none");
     expect(voiceInMode({ speechRecognition: false, mediaRecorder: false, getUserMedia: true, hosted: true })).toBe("none");
   });
-  it("falls back to recording only on the hosted app, only when the speech service is the problem", () => {
+  const env = (over: Partial<VoiceInEnv>): VoiceInEnv => ({ speechRecognition: true, mediaRecorder: true, getUserMedia: true, hosted: false, dictation: false, liveFailed: false, ...over });
+  it("records a clip on the local app when health says the local API transcribes, with or without live recognition", () => {
+    expect(voiceInMode(env({ speechRecognition: false, dictation: true }))).toBe("record");
+    expect(voiceInMode(env({ speechRecognition: false, dictation: false }))).toBe("none");
+    expect(voiceInMode(env({ speechRecognition: false, dictation: true, mediaRecorder: false }))).toBe("none");
+    expect(voiceInMode(env({ speechRecognition: false, dictation: true, getUserMedia: false }))).toBe("none");
+    // Live first while it works; once its service failed in this page, straight to a clip where a route exists.
+    expect(voiceInMode(env({ dictation: true }))).toBe("live");
+    expect(voiceInMode(env({ dictation: true, liveFailed: true }))).toBe("record");
+    expect(voiceInMode(env({ hosted: true, liveFailed: true }))).toBe("record");
+    expect(voiceInMode(env({ dictation: false, liveFailed: true }))).toBe("live");
+  });
+  it("falls back to a clip only when the speech service is the problem and either app's route can take one", () => {
     expect(fallbackMode("network", true, true)).toBe("record");
     expect(fallbackMode("service-not-allowed", true, true)).toBe("record");
+    expect(fallbackMode("language-not-supported", true, true)).toBe("record");
     expect(fallbackMode("network", false, true)).toBeNull();
+    expect(fallbackMode("network", false, true, true)).toBe("record");
+    expect(fallbackMode("service-not-allowed", false, true, true)).toBe("record");
     expect(fallbackMode("not-allowed", true, true)).toBeNull();
     expect(fallbackMode("network", true, false)).toBeNull();
+    expect(fallbackMode("network", false, false, true)).toBeNull();
+    for (const error of ["no-speech", "aborted", "audio-capture", "not-allowed", "bad-grammar"]) expect(voiceInFallback(error, env({ hosted: true, dictation: true }))).toBeNull();
+  });
+});
+
+describe("voice in messages", () => {
+  const env = (over: Partial<VoiceInEnv>): VoiceInEnv => ({ speechRecognition: true, mediaRecorder: true, getUserMedia: true, hosted: false, dictation: false, ...over });
+  it("names why live recognition stopped and what to do", () => {
+    expect(liveErrorMessage("network", env({}))).toBe(VOICE_COPY.noServiceLocal);
+    expect(VOICE_COPY.noServiceLocal).toContain("no speech service");
+    expect(VOICE_COPY.noServiceLocal).toContain("WEFT_LLM=openai");
+    expect(liveErrorMessage("network", env({ mediaRecorder: false }))).toBe(VOICE_COPY.noService);
+    expect(liveErrorMessage("network", env({ hosted: true, getUserMedia: false }))).toBe(VOICE_COPY.noService);
+    expect(liveErrorMessage("service-not-allowed", env({}))).toBe(VOICE_COPY.serviceBlocked);
+    expect(liveErrorMessage("language-not-supported", env({}))).toBe(VOICE_COPY.language);
+    expect(liveErrorMessage("not-allowed", env({}))).toBe(VOICE_COPY.denied);
+    expect(liveErrorMessage("no-speech", env({}))).toBe(VOICE_COPY.noSpeech);
+    expect(liveErrorMessage("audio-capture", env({}))).toBe(VOICE_COPY.noMic);
+    expect(liveErrorMessage("aborted", env({}))).toBe("Voice input stopped (aborted). Type your question instead.");
+    expect(liveErrorMessage("<b>made up</b>", env({}))).toBe(VOICE_COPY.failed);
+  });
+  it("names a microphone that is refused, missing or busy", () => {
+    expect(micErrorMessage("NotAllowedError")).toBe(VOICE_COPY.denied);
+    expect(micErrorMessage("SecurityError")).toBe(VOICE_COPY.denied);
+    expect(micErrorMessage("NotFoundError")).toBe(VOICE_COPY.noMic);
+    expect(micErrorMessage("OverconstrainedError")).toBe(VOICE_COPY.noMic);
+    expect(micErrorMessage("NotReadableError")).toBe(VOICE_COPY.micBusy);
+    expect(micErrorMessage("AbortError")).toBe(VOICE_COPY.micBusy);
+    expect(micErrorMessage("NotSupportedError")).toBe(VOICE_COPY.noRecorder);
+    expect(micErrorMessage("TypeError")).toBe("Voice input stopped (TypeError). Type your question instead.");
+    expect(micErrorMessage(null)).toBe(VOICE_COPY.failed);
+  });
+  it("names a clip the transcription route refused or could not take", () => {
+    expect(dictationErrorMessage({ network: true, status: 0 })).toBe(VOICE_COPY.unreachable);
+    expect(dictationErrorMessage({ code: "DICTATION_UNAVAILABLE", status: 503 })).toBe(VOICE_COPY.unavailable);
+    expect(VOICE_COPY.unavailable).toContain("transcription service is unavailable");
+    expect(dictationErrorMessage({ code: "DICTATION_DISABLED", status: 200 })).toBe(VOICE_COPY.unavailable);
+    expect(dictationErrorMessage({ code: "DICTATION_FAILED", status: 502 })).toBe(VOICE_COPY.unreachable);
+    expect(dictationErrorMessage({ code: "DICTATION_BUDGET", status: 429 })).toBe(VOICE_COPY.budget);
+    expect(dictationErrorMessage({ code: "DICTATION_RATE_LIMITED", status: 429 })).toBe(VOICE_COPY.busy);
+    expect(dictationErrorMessage({ code: "RATE_LIMITED", status: 429 })).toBe(VOICE_COPY.busy);
+    expect(dictationErrorMessage({ code: "DICTATION_TOO_LONG", status: 413 })).toBe(VOICE_COPY.tooLong);
+    expect(dictationErrorMessage({ code: "DICTATION_UNREADABLE", status: 400 })).toBe(VOICE_COPY.unreadable);
+    expect(dictationErrorMessage({ code: null, status: 504 })).toBe(VOICE_COPY.unavailable);
+    expect(dictationErrorMessage({ code: null, status: 401 })).toBe("Voice input stopped (HTTP 401). Type your question instead.");
+  });
+  it("says why there is no voice at all", () => {
+    expect(noVoiceMessage(env({ speechRecognition: false }))).toBe(VOICE_COPY.noServiceLocal);
+    expect(noVoiceMessage(env({ speechRecognition: false, mediaRecorder: false }))).toBe(VOICE_COPY.noRecorder);
+    expect(noVoiceMessage(env({ speechRecognition: false, hosted: true }))).toBe(VOICE_COPY.none);
+  });
+  it("no message carries a dash a prose check refuses", () => {
+    for (const m of Object.values(VOICE_COPY)) expect(m).not.toMatch(/[\u2013\u2014]/);
+  });
+});
+
+describe("the dictation client (both apps' route)", () => {
+  const fetchOf = (status: number, body: unknown) => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    const f = (async (url: string, init: RequestInit) => { calls.push({ url, init }); return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }); }) as unknown as typeof fetch;
+    return { f, calls };
+  };
+  it("sends the person on the local app and carries the route's code and status in a DictationError", async () => {
+    const ok = fetchOf(200, { ok: true, text: " where is the audit log ", seconds: 2, neurons: 0 });
+    expect(await transcribe(new Blob([new Uint8Array(4)], { type: "audio/wav" }), ok.f, { "x-weft-principal": "usr_dana" })).toBe("where is the audit log");
+    expect(ok.calls[0]).toMatchObject({ url: "/api/_hosted/dictate", init: { method: "POST", headers: { "content-type": "audio/wav", "x-weft-principal": "usr_dana" } } });
+    const refused = await transcribe(new Blob([]), fetchOf(503, { ok: false, _tag: "DictationRefusal", code: "DICTATION_UNAVAILABLE", message: "Voice transcription needs the OpenAI provider" }).f).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(DictationError);
+    expect(refused).toMatchObject({ code: "DICTATION_UNAVAILABLE", status: 503, message: "Voice transcription needs the OpenAI provider" });
+    const hosted = await transcribe(new Blob([]), fetchOf(200, { ok: false, code: "DICTATION_BUDGET", message: "Today's dictation is used up." }).f).catch((e: unknown) => e);
+    expect(hosted).toMatchObject({ code: "DICTATION_BUDGET", status: 200 });
+    const limited = await transcribe(new Blob([]), fetchOf(429, { _tag: "RateLimitExceeded", code: "DICTATION_RATE_LIMITED", message: "Too many" }).f).catch((e: unknown) => e);
+    expect(limited).toMatchObject({ code: "DICTATION_RATE_LIMITED", status: 429 });
+    const down = await transcribe(new Blob([]), (async () => { throw new TypeError("Failed to fetch"); }) as unknown as typeof fetch).catch((e: unknown) => e);
+    expect(down).toMatchObject({ code: null, status: 0 });
+  });
+  it("cuts the clip at the cap it is given (15 s for the cursor assistant)", async () => {
+    const made: number[] = [];
+    const audio: OfflineAudio = (_c, frames) => {
+      made.push(frames);
+      return {
+        decodeAudioData: async () => ({ duration: 15.4 }), destination: "d",
+        createBufferSource: () => ({ buffer: null, connect: () => undefined, start: () => undefined }),
+        startRendering: async () => ({ getChannelData: () => new Float32Array(1) }),
+      } as unknown as OfflineAudioContext;
+    };
+    await toDictationWav(new Blob([new Uint8Array(1)]), audio, 15);
+    expect(made[1]).toBe(15 * 16_000);
   });
 });
 
@@ -50,8 +158,8 @@ describe("listen (live recognition, mocked)", () => {
     vi.stubGlobal("window", { SpeechRecognition: fakeRecognition((r) => r.onend?.()) });
     expect(await new Promise((resolve) => listen({ onPartial: () => undefined, onFinal: () => undefined, onError: resolve }, "live"))).toBe(VOICE_COPY.noSpeech);
   });
-  it("says voice is unavailable when the browser has none", async () => {
-    expect(await new Promise((resolve) => listen({ onPartial: () => undefined, onFinal: () => undefined, onError: resolve }, "none"))).toBe(VOICE_COPY.none);
+  it("says why voice is unavailable when the browser has none (here: it cannot record either)", async () => {
+    expect(await new Promise((resolve) => listen({ onPartial: () => undefined, onFinal: () => undefined, onError: resolve }, "none"))).toBe(VOICE_COPY.noRecorder);
   });
 });
 
