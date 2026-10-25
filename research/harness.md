@@ -159,6 +159,8 @@ Nitish wants free and will not serve many users, so the hosted demo is one compa
 
 **End state has deterministic owners.** `notices.send_response` marks the notice `resolved` inside the command when the simulator returns a confirmation number. A deterministic event handler (principal `svc_events`, section 6.10) completes the onboarding task `state_registration` when `tax_account.activated` arrives and every registration for that work state is active. Neither depends on the model.
 
+Narrated task amendment (SPEC 9.13, `packages/contracts/src/ext/present.ts`, 2026-10-25): a chat run may carry mode `task` (`agent_runs.mode`, null for every other run). Its segment ends `waiting` with `WAITING_APPROVAL` while a proposal it filed is pending, `done` with `needsReply` when its grounded answer ends on a question, else `done`. A task is woken only by its own listener on decisions (`apps/api/src/agent/tasks.ts`; expiry fires it too, and so does a newer proposal superseding its card, as a system decision), never by the routines' zero-token wake: once none of its proposals is pending, after a 3 second debounce, exactly once per round (a compare and set on the run's requeues), and again from a boot rescan for a task a restart left with every card decided. The woken segment is the same run, so its earlier results and its taint carry; it starts with a code-dispatched `tasks.brief` step (the request and each proposal's status, decider name and role, decided time, reason code and execution outcome, never a note) and a structured notice. Requeues stay capped at 2, so a task has at most 3 segments; the third wake escalates. Before a wake the asker's grants and the proposing setting are read again (lost access escalates with `ACCESS_CHANGED`), the run's spend headroom is checked (under $0.01 left under the run cap, or none under the cumulative live cap, it stops in code words, since neither cap resets; a day limit pauses it), and the host admits the segment (`RunAdmission` kind `task_continue`); a refusal leaves the run `waiting` with code words. `POST /v1/agent/runs/:id/continue` wakes it for the same person with cards still pending; it decides nothing.
+
 ### 4.2 Stages [P0: one function with timed rows; resume is P1]
 
 P0 is a single function `runLoop(handle)` in `packages/agent/src/loop.ts` that cycles through the stages below and writes one `run_steps` row per stage with `stage` and `ms`. The rows exist for timing and the trace, not for resume.
@@ -203,6 +205,13 @@ Wave 2 amendment (L3 stabilization, recorded in the review log): chat answers by
 the fourth step tool calls are not run, and any text that came with them is treated as a preamble, so the person gets
 the grounded template of what was read. The 12-step budget above still bounds everything else. Claude runs get 6
 times the USD cap in the loop and the ledger (`RUN_CAP_SCALE`), since Opus 5.5 output costs about 17 times Luna's.
+
+Narrated task amendment (SPEC 9.13): a task run uses `TASK_BUDGET` instead of the chat row. Per segment: it answers by
+the segment's sixth model step (the answer-now notice at the fifth, counted from the steps the run used before the
+segment), 8 tool calls a step, and a 6 minute wall measured from that segment's own start, so a task that waited
+hours for a decision starts its woken segment with a full wall. Across segments: 18 model steps and one $0.10 run cap
+(keyed by the run id, so spend accumulates; Claude's cap is scaled as above), at most 3 segments. Repairs, refunds and
+the answer-now notice are counted per segment. The measured live costs are in docs/gates.md.
 
 A run stops when any of these holds, checked in code in this order:
 
@@ -310,6 +319,34 @@ effect on its effective date (read through `tax.rate_change_impact`) derives the
 with the acknowledgment as its reason, so nothing is proposed. `tax.update_rate` refuses `DOMAIN_NO_CHANGE` in
 preview and run for a rate equal to the one in effect, and `notices.acknowledge` accepts such a notice. The allowlist
 stays at 8 tools.
+
+Narrated task amendment (SPEC 9.13, `packages/contracts/src/wave3.ts`, 2026-10-25): a task run gets its own lists,
+chosen in code by `chooseTaskTools` beside `chooseChatTools`. `CHAT_TASK_ACT_TOOLS` is `CHAT_ACT_TOOLS` with
+`expenses.get` folded into `records.get` and `agent.read_artifact` swapped for `proposals.list`; `CHAT_TASK_READ_TOOLS`
+is `CHAT_TOOLS_W3` with `notices.get` folded into `records.get` and `agent.read_artifact` swapped for
+`proposals.list`. Both hold exactly 16 and keep the `comms.post_update` route slot, so domain routing works as in
+chat. The act list needs `agent.chat_can_propose` on, a person in the app (never an API key or MCP) and a task or a
+change read by code in the person's words (`readsActionIntent`, the assist resolver's change words, or the separate
+`readsTaskIntent` lexicon, which leaves `readsActionIntent` and the chat evals as they were); otherwise the read
+list. A model's `ui.handoff` reason is never one of those (only code's forced change handoff is), and a reply that
+continues a task gets the act list only when that task had it or the reply's own words ask for a change. `notProposalOnly` and `strictUnsafe` apply as in chat, so the only writes are chat's three proposal tools.
+The cursor assistant's `ASSIST_READS` swaps `notices.get` for `records.get` and keeps `notices.list`; `ASSIST_TOOLS`
+stays at 16. Chat's own lists, prompt and pack are unchanged.
+
+Two new reads sit on those lists, both R0, needs view, hidden from MCP and the sandbox. `records.get { id }` is an
+alias: the pipeline rewrites it, before anything else runs, to the kind's own read (`RECORD_READS` in
+`packages/contracts/src/ext/assist.ts`: `wrk_` to `people.get`, `pay_` to `payroll.get_run`, `exp_` to
+`expenses.get`, `ntc_` to `notices.get`, `doc_` to `documents.get`, `ofb_` to `offboarding.get_case`, `prp_` to
+`proposals.get`, `fil_` to `tax.get_filing`, `tor_` to `time_off.get_request`, `offr_` to `documents.get_offer`,
+`rt_` to `routines.get`, `rtr_` to `routines.get_run`, `act_` to `actions.get_entry`), so allowlist, grants, read
+scope, taint on untrusted fields, the nonce wrapper, redaction and audit are exactly that read's; the step records
+both names, and a kind with no read answers `{ known: false }` in code words. It takes only the id, so each inner
+read runs in its default (concise) format: a notice reads without its letter text, as `notices.get` does by
+default. `proposals.list` (and `proposals.get`, which code dispatches after a batch that filed cards and which
+`records.get` reaches for `prp_`) builds each row from the proposal and its stored approval card, never from model
+text: no agent note, no decision note, no arguments; visibility is the Inbox's (`proposalVisible` under the asker's
+read scope), a hidden or missing id answers `UNKNOWN_REFERENCE` alike, and a tainted row taints the run. `tasks.brief`
+is registered but offered to no model; code dispatches it at the start of a woken segment.
 
 A registry test asserts the `rt_new_hire` and `rt_people_digest` allowlists contain no command that can taint in the concise format, and scenarios S3 and S4 assert `tainted === false` at the end. `memory.write_note` is on no golden-path allowlist in P0.
 

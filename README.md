@@ -135,16 +135,30 @@ What it does on its own: it points, navigates and shows things through typed int
 record or a paycheck, switch a tab or a filter, scroll, expand a section). Nothing it can call approves, submits,
 saves, deletes, sends or runs anything: there is no such intent in the manifest, the executor refuses any control
 whose label, test id or anchor reads as a change, and the browser checks the live element again before it acts.
-Asked to "approve this", it says "Shown, not pressed: only you can make that change." and shows the proposal's own
-approval card for you to press.
+Asked to "approve this", it presses nothing: the card on the page stays yours to decide. "Explain this to me" on a
+card or a record reads what is under the pointer first and answers in words; it never shows you a copy of a card
+that is already on the page.
 
-Complicated requests go to the full agent by themselves. A change ("Pay Hollis Grey an off-cycle bonus..."), an
-analysis ("Compare the last three pay runs") or several asks at once become an ordinary agent run in the same
-conversation (a change is filed as a proposal only with Settings > Agent > Chat can propose on, as in the side
-panel). The card becomes a progress card with the run's steps in plain words, Stop and Open in Agent. When the
-run ends, code adds the closing show with no extra model call: a proposal it filed opens in the Inbox with its card
-ringed and its approval card in the popover, and the records the answer cites become up to four "Show me" chips. A
-name that matches two people asks which one, with a button for each, and the choice continues the request. "How do I
+Bigger requests become a narrated task ([SPEC 9.13](SPEC.md)). A job in your words ("Get Lena Brooks's expense and
+Hollis Grey's bonus ready for payday", "Sort out...", "Take care of...") or a change ("Pay Hollis Grey an off-cycle
+bonus...") opens a task with the chat agent's own tools; an analysis ("Compare the last three pay runs") is handed to
+one too. As the task reads, the page moves through the records it is reading (People, the expense, the pay run),
+each ringed, with a short code caption and, under it, the agent's one-line reason when that line checks out against
+what it read. Every change is a proposal: the task ends on the Inbox with the cards it filed ringed, a beat for each
+(what it does and the agent's line for it, pointing at where you decide), and what is needed to finish. Decide on the
+real cards; the task picks up from your decisions, shows that too, and ends with what happened to each card. The task
+card has Pause and Resume, Skip, Stop task, Watch quietly (captions only, remembered for you), Continue now and Open in
+Agent; your own scroll, click or key hands you the screen until Resume. Close the card and the task goes on in a pill
+by the icon (Working, Waiting on you, Needs your reply, Paused, Done, Stopped), with Show me what happened to replay it.
+
+Proposing changes from the assistant needs **Settings > Agent > Chat can propose** (`agent.chat_can_propose`, off by
+default, the same switch as the side panel). Off, a task still reads and shows its work, files nothing, and says
+"Proposing changes is off in Settings, so I only looked." Three choices are Nitish's, and the agent makes none of them: turning
+that setting on; giving tasks more proposal tools than chat's three (off-cycle pay, an expense decision, a time-off
+decision), for example a work-state change, submitting a payroll run or onboarding steps (until then a task names
+those as your own steps); and the task words code reads ("sort out", "take care of", "handle", "fix", "deal with",
+"set up", "get ... ready", "prepare ... for", "update everything", "onboard", "finish"). A name that matches two people
+asks which one, with a button for each, and the choice continues the request. "How do I
 run payroll end to end?" plays a five-step walkthrough on the tour's ring with Next and Back (it only points).
 Where and how questions take an instant path that answers from the help corpus, the page's own labels and the nav
 registry with no model call and no cost.
@@ -179,7 +193,8 @@ steps and the usual $0.10 cap, and every presentation call is checked on the ser
 nav registry and the intent manifest ([SPEC 9.12](SPEC.md)). Tests: the contracts, executor, agent and grounding
 units, `apps/api/test/assist.test.ts`, the client cores in `apps/web/test/assist-*.test.ts`, the browser golden path
 `e2e/gp27-cursor-assistant.spec.ts` (1440 by 900 and 390 by 844, speech recognition faked with a fixed transcript)
-and the hosted check `e2e/cf/cf-assist.spec.ts`. Screenshots: `42-assist-point`, `43-assist-navigate`,
+the narrated task's golden path `e2e/gp28-task-presenter.spec.ts`, the task scenarios `pnpm eval:task` and the
+capped live gate `evals/live/l7-assist-task.ts`, and the hosted check `e2e/cf/cf-assist.spec.ts`. Screenshots: `42-assist-point`, `43-assist-navigate`,
 `44-assist-answer`, `45-assist-handoff` and `46-assist-walkthrough`.
 
 Things to try in the demo:
@@ -263,6 +278,23 @@ web app (`apps/web`, Next 16) reaches it through an `/api` rewrite that adds the
 More in [docs/architecture.md](docs/architecture.md).
 
 ## Results
+
+### Narrated tasks (2026-10-25, branch `cf/assist-explain`)
+
+The cursor assistant's task lane and its explain fix (README "The cursor assistant", SPEC 9.13), on the scripted
+provider, with the capped live gate L7 on gpt-5.6-luna ($0.0038 for its final run, $0.0098 in all against a $0.25
+cap). The chat prompt, CHAT_TOOLS, CHAT_TOOLS_W3, CHAT_ACT_TOOLS and every eval task file are unchanged. The numbers
+and what the live runs showed are in [docs/gates.md](docs/gates.md) ("Narrated tasks gate").
+
+| Command | Outcome |
+|---|---|
+| `pnpm typecheck` | 18 of 18 tasks; `tsc -p e2e` and `tsc -p e2e/cf` clean |
+| `npx vitest run` (every project) | 343 files passed, 1 skipped; 2,692 tests passed, 8 skipped |
+| `pnpm eval:ci` | 72 of 128 trials, gate passed; 110 of 110 worlds reproduce their digest |
+| `pnpm eval:task` | 7 of 7 scripted task and quick scenarios pass, $0 |
+| `pnpm cf:test` | 19 of 19 workerd files; one presented task cost the slot 664 rows read and 68 written |
+| `pnpm e2e` | 76 passed, 1 skipped (GP28: 8 of 8) |
+| `evals/live/l7-assist-task.ts` | L7a to L7d pass: explain in 1 step for $0.0004, a two-segment task in 5 steps for $0.0020, read-only in 3 for $0.0014, the resolver for $0 |
 
 ### Cursor assistant (2026-10-24, branch `cf/assist`)
 
