@@ -1,0 +1,46 @@
+{
+  "match": "^get lena brooks'?s expense ready for payday",
+  "agents": {
+    "main": [
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "Reading Lena Brooks's record first."
+          },
+          {
+            "type": "function_call",
+            "name": "people__get",
+            "arguments": {
+              "worker_id": "wrk_0026",
+              "response_format": null
+            }
+          }
+        ]
+      },
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "Checking the meal expense."
+          },
+          {
+            "type": "function_call",
+            "name": "records__get",
+            "arguments": {
+              "id": "exp_0002"
+            }
+          }
+        ]
+      },
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "I read Lena's record and the meal expense. Deciding it is yours to do on the expense itself."
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,120 @@
+{
+  "match": "^get lena brooks'?s expense and hollis grey'?s bonus ready for payday",
+  "agents": {
+    "main": [
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "Reading Lena Brooks's record first, to see the role and who approves the claims."
+          },
+          {
+            "type": "function_call",
+            "name": "people__get",
+            "arguments": {
+              "worker_id": "wrk_0026",
+              "response_format": null
+            }
+          }
+        ]
+      },
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "Checking the meal expense before I propose anything."
+          },
+          {
+            "type": "function_call",
+            "name": "records__get",
+            "arguments": {
+              "id": "exp_0002"
+            }
+          }
+        ]
+      },
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "Looking at the draft pay run the expense would be paid with."
+          },
+          {
+            "type": "function_call",
+            "name": "payroll__get_run",
+            "arguments": {
+              "run_id": "pay_2026_10_30"
+            }
+          }
+        ]
+      },
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "Proposing both changes for your approval."
+          },
+          {
+            "type": "function_call",
+            "name": "expenses__decide",
+            "arguments": {
+              "expense_id": "exp_0002",
+              "decision": "approve"
+            }
+          },
+          {
+            "type": "function_call",
+            "name": "payroll__propose_off_cycle",
+            "arguments": {
+              "worker_ids": [
+                "wrk_0042"
+              ],
+              "period_start": "2026-10-01",
+              "period_end": "2026-10-15",
+              "payday": "2026-10-27",
+              "reason": "bonus",
+              "bonuses": [
+                {
+                  "worker_id": "wrk_0042",
+                  "cents": 150000
+                }
+              ],
+              "agent_note": null
+            }
+          }
+        ]
+      },
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "I read Lena's record, the expense and the draft pay run, and filed two cards.\n[{{last.expenses__decide.proposalId}}] Approves Lena Brooks's meal expense so it is paid with the draft payroll.\n[{{last.payroll__propose_off_cycle.proposalId}}] Pays Hollis Grey the October bonus on its own payday.\nNext: once you decide, I will read what happened and tell you what is left."
+          }
+        ]
+      },
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "Reading the expense again to see what the decision did."
+          },
+          {
+            "type": "function_call",
+            "name": "records__get",
+            "arguments": {
+              "id": "exp_0002"
+            }
+          }
+        ]
+      },
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "I read the outcome: both cards are decided, and nothing else is left for this task."
+          }
+        ]
+      }
+    ]
+  }
+}

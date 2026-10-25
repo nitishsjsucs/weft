@@ -14,6 +14,9 @@ describe("entityFromAttrs", () => {
     expect(entityFromAttrs({ proposalId: "prp_0014", runId: "run_0001" })).toEqual({ entity: "prp_0014", kind: "proposal" });
     expect(entityFromAttrs({ runId: "run_0007" })).toEqual({ entity: "run_0007", kind: "run" });
     expect(entityFromAttrs({ testid: "time-off-row-tor_0003" })).toEqual({ entity: "tor_0003", kind: "time_off_request" });
+    // An audit row names its entry only in data-entity-id (its test id ends in the sequence number).
+    expect(entityFromAttrs({ entityId: "act_0012", testid: "audit-row-12" })).toEqual({ entity: "act_0012", kind: "action" });
+    expect(entityFromAttrs({ entity: "wrk_0016", entityId: "exp_0002" })).toEqual({ entity: "wrk_0016", kind: "worker" });
   });
 
   it("reads a pay run page's row as that run's paycheck", () => {

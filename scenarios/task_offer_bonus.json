@@ -1,0 +1,66 @@
+{
+  "match": "^take care of the open offer and hollis grey'?s bonus",
+  "agents": {
+    "main": [
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "Reading the open offer first."
+          },
+          {
+            "type": "function_call",
+            "name": "records__get",
+            "arguments": {
+              "id": "offr_0001"
+            }
+          }
+        ]
+      },
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "Proposing the bonus for approval."
+          },
+          {
+            "type": "function_call",
+            "name": "payroll__propose_off_cycle",
+            "arguments": {
+              "worker_ids": [
+                "wrk_0042"
+              ],
+              "period_start": "2026-10-01",
+              "period_end": "2026-10-15",
+              "payday": "2026-10-27",
+              "reason": "bonus",
+              "bonuses": [
+                {
+                  "worker_id": "wrk_0042",
+                  "cents": 160000
+                }
+              ],
+              "agent_note": null
+            }
+          }
+        ]
+      },
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "I read the offer and filed one card.\n[{{last.payroll__propose_off_cycle.proposalId}}] Pays Hollis Grey the October bonus on its own payday.\nNext: once you decide, I will tell you what is left."
+          }
+        ]
+      },
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "The card was decided; nothing else is left for this task."
+          }
+        ]
+      }
+    ]
+  }
+}

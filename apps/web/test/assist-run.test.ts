@@ -37,6 +37,15 @@ describe("playableEffects", () => {
     const steps = [model(), ui("ui__steps", walk), ui("ui__say", { effect: "say" }), mark("withheld"), step({ kind: "notice", stage: "post", outcome: null, result: { notice: "repair" } }), model(), ui("ui__point", point), mark("grounded")];
     expect(playableEffects(steps, true).map((p) => p.effect.effect)).toEqual(["point"]);
   });
+  it("plays a grounded move whose step was only asked for its popover line (ANSWER_REQUIRED), then the line", () => {
+    n = 0;
+    const show = { effect: "show", via: "intent", intent: "payroll.open", params: { payrollId: "pay_2026_10_30" }, route: "/app/payroll/pay_2026_10_30", anchor: null, selectors: [], label: "Oct 30 pay run" };
+    const asked = step({ kind: "notice", stage: "post", outcome: null, result: { notice: "repair", attrs: { code: "ANSWER_REQUIRED" } } });
+    const steps = [model(), ui("ui__show", show), mark("grounded"), asked, model(), ui("ui__say", { effect: "say" }), mark("grounded")];
+    expect(playableEffects(steps, true).map((p) => p.effect.effect)).toEqual(["show", "say"]);
+    // Before the line comes, the move plays as soon as the next model call starts.
+    expect(playableEffects(steps.slice(0, 5), false).map((p) => p.effect.effect)).toEqual(["show"]);
+  });
   it("fails closed: a batch the loop withheld or never marked is not played, whatever follows it", () => {
     n = 0;
     const walk = { effect: "steps", steps: [{ route: null, target: { kind: "anchor", anchor: "payroll-needs-review" }, label: "Needs review", text: "17 paychecks need review, $12,345.67 in all.", selectors: [] }] };

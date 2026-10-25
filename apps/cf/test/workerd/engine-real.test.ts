@@ -204,23 +204,37 @@ describe.skipIf(!realEngine.run)("real engine in workerd", () => {
     expect((await (await company(l.slot!)).alarmFetches()).peak).toBeLessThanOrEqual(MAX_FETCHES_PER_ALARM);
   });
 
-  it("answers the cursor assistant through the front: the resolver's instant answer in a minted thread, and a change handed to a chat run there", async () => {
+  it("answers the cursor assistant through the front: the resolver's instant answer in a minted thread, and a change opened as a task there", async () => {
     const v = h.visitor();
     await v.lease();
     const screen = { route: "/app", title: "Home", tab: null, items: [], intents: [], truncated: false, viewport: [1440, 900] };
     const input = { screen, cursor: { under: null, trail: [], selection: null, focused: null, layer: null, view: { tab: null, filters: [], selected: null } }, records: [], trail: [] };
-    const ask = (text: string) => v.json<{ runId: string; chatMode: string; threadId: string }>("/api/v1/agent/runs", { method: "POST", body: JSON.stringify({ text, recipe: "assist", pageContext: null, assist: input }), headers: { "x-weft-principal": "usr_dana" } });
-    const settled = (id: string) => until(async () => (await v.json<{ run: { status: string; model: string; threadId: string | null; terminalReason: string | null }; handoff: { to: string | null } | null }>(`/api/v1/agent/runs/${id}/trace`, { headers: { "x-weft-principal": "usr_dana" } })).body, (t) => !["queued", "running"].includes(t.run.status));
+    const ask = (text: string) => v.json<{ runId: string; chatMode: string; threadId: string; lane?: string }>("/api/v1/agent/runs", { method: "POST", body: JSON.stringify({ text, recipe: "assist", pageContext: null, assist: input }), headers: { "x-weft-principal": "usr_dana" } });
+    const settled = (id: string) => until(async () => (await v.json<{ run: { status: string; model: string; threadId: string | null; terminalReason: string | null; mode?: string }; handoff: { to: string | null } | null }>(`/api/v1/agent/runs/${id}/trace`, { headers: { "x-weft-principal": "usr_dana" } })).body, (t) => !["queued", "running"].includes(t.run.status));
     const where = await ask("Where is the audit log?");
     expect(where.status).toBe(202);
     expect(where.body).toMatchObject({ chatMode: "assist", threadId: expect.stringMatching(/^thr_[0-9a-f]{20}$/) });
     expect((await settled(where.body.runId)).run).toMatchObject({ status: "done", model: "resolver", threadId: where.body.threadId });
+    // A change in the person's words opens a narrated task directly (SPEC 9.13), in the same minted thread.
+    type Budget = { budget?: { rowsRead: number; rowsWritten: number } };
+    const meter = async () => (await v.json<Budget>("/api/v1/health")).body.budget ?? { rowsRead: 0, rowsWritten: 0 };
+    const before = await meter();
     const change = await ask("Pay Hollis an off-cycle bonus for the October 1 to 15 period");
+    expect(change.body).toMatchObject({ chatMode: "assist", lane: "task" });
     const t = await settled(change.body.runId);
-    expect(t.run).toMatchObject({ status: "done", terminalReason: "HANDED_OFF" });
-    const chat = await settled(t.handoff!.to!);
-    expect(chat.run.threadId).toBe(change.body.threadId);
-    expect(["done", "waiting"]).toContain(chat.run.status);
+    expect(t.run).toMatchObject({ mode: "task", threadId: change.body.threadId });
+    expect(["done", "waiting"]).toContain(t.run.status);
+    // The rows one presented task costs the slot: the run itself, plus what the presenter reads to play it (the
+    // trace with its scenes, the step stream, and one page read per route-changing scene: here Hollis's record).
+    const trace = await v.json<{ scenes?: { route: string | null }[] }>(`/api/v1/agent/runs/${change.body.runId}/trace`, { headers: { "x-weft-principal": "usr_dana" } });
+    await v.fetch(`/api/v1/agent/runs/${change.body.runId}/events`, {}, { principal: "usr_dana" });
+    for (const r of new Set((trace.body.scenes ?? []).map((s) => s.route).filter((x): x is string => !!x && x.startsWith("/app/people/")))) await v.fetch(`/api/v1/workers/${r.split("/").pop()!.split("?")[0]}`, {}, { principal: "usr_dana" });
+    const after = await meter();
+    const used = { rowsRead: after.rowsRead - before.rowsRead, rowsWritten: after.rowsWritten - before.rowsWritten };
+    console.log(`one presented task (${t.run.status}, ${(trace.body.scenes ?? []).length} scenes): ${used.rowsRead} rows read, ${used.rowsWritten} rows written`);
+    // Bounds well above the estimate (about 1k to 2k read and 15 to 40 written a segment), so a regression shows.
+    expect(used.rowsRead).toBeLessThan(20_000);
+    expect(used.rowsWritten).toBeLessThan(400);
   });
 
   it("fails a run left running with PROCESS_RESTART when the object restarts", async () => {

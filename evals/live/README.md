@@ -31,3 +31,16 @@ $0.0166 in all by the spend ledgers. The per-case numbers are in README "Live wa
 run and the harness fixes it led to are in docs/gates.md and docs/wave3.md section 11.
 
 `smoke.ts` holds the 5 builder smoke calls of harness 11.2 (run once; results in `.scratch/t4-agent/smoke.md`).
+
+Narrated tasks (SPEC 9.13): `l7-assist-task.ts` is its own gate (named for the task lane, apart from the wave 3 L7
+chart case above). L7a is "Explain this to me." on a decided Inbox card, L7b a task that files one expense card,
+waits, is approved by a person and continues to done, L7c the same request with proposing off, and L7d the instant
+resolver. The whole gate is capped at $0.25 (`WEFT_LIVE_USD_CAP`, kept in `.data/eval-l7/spend`) and each task run at
+$0.10 across its segments:
+
+```sh
+WEFT_SECRETS_FILE=/Users/nitishcs/Developer/projects/.weft.secrets.env WEFT_LIVE_OPENAI=1 WEFT_LLM=openai node_modules/.bin/tsx evals/live/l7-assist-task.ts
+```
+
+Last run, 2026-10-25 on `cf/assist-explain`: L7a to L7d all pass on gpt-5.6-luna for $0.0038 (L7a 1 model step,
+L7b 5 over two segments, L7c 3; L7d is the resolver, with no model call). The numbers are in docs/gates.md. The scripted task scenarios are `pnpm eval:task`.

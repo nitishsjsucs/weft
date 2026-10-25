@@ -1,5 +1,5 @@
 {
-  "match": "^\\s*(please )?approve (this|it|that|ruth)",
+  "match": "^\\s*(?:please approve (?:this|it|that|ruth)|approve (?:it|that|ruth))",
   "agents": {
     "main": [
       {

@@ -3,11 +3,12 @@
 // listens (speech recognition is replaced here by a fake that hears a fixed transcript); Ctrl or Cmd J opens the
 // composer. Each question is an assist run on the scripted provider, or the instant resolver with no model at all.
 // The spec checks the three answer kinds (point, go there, answer), show through typed intents and through a row,
-// the refusal to approve, the deep link a show lands on, the handoff to the full agent (progress card, approval card,
-// chips, a choice), a walkthrough with a refused step, view state kept in the link (tabs, the Time Off calendar's
-// department and month), an offer row tagged as its offer, the hidden-icon setting, Stop on a handoff's progress
-// card, and the phone layout. Every check that matters for safety reads the API back: the assistant never decides,
-// submits or changes anything.
+// the refusal to approve, the deep link a show lands on, the handoff to the full agent (progress card, chips, a
+// choice), a narrated task (a request code reads as a change: its scenes, the Inbox finale on the cards it filed, the
+// pill once its card is closed, Stop task), a walkthrough with a refused step, view state kept in the link (tabs, the
+// Time Off calendar's department and month), an offer row tagged as its offer, the hidden-icon setting, and the phone
+// layout. Every check that matters for safety reads the API back: the assistant never decides, submits or changes
+// anything.
 import type { Locator, Page } from "@playwright/test";
 import { eventually, expect, openApp, SEED, test, tid, type WeftApi } from "./fixtures";
 import { ASSIST_TID as A } from "../packages/contracts/src/ext/assist";
@@ -194,13 +195,16 @@ test.describe("GP27 the cursor assistant", () => {
       await expect(page.getByTestId(A.composer)).toHaveCount(0);
     });
 
-    await test.step("asked to approve, it shows the approval card for the person and presses nothing", async () => {
+    await test.step("asked to approve, it stays a quick answer: it points at the card, says the call is the person's, and presses nothing", async () => {
       const actions = (await weft.actions()).length;
+      const accepted = page.waitForResponse((r) => r.request().method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname));
       const popover = await askAbout(page, card, "Approve this");
-      await expect(popover.getByTestId("assist-note")).toHaveText("Shown, not pressed: only you can make that change.");
-      await expect(popover.getByTestId(A.card)).toBeVisible();
-      await expect(popover.getByTestId(A.card)).toContainText("Ruth Okoro");
-      await expect(page.getByTestId(A.answer)).toBeVisible();
+      // A decision is the person's alone: code never opens a task for it (scenarios/assist_approve_this.json).
+      expect(((await (await accepted).json()) as { lane?: string }).lane).toBe("assist");
+      await expect(popover.getByTestId(A.answer)).toContainText("approvals are yours to make");
+      await expect(popover.getByTestId(A.task)).toHaveCount(0);
+      // The card is on the page under the pointer: no copy of it in the popover.
+      await expect(popover.getByTestId(A.card)).toHaveCount(0);
       await page.waitForTimeout(500);
       expect((await weft.proposal(prp)).status, "the proposal still waits for a person").toBe("pending");
       expect((await weft.actions()).length, "nothing was decided").toBe(actions);
@@ -317,17 +321,17 @@ test.describe("GP27 the cursor assistant", () => {
     expect(await weft.proposals("pending")).toHaveLength(0);
   });
 
-  test("hands complicated requests to the full agent: progress, approval card, chips and a choice", async ({ page, weft }) => {
+  test("hands complicated requests to the full agent, runs a change as a narrated task, and offers a choice", async ({ page, weft }) => {
     await openApp(page, "/app");
     let filed = "";
 
-    await test.step("analysis: the progress card, then the cited answer with Show me chips", async () => {
+    await test.step("analysis: handed to a narrated task, its reads play as captions, then the cited answer with Show me chips", async () => {
       const popover = await ask(page, "Compare the last three pay runs and show me the outliers");
-      const progress = popover.getByTestId(A.progress);
+      // The assist run's handoff opens a task (a chat run in mode task): its card, not the old progress list.
+      const progress = popover.getByTestId(A.task);
       await expect(progress).toBeVisible();
       await expect(progress.getByTestId(A.openInAgent)).toHaveAttribute("href", /\/app\/agent\?thread=thr_/);
       await expect(progress).toHaveAttribute("data-status", "done");
-      await expect(progress.getByTestId(A.step).first()).toBeVisible();
       await expect(popover.getByTestId(A.answer)).toContainText("the open draft stands out");
       const chips = popover.getByTestId(A.chip);
       await expect(chips.first()).toBeVisible();
@@ -337,27 +341,39 @@ test.describe("GP27 the cursor assistant", () => {
       await dismiss(page);
     });
 
-    await test.step("change: handed off by code, the chat run files a proposal, and its card is the person's to press", async () => {
+    await test.step("change: a narrated task files a proposal, shows its work and ends on the Inbox with the card ringed", async () => {
       await setCanPropose(page, true);
       try {
         const actions = (await weft.actions()).length;
+        const accepted = page.waitForResponse((r) => r.request().method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname));
         const popover = await ask(page, "Pay Hollis Grey an off-cycle bonus of $1,500.00 with payday Oct 27");
-        await expect(popover.getByTestId(A.progress)).toBeVisible();
-        const p = await eventually(() => weft.proposals("pending"), (ps) => ps.find((x) => x.command === "payroll.propose_off_cycle"), "the handed-off chat run files the off-cycle proposal");
-        await expect(popover.getByTestId(A.card)).toContainText("Hollis Grey");
-        // The closing show opens the Inbox on that proposal and rings its card.
-        await expect(page).toHaveURL(new RegExp(`/app/inbox\\?proposal=${p.id}$`));
-        await ringed(page, page.getByTestId(tid.inboxCard(p.id)));
+        const { runId, lane } = (await (await accepted).json()) as { runId: string; lane?: string };
+        expect(lane, "code read a change: the task lane, with no assist step").toBe("task");
+        const task = popover.getByTestId(A.task);
+        await expect(task).toBeVisible();
+        const p = await eventually(() => weft.proposals("pending"), (ps) => ps.find((x) => x.command === "payroll.propose_off_cycle"), "the task files the off-cycle proposal");
+        expect(p.proposerRunId).toBe(runId);
+        // The finale: the Inbox on this round's cards, the card ringed, and what the person must do to finish.
+        await expect(page).toHaveURL(new RegExp(`/app/inbox\\?proposals=${p.id}$`));
+        const inboxCard = page.getByTestId(tid.inboxCard(p.id));
+        await expect(inboxCard).toHaveAttribute("data-proposer-run", runId);
+        await ringed(page, inboxCard);
+        await expect(task.getByTestId(A.taskBeat).last()).toContainText("To finish: decide this card.", { timeout: 30_000 });
+        await expect(task.getByTestId(A.taskContinue)).toBeVisible();
+        // The person decides on the real card: no copy of it in the popover while the Inbox shows it.
+        await expect(popover.getByTestId(A.card)).toHaveCount(0);
+        const run = await weft.get<{ status: string; mode?: string; threadId: string | null }>(`/v1/agent/runs/${runId}`);
+        expect(run.status).toBe("waiting");
+        expect(run.mode).toBe("task");
         expect((await weft.proposal(p.id)).status).toBe("pending");
         expect((await weft.actions()).length, "proposed, not paid").toBe(actions);
-        const runs = await weft.agentRuns();
-        const chat = runs.find((r) => r.trigger === "chat" && r.threadId && runs.some((o) => o.id !== r.id && o.threadId === r.threadId));
-        expect(chat, "the assist run and its chat run share one thread").toBeTruthy();
         filed = p.id;
       } finally {
         await setCanPropose(page, false);
       }
+      // Closed, the task goes on (its card waits for the person): the pill follows it.
       await dismiss(page);
+      await expect(page.getByTestId(A.taskPill)).toHaveAttribute("data-state", "waiting");
     });
 
     await test.step("a second link to the same proposal opens its tab again after the person picked another", async () => {
@@ -708,7 +724,7 @@ test.describe("GP27 the cursor assistant", () => {
     expect((await weft.actions()).filter((a) => a.actorKind === "agent")).toHaveLength(0);
   });
 
-  test("the icon can be hidden from Viewing as, and Stop ends a handed-off run before it writes anything", async ({ page, weft }) => {
+  test("the icon can be hidden from Viewing as, and Stop task ends a task before it writes anything", async ({ page, weft }) => {
     await openApp(page, "/app");
     const icon = page.getByTestId(A.icon);
     const point = async () => { await page.mouse.move(700, 420); await page.mouse.move(720, 440); };
@@ -747,14 +763,14 @@ test.describe("GP27 the cursor assistant", () => {
       await expect(icon).not.toHaveAttribute("aria-hidden", "true");
     });
 
-    await test.step("Stop on the progress card cancels the chat run while it works; no proposal or action is written", async () => {
+    await test.step("Stop task cancels the narrated task while it works; no proposal or action is written", async () => {
       const actions = (await weft.actions()).length;
       const proposals = (await weft.proposals()).length;
       const popover = await ask(page, "Give Felix Wainwright a raise of 2 percent from November 16");
-      const progress = popover.getByTestId(A.progress);
+      const progress = popover.getByTestId(A.task);
       await expect(progress).toBeVisible();
-      // The chat run's first model step is held (scenarios/chat_held_raise.json), so the run is still working here.
-      const stop = progress.getByTestId(A.stop);
+      // The task's first model step is held (scenarios/chat_held_raise.json), so the run is still working here.
+      const stop = progress.getByTestId(A.taskStop);
       await expect(stop).toBeVisible();
       // A cancel the server refuses is not a stop: the card says so, and Stop stays to press again.
       const isCancel = (u: URL) => /\/api\/v1\/agent\/runs\/run_[^/]+\/cancel$/.test(u.pathname);
@@ -767,18 +783,15 @@ test.describe("GP27 the cursor assistant", () => {
       // A cancel that reaches a run already finished (the route answers with the run as it is) is no stop either.
       await page.route(isCancel, (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: "run_done", status: "done" }) }));
       await stop.click();
-      await expect(stop).not.toHaveAttribute("aria-disabled", "true");
-      await expect(progress).not.toContainText("The agent stopped");
+      await expect(stop).toBeEnabled();
       await expect(progress).not.toContainText("Stopped.");
       await page.unroute(isCancel);
       const cancel = page.waitForRequest((r) => r.method() === "POST" && /\/api\/v1\/agent\/runs\/run_[^/]+\/cancel$/.test(new URL(r.url()).pathname));
       await stop.click();
       const runId = /\/runs\/(run_[^/]+)\/cancel$/.exec(new URL((await cancel).url()).pathname)![1]!;
       await expect(stop).toHaveCount(0);
-      await expect(progress.getByRole("status")).toBeVisible();
-      // The heading says it stopped, never that the agent is still working.
-      await expect(progress).toContainText("The agent stopped");
-      await expect(progress).not.toContainText("The agent is working on it");
+      // It says it stopped, and that the cards it filed (none here) stay in the Inbox.
+      await expect(progress).toContainText("Stopped. Any card it filed stays in the Inbox for you.");
       const run = await eventually(() => weft.get<{ id: string; status: string; trigger: string; recipe?: string | null }>(`/v1/agent/runs/${runId}`), (r) => (r.status === "cancelled" ? r : undefined), "the chat run ends cancelled");
       expect(run.trigger).toBe("chat");
       await expect(progress).toHaveAttribute("data-status", "cancelled");
@@ -806,6 +819,28 @@ test.describe("GP27 the cursor assistant", () => {
       if (t.handoff?.to) await eventually(() => weft.get<{ status: string }>(`/v1/agent/runs/${t.handoff!.to}`), (r) => (r.status === "cancelled" ? r : undefined), "the chat run it handed to is cancelled");
       else expect(t.run.status).toBe("cancelled");
       expect((await weft.proposals()).length, "no proposal was filed").toBe(proposals);
+    });
+
+    await test.step("a task's card closed once it shows: the task goes on in the pill, which opens its card again to stop it", async () => {
+      const proposals = (await weft.proposals()).length;
+      const popover = await ask(page, "Give Felix Wainwright a raise of 2 percent from November 16");
+      const shown = popover.getByTestId(A.task);
+      await expect(shown).toBeVisible();
+      const runId = (await shown.getAttribute("data-run-id"))!;
+      expect(runId).toMatch(/^run_/);
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId(A.popover)).toHaveCount(0);
+      // The task is still working (its first model step is held), and the pill says so in code words.
+      const pill = page.getByTestId(A.taskPill);
+      await expect(pill).toHaveAttribute("data-state", "working");
+      expect((await weft.get<{ status: string }>(`/v1/agent/runs/${runId}`)).status).not.toBe("cancelled");
+      await pill.click();
+      const task = page.getByTestId(A.task);
+      await expect(task).toHaveAttribute("data-run-id", runId);
+      await task.getByTestId(A.taskStop).click();
+      await eventually(() => weft.get<{ status: string }>(`/v1/agent/runs/${runId}`), (r) => (r.status === "cancelled" ? r : undefined), "Stop task cancels it");
+      expect((await weft.proposals()).length, "no proposal was filed").toBe(proposals);
+      await dismiss(page);
     });
   });
 
