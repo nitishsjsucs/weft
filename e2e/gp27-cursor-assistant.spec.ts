@@ -6,8 +6,9 @@
 // the refusal to approve, the deep link a show lands on, the handoff to the full agent (progress card, approval card,
 // chips, a choice), a walkthrough with a refused step, view state kept in the link (tabs, the Time Off calendar's
 // department and month), an offer row tagged as its offer, the hidden-icon setting, Stop on a handoff's progress
-// card, and the phone layout. Every check that matters for safety reads the API back: the assistant never decides,
-// submits or changes anything.
+// card, a browser without a speech service (live recognition fails with "network", so a clip goes to the local
+// transcription route), and the phone layout. Every check that matters for safety reads the API back: the assistant
+// never decides, submits or changes anything.
 import type { Locator, Page } from "@playwright/test";
 import { eventually, expect, openApp, SEED, test, tid, type WeftApi } from "./fixtures";
 import { ASSIST_TID as A } from "../packages/contracts/src/ext/assist";
@@ -863,6 +864,91 @@ test.describe("GP27 the cursor assistant", () => {
       expect(reachable).toBe(true);
       await page.keyboard.press("Escape");
       await expect(page.getByTestId(A.composer)).toHaveCount(0);
+    });
+  });
+
+  test("a browser without a speech service records a clip and the local transcription route writes it down", async ({ page }) => {
+    // Helium and other Chromium builds without Google's speech service: live recognition fails with "network" at once.
+    // The microphone is a quiet tone the browser's own MediaRecorder records; the clip is converted in the page.
+    await page.addInitScript(() => {
+      const w = window as unknown as Record<string, unknown>;
+      class NoService {
+        lang = "en-US"; interimResults = true; continuous = false; maxAlternatives = 1;
+        onresult: ((e: unknown) => void) | null = null;
+        onerror: ((e: unknown) => void) | null = null;
+        onend: (() => void) | null = null;
+        start() { (w.__liveStarts as number | undefined) ??= 0; w.__liveStarts = (w.__liveStarts as number) + 1; setTimeout(() => { this.onerror?.({ error: "network" }); this.onend?.(); }, 50); }
+        stop() {}
+        abort() {}
+      }
+      w.SpeechRecognition = NoService;
+      w.webkitSpeechRecognition = NoService;
+      navigator.mediaDevices.getUserMedia = async () => {
+        const ctx = new AudioContext();
+        await ctx.resume().catch(() => undefined);
+        const tone = ctx.createOscillator(), gain = ctx.createGain(), out = ctx.createMediaStreamDestination();
+        gain.gain.value = 0.05;
+        tone.connect(gain).connect(out);
+        tone.start();
+        return out.stream;
+      };
+    });
+    // The e2e API runs the scripted provider, so its health says no dictation: here it says yes, and the route's answer
+    // is stubbed (no clip leaves the machine in a test).
+    let dictation = true;
+    await page.route("**/api/v1/health", async (route) => {
+      const res = await route.fetch();
+      await route.fulfill({ response: res, json: { ...((await res.json()) as object), dictation } });
+    });
+    const clips: { body: Buffer; principal: string | null; type: string | null }[] = [];
+    await page.route("**/api/_hosted/dictate", async (route) => {
+      const req = route.request();
+      clips.push({ body: req.postDataBuffer() ?? Buffer.alloc(0), principal: req.headers()["x-weft-principal"] ?? null, type: req.headers()["content-type"] ?? null });
+      await route.fulfill({ status: 200, json: { ok: true, text: "Where is the audit log?", seconds: 1, neurons: 0 } });
+    });
+    await openApp(page, "/app");
+
+    await test.step("live recognition fails with network; a clip is recorded, sent as 16 kHz mono WAV, and asked", async () => {
+      await page.keyboard.press("ControlOrMeta+KeyJ");
+      const mic = page.getByTestId(A.mic);
+      await expect(mic).toHaveAttribute("data-mode", "live");
+      await mic.click();
+      await expect(mic).toHaveAttribute("aria-pressed", "true");
+      await expect.poll(() => page.evaluate(() => (window as unknown as { __liveStarts?: number }).__liveStarts ?? 0)).toBe(1);
+      await page.waitForTimeout(1_200);
+      await expect(page.getByTestId(A.voiceNote)).toHaveText("");
+      await mic.click();
+      const popover = page.getByTestId(A.popover);
+      await expect(popover).toBeVisible();
+      await expect(popover).toContainText("Where is the audit log?");
+      expect(clips).toHaveLength(1);
+      const wav = clips[0]!;
+      expect(wav.principal).toBe("usr_dana");
+      expect(wav.type).toBe("audio/wav");
+      expect(wav.body.subarray(0, 4).toString("latin1")).toBe("RIFF");
+      expect(wav.body.subarray(8, 12).toString("latin1")).toBe("WAVE");
+      expect([wav.body.readUInt16LE(20), wav.body.readUInt16LE(22), wav.body.readUInt32LE(24), wav.body.readUInt16LE(34)]).toEqual([1, 1, 16_000, 16]);
+      const seconds = (wav.body.length - 44) / 32_000;
+      expect(seconds).toBeGreaterThan(0.5);
+      expect(seconds).toBeLessThanOrEqual(15);
+      await dismiss(page);
+    });
+
+    await test.step("the next question goes straight to a clip, without trying live recognition again", async () => {
+      await page.keyboard.press("ControlOrMeta+KeyJ");
+      await expect(page.getByTestId(A.mic)).toHaveAttribute("data-mode", "record");
+      await page.keyboard.press("Escape");
+      expect(await page.evaluate(() => (window as unknown as { __liveStarts?: number }).__liveStarts)).toBe(1);
+    });
+
+    await test.step("without the local route it says the browser has no speech service and what to do", async () => {
+      dictation = false;
+      await page.reload();
+      await expect(page.getByTestId(A.icon)).toBeVisible();
+      await page.keyboard.press("ControlOrMeta+KeyJ");
+      await page.getByTestId(A.mic).click();
+      await expect(page.getByTestId(A.voiceNote)).toHaveText("This browser has no speech service, and this Weft is not set up to transcribe clips (that needs WEFT_LLM=openai and an OpenAI key). Type your question instead.");
+      expect(clips).toHaveLength(1);
     });
   });
 

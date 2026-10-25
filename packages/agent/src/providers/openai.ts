@@ -230,3 +230,46 @@ export function openaiProvider(opts: OpenAIProviderOptions): ModelProvider {
     },
   };
 }
+
+// ---- transcription (the cursor assistant's voice in on the local app; ext/assist-dictation.ts) ----------------
+
+export interface OpenAITranscribeInput {
+  apiKey: string;
+  /** A 16 kHz mono 16-bit PCM WAV clip the caller has already checked. */
+  audio: Uint8Array;
+  model: string;
+  language: string;
+  timeoutMs?: number;
+  /** The fetch the SDK uses (tests; default the global fetch, read when the client is made). */
+  fetch?: typeof fetch;
+  signal?: AbortSignal;
+}
+export type OpenAITranscribeResult =
+  | { ok: true; text: string; usage: { inputTokens: number; outputTokens: number } | null; requestId: string | null }
+  /** `kind`: config (a refused key or model), unavailable (the service failed or was unreachable), timeout. Never the audio or a transcript. */
+  | { ok: false; kind: "config" | "unavailable" | "timeout" | "invalid"; status: number | null; requestId: string | null };
+
+/**
+ * One clip through POST /v1/audio/transcriptions with the provider's client settings (maxRetries 0; the caller has
+ * reserved the spend). The SDK's own error text is dropped: only the error's kind, status and request id come back.
+ */
+export async function openaiTranscribe(input: OpenAITranscribeInput): Promise<OpenAITranscribeResult> {
+  const client = createOpenAIClient(input.apiKey, input.timeoutMs ?? 30_000, input.fetch ? { fetch: input.fetch } : {});
+  try {
+    const file = await OpenAI.toFile(input.audio, "clip.wav", { type: "audio/wav" });
+    const call = client.audio.transcriptions.create({ file, model: input.model, language: input.language, response_format: "json" }, input.signal ? { signal: input.signal } : undefined);
+    const { data, response, request_id } = await call.withResponse();
+    const raw = data as { text?: unknown; usage?: { type?: string; input_tokens?: unknown; output_tokens?: unknown } };
+    const u = raw.usage;
+    const usage = u && u.type === "tokens" && typeof u.input_tokens === "number" && typeof u.output_tokens === "number" ? { inputTokens: u.input_tokens, outputTokens: u.output_tokens } : null;
+    return { ok: true, text: typeof raw.text === "string" ? raw.text : "", usage, requestId: request_id ?? response.headers.get("x-request-id") };
+  } catch (e) {
+    const status = typeof (e as { status?: unknown })?.status === "number" ? (e as { status: number }).status : null;
+    const requestId = (e as { requestID?: string | null })?.requestID ?? null;
+    const kind = e instanceof OpenAI.APIUserAbortError || e instanceof OpenAI.APIConnectionTimeoutError ? "timeout"
+      : e instanceof OpenAI.AuthenticationError || e instanceof OpenAI.PermissionDeniedError || e instanceof OpenAI.NotFoundError ? "config"
+      : e instanceof OpenAI.BadRequestError ? "invalid"
+      : "unavailable";
+    return { ok: false, kind, status, requestId };
+  }
+}

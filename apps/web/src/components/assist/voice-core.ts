@@ -1,17 +1,110 @@
-// Which voice paths a browser has (research/cursor-assistant.md 4.4 and 7.4 to 7.5), as pure decisions so vitest covers
-// every fallback. Voice in: the browser's live speech recognition with a live transcript where it exists; otherwise
-// a 16 kHz WAV clip to the hosted dictation route (hosted only); otherwise none (local without speech recognition:
-// type instead). Voice out (off by default): Chatterbox Nano in the browser on WebGPU when it can run here; then, on
+// Which voice paths a browser has (research/cursor-assistant.md 4.4 and 7.4 to 7.8), as pure decisions so vitest covers
+// every fallback. Voice in: the browser's live speech recognition with a live transcript where it exists and works;
+// otherwise a 16 kHz WAV clip to the dictation route (Workers AI whisper on the hosted app; on the local app OpenAI's
+// transcription through the local API, when /v1/health says `dictation`); otherwise none, and a message that names
+// the reason and what to do. Voice out (off by default): Chatterbox Nano in the browser on WebGPU when it can run here; then, on
 // the hosted app, Deepgram Aura-2 through Weft's own speak route; then the browser's built-in speech synthesis with a
 // voice the device itself provides (localService), never one that sends the text to another service.
 export type VoiceInMode = "live" | "record" | "none";
 export type VoiceOutEngine = "chatterbox" | "aura" | "browser";
 
-export interface VoiceInEnv { speechRecognition: boolean; mediaRecorder: boolean; getUserMedia: boolean; hosted: boolean }
+export interface VoiceInEnv {
+  speechRecognition: boolean; mediaRecorder: boolean; getUserMedia: boolean; hosted: boolean;
+  /** The local API transcribes clips (/v1/health `dictation`); the hosted app always has its own route. */
+  dictation?: boolean;
+  /** Live recognition already failed in this page for want of its service: go straight to a clip. */
+  liveFailed?: boolean;
+}
+/** A dictation route this app has: the hosted one, or the local API's when health says so. */
+export const canDictate = (e: Pick<VoiceInEnv, "hosted" | "dictation" | "mediaRecorder" | "getUserMedia">): boolean =>
+  (e.hosted || e.dictation === true) && e.mediaRecorder && e.getUserMedia;
 export function voiceInMode(e: VoiceInEnv): VoiceInMode {
-  if (e.speechRecognition) return "live";
-  if (e.hosted && e.mediaRecorder && e.getUserMedia) return "record";
+  if (e.speechRecognition && !(e.liveFailed && canDictate(e))) return "live";
+  if (canDictate(e)) return "record";
   return "none";
+}
+
+/** Live recognition errors that mean the browser's speech service is missing or refused, not the person or the mic. */
+export const SERVICE_ERRORS: ReadonlySet<string> = new Set(["network", "service-not-allowed", "language-not-supported"]);
+/** The mode to try after live recognition fails with `error`: a clip, when the service is the problem and a route exists. */
+export function voiceInFallback(error: string, e: Pick<VoiceInEnv, "hosted" | "dictation" | "mediaRecorder" | "getUserMedia">): VoiceInMode | null {
+  return SERVICE_ERRORS.has(error) && canDictate(e) ? "record" : null;
+}
+
+/** What the person reads when voice in cannot go on: the reason, then what to do. */
+export const VOICE_COPY = {
+  none: "Voice is not available in this browser. Type your question instead.",
+  noRecorder: "This browser cannot record audio. Type your question instead.",
+  noServiceLocal: "This browser has no speech service, and this Weft is not set up to transcribe clips (that needs WEFT_LLM=openai and an OpenAI key). Type your question instead.",
+  noService: "This browser has no speech service, and it cannot record a clip here. Type your question instead.",
+  switchedToClip: "This browser's speech service is not available here, so voice now records a clip. Press the microphone again to speak, or type.",
+  serviceBlocked: "This browser does not allow its speech service here. Type your question instead.",
+  language: "This browser's speech service does not take US English. Type your question instead.",
+  denied: "The browser did not allow the microphone. Type your question, or allow the microphone and try again.",
+  noMic: "No microphone was found. Connect one, or pick one in the browser's settings, then try again, or type.",
+  micBusy: "The microphone is busy in another app. Close it there and try again, or type.",
+  micFailed: "The microphone stopped working. Check it and try again, or type.",
+  noSpeech: "No speech was heard. Try again, or type.",
+  unreadable: "The recording could not be read. Try again, or type.",
+  tooLong: "The clip was too long. Keep it under 15 seconds, or type.",
+  unavailable: "The transcription service is unavailable. Type your question instead.",
+  unreachable: "The transcription service could not be reached. Try again, or type.",
+  budget: "Voice clips are paused: the spend cap for transcription is used up. Type your question instead.",
+  busy: "Too many voice clips in a minute. Wait a moment and try again, or type.",
+  failed: "Voice input stopped. Type your question instead.",
+} as const;
+
+/** The message for a live recognition error with no clip to fall back to. */
+export function liveErrorMessage(error: string, e: Pick<VoiceInEnv, "hosted" | "dictation" | "mediaRecorder" | "getUserMedia">): string {
+  switch (error) {
+    case "not-allowed": return VOICE_COPY.denied;
+    case "no-speech": return VOICE_COPY.noSpeech;
+    case "audio-capture": return VOICE_COPY.noMic;
+    case "service-not-allowed": return VOICE_COPY.serviceBlocked;
+    case "language-not-supported": return VOICE_COPY.language;
+    case "network": return !e.hosted && e.mediaRecorder && e.getUserMedia ? VOICE_COPY.noServiceLocal : VOICE_COPY.noService;
+    default: return failedWith(error);
+  }
+}
+
+/** The message when no voice path exists at all (no live recognition, no clip route). */
+export function noVoiceMessage(e: VoiceInEnv): string {
+  if (e.speechRecognition) return VOICE_COPY.none;
+  if (!e.mediaRecorder || !e.getUserMedia) return VOICE_COPY.noRecorder;
+  return e.hosted ? VOICE_COPY.none : VOICE_COPY.noServiceLocal;
+}
+
+/** The message for a getUserMedia or MediaRecorder failure, by the DOMException's name. */
+export function micErrorMessage(name: string | null | undefined): string {
+  switch (name) {
+    case "NotAllowedError": case "SecurityError": return VOICE_COPY.denied;
+    case "NotFoundError": case "OverconstrainedError": return VOICE_COPY.noMic;
+    case "NotReadableError": case "AbortError": return VOICE_COPY.micBusy;
+    case "NotSupportedError": return VOICE_COPY.noRecorder;
+    default: return failedWith(name);
+  }
+}
+
+/** The message for a refused or failed clip: the route's code (either app's), its HTTP status and its own message. */
+export function dictationErrorMessage(f: { code?: string | null; status?: number | null; network?: boolean }): string {
+  if (f.network) return VOICE_COPY.unreachable;
+  switch (f.code) {
+    case "DICTATION_UNREADABLE": return VOICE_COPY.unreadable;
+    case "DICTATION_TOO_LONG": return VOICE_COPY.tooLong;
+    case "DICTATION_BUDGET": return VOICE_COPY.budget;
+    case "DICTATION_RATE_LIMITED": case "RATE_LIMITED": return VOICE_COPY.busy;
+    case "DICTATION_UNAVAILABLE": case "DICTATION_DISABLED": return VOICE_COPY.unavailable;
+    case "DICTATION_FAILED": return VOICE_COPY.unreachable;
+  }
+  if (f.status === 429) return VOICE_COPY.busy;
+  if (f.status === 413) return VOICE_COPY.tooLong;
+  if (f.status === 502 || f.status === 503 || f.status === 504) return VOICE_COPY.unavailable;
+  return f.status ? failedWith(`HTTP ${f.status}`) : VOICE_COPY.failed;
+}
+
+/** The generic message, with what stopped it when that is a short code (never free text from a page or server). */
+function failedWith(what: string | null | undefined): string {
+  return what && /^[A-Za-z0-9 -]{1,40}$/.test(what) ? `Voice input stopped (${what}). Type your question instead.` : VOICE_COPY.failed;
 }
 
 export interface VoiceOutEnv {

@@ -1019,6 +1019,10 @@ export const choiceText = (o: Pick<ClosingChip, "label" | "id">): string =>
 // In a file of their own with no zod, so the extras Worker that speaks them stays small (apps/cf extras boundary).
 export * from "./assist-speech";
 
+// ---- voice in on the local app (the OpenAI transcription route) ------------------------------------------------
+
+export * from "./assist-dictation";
+
 // ---- the help corpus the instant resolver reads ------------------------------------------------------------
 
 export interface AssistHelpEntry {

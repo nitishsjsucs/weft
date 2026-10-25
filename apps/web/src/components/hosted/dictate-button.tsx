@@ -18,12 +18,12 @@ const browserOfflineAudio: OfflineAudio = (channels, frames, sampleRate) => new 
 
 /**
  * The recorder's clip (WebM, Ogg or MP4, whatever MediaRecorder made) as 16 kHz mono 16-bit PCM WAV: decoded at
- * 16 kHz, rendered through a one-channel context (which downmixes), cut at DICTATION_MAX_SECONDS (a recorder stops a
- * little late) and encoded with encodePcm16Wav. Exported for tests.
+ * 16 kHz, rendered through a one-channel context (which downmixes), cut at `maxSeconds` (DICTATION_MAX_SECONDS here,
+ * 15 for the cursor assistant; a recorder stops a little late) and encoded with encodePcm16Wav. Exported for tests.
  */
-export async function toDictationWav(clip: Blob, audio: OfflineAudio = browserOfflineAudio): Promise<Blob> {
+export async function toDictationWav(clip: Blob, audio: OfflineAudio = browserOfflineAudio, maxSeconds: number = DICTATION_MAX_SECONDS): Promise<Blob> {
   const decoded = await audio(1, 1, DICTATION_SAMPLE_RATE).decodeAudioData(await clip.arrayBuffer());
-  const frames = Math.max(1, Math.min(Math.ceil(decoded.duration * DICTATION_SAMPLE_RATE), DICTATION_MAX_SECONDS * DICTATION_SAMPLE_RATE));
+  const frames = Math.max(1, Math.min(Math.ceil(decoded.duration * DICTATION_SAMPLE_RATE), Math.round(maxSeconds * DICTATION_SAMPLE_RATE)));
   const ctx = audio(1, frames, DICTATION_SAMPLE_RATE);
   const source = ctx.createBufferSource();
   source.buffer = decoded;
@@ -33,12 +33,26 @@ export async function toDictationWav(clip: Blob, audio: OfflineAudio = browserOf
   return new Blob([encodePcm16Wav(mono.getChannelData(0), DICTATION_SAMPLE_RATE) as Uint8Array<ArrayBuffer>], { type: "audio/wav" });
 }
 
-/** POST the WAV clip; the text, or an error line. Exported for tests. */
-export async function transcribe(audio: Blob, f: typeof fetch = apiFetch): Promise<string> {
-  const res = await f(HOSTED_PATHS.dictate, { method: "POST", headers: { accept: "application/json", "content-type": audio.type || "audio/wav" }, body: audio });
-  const j = (await res.json().catch(() => null)) as (DictationResult & { message?: string }) | null;
-  if (!res.ok || !j) throw new Error(j?.message ?? `Dictation failed (${res.status}).`);
-  if (!j.ok) throw new Error(j.message);
+/** A refused or failed clip: the route's message, its code when it gave one, and the HTTP status (0: never reached). */
+export class DictationError extends Error {
+  constructor(message: string, readonly code: string | null, readonly status: number) { super(message); this.name = "DictationError"; }
+}
+
+/**
+ * POST the WAV clip; the text, or a DictationError. The same path on both apps: the hosted front Worker's route, or
+ * on Node the local API's (through the Next rewrite), which also needs `headers` (the signed-in person). Exported for
+ * tests.
+ */
+export async function transcribe(audio: Blob, f: typeof fetch = apiFetch, headers: Record<string, string> = {}): Promise<string> {
+  let res: Response;
+  try {
+    res = await f(HOSTED_PATHS.dictate, { method: "POST", headers: { accept: "application/json", "content-type": audio.type || "audio/wav", ...headers }, body: audio });
+  } catch {
+    throw new DictationError("Dictation could not reach the server.", null, 0);
+  }
+  const j = (await res.json().catch(() => null)) as (DictationResult & { message?: string; code?: string }) | null;
+  if (!res.ok || !j) throw new DictationError(j?.message ?? `Dictation failed (${res.status}).`, j && typeof j.code === "string" ? j.code : null, res.status);
+  if (!j.ok) throw new DictationError(j.message, j.code, res.status);
   return j.text.trim();
 }
 

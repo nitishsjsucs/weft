@@ -107,6 +107,7 @@ New `assist` tasks in the eval suite, with deterministic graders:
 5. **Voice out:** off by default. When on: Chatterbox Nano in the browser (community ONNX build, MIT, about 390 MB downloaded once and cached, WebGPU in Chrome or Edge), falling back to Deepgram Aura-2 on Workers AI (about $0.006 per short answer) where the browser cannot run it.
 6. **The in-browser voice:** Resemble AI's built-in default voice, the `conds.pt` its MIT model repos ship and its own code loads when it is given no reference clip (ResembleAI/chatterbox-nano at a pinned revision). Who the speaker is and their consent are not documented; that was accepted.
 7. **Marking:** spoken answers carry no label and no audio watermark (the ONNX path applies none, unlike upstream's PerTh watermark in PyTorch).
+8. **Voice in without a speech service (2026-10-25).** Nitish uses Helium, a Chromium build without Google's speech service, so live recognition failed with `network` every time and he could never speak to the assistant on the local app. Decision: for browsers without a working speech service, the local app records a short clip and transcribes it through the local API with his OpenAI key (about $0.003 a minute); the hosted app keeps Weft's own Cloudflare transcription. Audio from the local app going to OpenAI is new and approved for this purpose only.
 
 ## 8. What was built (2026-10-24)
 
@@ -175,6 +176,28 @@ Where it differs from sections 4 and 7:
   (0% WER with 300 ms of padding). The
   hosted CSP adds `https://huggingface.co`, `https://*.hf.co` and `'wasm-unsafe-eval'` because the export ships that
   voice file; without it, nothing.
+- **Voice in without a speech service (7.8).** Live recognition that fails with `network`, `service-not-allowed` or
+  `language-not-supported`, or a browser with no speech recognition at all, records a clip of at most 15 s as 16 kHz
+  mono WAV and sends it to `POST /api/_hosted/dictate`, the same path, request and `DictationResult` on both apps.
+  On Node that is the API's own route (`apps/api/src/routes/dictation.ts`, `packages/contracts/src/ext/assist-dictation.ts`):
+  a signed-in person's 16 kHz mono 16-bit PCM WAV of at most 16 s and 520,000 bytes goes to OpenAI's
+  `gpt-4o-mini-transcribe` (English) through the provider's own SDK client (`openaiTranscribe` in
+  `packages/agent/src/providers/openai.ts`, maxRetries 0) with the key the API already holds; the cost is reserved
+  before the call at twice the per-minute rate and settled at the larger of the per-minute figure and the reported
+  tokens at the listed rates ($1.25 input, $5.00 output per million), against the day and live caps. The audio and
+  the transcript are never logged or stored, and OpenAI's error text never reaches the answer. With the scripted
+  provider, another provider or no key it refuses with 503 `DICTATION_UNAVAILABLE`, and `/v1/health` carries
+  `dictation` (a boolean) so the client knows before it records. Once live recognition has failed for want of its
+  service, the page records straight away for later questions; a Stop pressed before that failure arrived starts no
+  clip and says the next press records one. Words already written down when the service goes away are asked as they
+  are. A browser with no speech recognition at all waits for health on the first press before it decides. A clip
+  under 0.1 s is no speech heard (200 with empty text, nothing reserved). Each stop has its own message (no speech service, no
+  microphone, a busy microphone, the transcription service unavailable or out of budget, and others). OpenAI's model
+  page marks `gpt-4o-mini-transcribe` deprecated with no shutdown date; the pricing page also lists `gpt-transcribe`
+  at about $0.0045 a minute if it has to change. Checked live on 2026-10-25: macOS `say` spoke "Where is the audit
+  log?", afconvert made it 16 kHz mono 16-bit WAV (1.41 s), and posted to an API started with `WEFT_LLM=openai` it
+  came back as "Where is the audit log?"; the ledger reserved $0.000142 and settled $0.000071, and neither the API's
+  log nor its data dir held the transcript.
 - **Tests.** Unit tests for every core (contracts, executor, grounding, agent, the client's pure modules), API tests
   for the route and every handoff case, the browser golden path `e2e/gp27-cursor-assistant.spec.ts` at 1440 by 900
   and 390 by 844 with faked speech recognition, and the hosted check `e2e/cf/cf-assist.spec.ts`. The eval tasks of
