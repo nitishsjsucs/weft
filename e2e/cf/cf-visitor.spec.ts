@@ -39,7 +39,9 @@ test("Turnstile starts a visitor's own workspace, a mutation refreshes the human
   expect(ra.status).toBe("leased");
   expect(ra.slot).toMatch(/^slot-\d$/);
   expect(ra.slot).not.toBe(operator.lease.slot);
-  expect(await bannerWorld(pa)).toBe("slot");
+  // The marker already reads "showcase" when the lease answers, and the tab switches once its fresh session read
+  // lands: wait for the switch rather than read the marker once.
+  await expect(pa.getByTestId("hosted-world")).toHaveAttribute("data-world", "slot", { timeout: 30_000 });
   await expect(pa.getByTestId("hosted-world")).toHaveAttribute("data-slot", ra.slot!);
   await expect(pa.getByTestId("hosted-start")).toHaveCount(0);
   const calls = (await stubCalls()).slice(before);
