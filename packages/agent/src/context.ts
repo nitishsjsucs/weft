@@ -49,6 +49,12 @@ export interface ChatPackInput {
   /** A follow-up in a conversation thread: the rendered <earlier_conversation> block (threads.ts), placed just before
    * the request. Empty or omitted leaves the pack byte-identical to a single run's. */
   earlier?: string;
+  /**
+   * A narrated task in this thread that waits for decisions (contracts ext/present.ts): code's line of its pending
+   * and decided proposal ids and statuses, so a new message neither files them again nor relies on model prose.
+   * Omitted leaves the pack byte-identical.
+   */
+  waitingTask?: string | null;
 }
 
 export const CHAT_BUDGET_TOKENS = 4000;
@@ -60,6 +66,7 @@ export function chatPack(p: ChatPackInput): string {
     `acting_for: ${p.actingFor}`,
     `grants: ${grants}`,
     p.pageContext ? `page: ${escapeTagText(p.pageContext)}` : null,
+    p.waitingTask ? `waiting_task: ${escapeTagText(p.waitingTask)}` : null,
   ].filter(Boolean).join("\n");
   const request = `<request>${escapeTagText(p.request)}</request>`;
   // Overflow drops open-loop rows beyond 20, then truncates the company summary; never the request or the earlier

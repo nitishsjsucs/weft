@@ -14,7 +14,7 @@ import type { Db } from "@weft/db";
 import { newNonce } from "./canonical";
 import { chatPack, routineDraftPack, routinePack, type OpenLoop } from "./context";
 import { LUNA, pricesFor, ZERO_USAGE, type Prices } from "./cost";
-import { BUDGETS, MAX_REQUEUES, runLoop, traceWakeSegment, type ChecklistState, type RunSetup } from "./loop";
+import { BUDGETS, MAX_REQUEUES, outputFor, runLoop, TASK_BUDGET, traceWakeSegment, type ChecklistState, type RunSetup } from "./loop";
 import type { PromptKind } from "./prompts/index";
 import { PORTAL_PAGE_MARKER, ROLE_PORTAL, portalPack } from "./prompts/portal";
 import { concurrencyFor, createRunQueue, type RunQueue } from "./queue";
@@ -28,9 +28,10 @@ import { immediateRunHost } from "./run-host";
 import { earlierConversationBlock, type EarlierTurn } from "./threads";
 import type { ScriptSource } from "./script-source";
 import type { RunHost } from "../../contracts/src/ext/cf-agent";
-import { ASSIST_TOOLS } from "../../contracts/src/ext/assist";
+import { ASSIST_COPY, ASSIST_TOOLS, ENTITY_RE, readsExplain, recordReadOf, type AssistInput } from "../../contracts/src/ext/assist";
+import type { TaskStopWhy } from "../../contracts/src/ext/present";
 import { assistPack } from "./assist/pack";
-import { resolveAssist, resolverProvider, type AssistResolution } from "./assist/resolver";
+import { readsAsChange, resolveAssist, resolverProvider, type AssistResolution } from "./assist/resolver";
 
 export { CHAT_TOOLS, DRAFT_TOOLS } from "@weft/contracts";
 import { CHAT_TOOLS, DRAFT_TOOLS } from "@weft/contracts";
@@ -46,7 +47,7 @@ export interface RoutinesView {
 
 /** Deterministic chat context from DB rows (apps/api provides it; the brain never reads domain tables). */
 export interface ChatContextSource {
-  chat(input: { companyId: string; runId: string }): Promise<{ actingFor: string; grants: Record<string, string>; companySummary: string; openLoops: OpenLoop[]; principalId?: string | null }>;
+  chat(input: { companyId: string; runId: string }): Promise<{ actingFor: string; grants: Record<string, string>; companySummary: string; openLoops: OpenLoop[]; principalId?: string | null; waitingTask?: string | null }>;
   channels?(companyId: string): Promise<string[]>;
   /** Wave 2 (w2-memory): a <recall> block for the run start, or "" for none. */
   recall?(input: { companyId: string; runId: string; kind: "chat" | "routine"; query: string; subjectRefs: string[] }): Promise<string>;
@@ -67,8 +68,26 @@ export interface ChatContextSource {
    * for the question, the same caps; tainted when `taintedBy` is set), starts it with `start`, and returns its id.
    * apps/api provides it; absent, an assist run cannot hand off and ends with its own answer.
    */
-  handoff?(input: { companyId: string; fromRunId: string; question: string; threadId: string | null; taintedBy: string | null }, start: (handle: RunHandle, allowlist: readonly string[] | null) => Promise<void>): Promise<string | null>;
+  handoff?(input: { companyId: string; fromRunId: string; question: string; threadId: string | null; taintedBy: string | null; reason?: string; /** Code (the resolver's stand-in or the loop's own rule) chose this handoff, not the model. */ forced?: boolean }, start: (handle: RunHandle, allowlist: readonly string[] | null, task?: { canPropose: boolean } | null) => Promise<void>): Promise<string | null>;
 }
+
+/** What a task-mode chat run starts with (contracts ext/present.ts): whether code gave it the act list, and the run it continues. */
+export interface TaskStart { canPropose: boolean; continuesRunId?: string | null }
+
+/**
+ * The record an explain question about the pointer is about (contracts ext/assist.ts readsExplain): the entity under
+ * the pointer, else the selection's, when it is a whole id of a kind records.get can read. A composite paycheck id
+ * reads as its pay run. Null for a change request or anything else.
+ */
+export function pointerRecordOf(text: string, a: AssistInput): string | null {
+  if (!readsExplain(text) || readsAsChange(text)) return null;
+  const raw = a.cursor.under?.entity ?? a.cursor.selection?.entity ?? null;
+  const id = raw?.split(":")[0] ?? null;
+  return id && ENTITY_RE.test(id) && recordReadOf(id) ? id : null;
+}
+
+/** Refusal codes that mean the person's access does not open the record under the pointer. */
+const NOT_VISIBLE = new Set(["UNKNOWN_REFERENCE", "NOT_PERMITTED", "DOMAIN_NOT_FOUND", "DOMAIN_OUTSIDE_REPORTS"]);
 
 /**
  * The page facts a handoff's chat run gets as its page line: the route, the kind and id of what the pointer was on, and
@@ -229,6 +248,8 @@ export interface CreateAgentRuntimeOptions {
    * the run's screen map from the run files then. A restart never loses it the way a request's waiter would.
    */
   onAssistRunEnded?: (run: { id: string; companyId: string }) => Promise<void>;
+  /** The wall clock the loop's per-segment budget reads (tests); Date.now when absent. */
+  wallNow?: () => number;
 }
 
 export interface WeftAgentRuntime extends AgentRuntime {
@@ -243,6 +264,25 @@ export interface WeftAgentRuntime extends AgentRuntime {
   drain(timeoutMs?: number): Promise<boolean>;
   /** Wave 4 round 1 (FM11): a span for a routine run that ended without an agent run (the routines engine calls it). */
   traceRoutineRun(t: RoutineRunSpan): void;
+  /**
+   * A narrated task's next segment (contracts ext/present.ts): requeued exactly once per `requeues` value (a compare
+   * and set on the run row, so a double callback or a restart never starts two segments), with the notice; the loop
+   * starts the segment with the decision brief. Past MAX_REQUEUES it escalates. "ignored" when the run is not a task
+   * waiting with that many requeues.
+   */
+  wakeTask(runId: string, input: { requeues: number; notice: { kind: NoticeKind; attrs: Record<string, string>; text: string } }): Promise<"requeued" | "escalated" | "ignored">;
+  /** Records code words about a waiting task (a pause, a queue position) on its steps, never in the model's history. */
+  noteTask(runId: string, note: { code: string; text: string }): Promise<void>;
+  /**
+   * Stops a waiting task in code (its person's access changed, or its spend cap leaves no room for another step):
+   * escalated, with code words and, for a budget, why (`stop`, contracts ext/present.ts); its cards stay in the Inbox.
+   */
+  stopTask(runId: string, input: { reason: "ACCESS_CHANGED"; summary: string } | { reason: "BUDGET_EXCEEDED"; summary: string; stop: TaskStopWhy }): Promise<void>;
+  /**
+   * Calls `cb` each time a narrated task's segment settles waiting, after the status is written, so the waker can
+   * check its cards again (one decided while the segment was still working wakes it). Returns the unsubscribe.
+   */
+  onTaskWaiting(cb: (runId: string) => void): () => void;
 }
 
 export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSource: ScriptSource }): WeftAgentRuntime {
@@ -407,12 +447,13 @@ export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSou
     const stopped = () => cancelled.has(run.id);
     if (stopped()) return null;
     let started = null as string | null;
-    const to = await opts.contextSource.handoff({ companyId, fromRunId: run.id, question: text, threadId: run.threadId, taintedBy: state.tainted ? (state.taintedBy ?? "run") : null }, async (chatHandle, allowlist) => {
+    const to = await opts.contextSource.handoff({ companyId, fromRunId: run.id, question: text, threadId: run.threadId, taintedBy: state.tainted ? (state.taintedBy ?? "run") : null, reason: h.reason, forced: h.forced }, async (chatHandle, allowlist, task) => {
       if (stopped()) return;
       started = chatHandle.runId;
       await runtime.startChat(chatHandle, {
         text, recipe: "chat", pageContext: handoffPageLine(setup?.brief), ...(allowlist ? { allowlist } : {}),
         ...(run.threadId ? { threadId: run.threadId } : {}), handoff: { fromRunId: run.id, reason: h.reason, task: h.task, question, requestTrusted },
+        ...(task ? { task } : {}),
       });
     });
     if (!stopped()) { if (to) handedTo.set(run.id, to); return to; }
@@ -422,13 +463,16 @@ export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSou
 
   const loopDeps = {
     store, executor: opts.executor, provider: mainProvider, ledger: opts.ledger, clock: opts.clock, prices, checklist, handoff,
+    ...(opts.wallNow ? { wallNow: opts.wallNow } : {}),
     isCancelled: (id: string) => cancelled.has(id),
     signalFor: (id: string) => aborts.get(id)?.signal,
     // A local model gets its 180 s step budget (harness 11.4) plus a margin, so the provider's own timer reports first.
     modelTimeoutMs: opts.modelTimeoutMs ?? Number(env.WEFT_T_MODEL_MS ?? (opts.provider.id === "openai_compat" ? 190_000 : 120_000)),
   };
 
+  const taskWaiting = new Set<(runId: string) => void>();
   const notifySettled = (row: AgentRunRow) => {
+    if (row.status === "waiting" && row.mode === "task") for (const cb of taskWaiting) { try { cb(row.id); } catch { /* a listener never breaks a run */ } }
     if (terminal(row.status)) forget(row.id);
     if (terminal(row.status) && assistRuns.delete(row.id)) assistEnded(row);
     const ws = settledWaiters.get(row.id) ?? [];
@@ -476,14 +520,15 @@ export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSou
     });
   }
 
-  function baseRow(handle: RunHandle, p: { trigger: string; attended: boolean; routineRunId: string | null; routineId: string | null; kind: PromptKind; provider: ModelProvider; budget?: { steps: number; usd: number; minutes: number }; threadId?: string | null }): AgentRunRow {
-    const b = p.budget ?? BUDGETS[p.kind];
+  function baseRow(handle: RunHandle, p: { trigger: string; attended: boolean; routineRunId: string | null; routineId: string | null; kind: PromptKind; provider: ModelProvider; budget?: { steps: number; usd: number; minutes: number }; threadId?: string | null; task?: boolean }): AgentRunRow {
+    const b = p.budget ?? (p.task ? TASK_BUDGET : BUDGETS[p.kind]);
     const provider = p.kind === "routine" && useTemplates(p.provider, p.attended) ? templateProvider : p.provider;
     return {
       id: handle.runId, companyId, kind: "main", parentRunId: null, threadId: p.threadId ?? null, routineRunId: p.routineRunId, trigger: p.trigger, attended: p.attended,
       provider: provider.id, model: provider.model, effort: effortFor(provider), cacheKey: `weft:main:${p.routineId ?? (p.kind === "routine_draft" ? "routine_draft" : p.kind === "assist" ? "assist" : "chat")}:${companyId}`,
       status: "queued", terminalReason: null, tainted: false, taintedBy: null, checklist: null, budget: { steps: b.steps, usd: b.usd, minutes: b.minutes },
       stepsUsed: 0, requeues: 0, consecutiveErrors: 0, costUsdMicros: 0, tokens: { ...ZERO_USAGE }, createdAt: opts.clock.now(), endedAt: null, summary: null,
+      ...(p.task ? { mode: "task" as const } : {}),
     };
   }
 
@@ -525,9 +570,23 @@ export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSou
       const asked = kind === "assist" && threadId && opts.contextSource?.lastRequest ? await opts.contextSource.lastRequest({ companyId, runId: handle.runId, threadId }).catch(() => null) : null;
       const earlierAssist = asked && asked !== prior.at(-1)?.question ? [...prior, { question: asked, answer: LEFT_OUT_ANSWER }] : prior;
       // The cursor assistant's instant path: a where or how question the resolver answers is pinned to its stand-in.
-      const resolved: AssistResolution | null = kind === "assist" ? resolveAssist(input.text, input.assist!, { hosted: !!opts.providers, earlier: earlierAssist.at(-1)?.question ?? null }) : null;
+      let resolved: AssistResolution | null = kind === "assist" ? resolveAssist(input.text, input.assist!, { hosted: !!opts.providers, earlier: earlierAssist.at(-1)?.question ?? null }) : null;
+      // An explain question about what is under the pointer: code reads that record before the first model step (the
+      // executor's records.get, as the person, so scope, grants and taint apply), and the pack carries the read. A
+      // record the person's access does not open is answered in code words with no model call.
+      let pointer: { id: string; outcome: Awaited<ReturnType<AgentExecutor["exec"]>> } | null = null;
+      if (kind === "assist" && !resolved) {
+        const pid = pointerRecordOf(input.text, input.assist!);
+        const outcome = pid ? await opts.executor.exec(handle, { callId: "code_pointer", command: "records.get", args: { id: pid } }).catch(() => null) : null;
+        if (pid && outcome?.ok && outcome.status === "done") pointer = { id: pid, outcome };
+        else if (pid && outcome && !outcome.ok && NOT_VISIBLE.has(outcome.refusal.code)) {
+          pointer = { id: pid, outcome };
+          resolved = { via: "pointer", id: pid, calls: [{ name: "ui__say", args: { text: ASSIST_COPY.notVisible } }] };
+        }
+      }
+      const task = kind === "chat" && !!input.task;
       const provider = resolved ? resolverProvider(resolved) : opts.providers ? await chooseProvider(kind, true) : opts.provider;
-      const row = baseRow(handle, { trigger: "chat", attended: true, routineRunId: null, routineId: null, kind, provider, threadId });
+      const row = baseRow(handle, { trigger: "chat", attended: true, routineRunId: null, routineId: null, kind, provider, threadId, task });
       await store.createRun(row);
       const nonce = (handle as { nonce?: string }).nonce ?? newNonce();   // harness 6.3: one nonce per run, shared with the executor wrapper
       let text: string;
@@ -536,7 +595,7 @@ export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSou
         const c = (await opts.contextSource?.chat({ companyId, runId: handle.runId })) ?? { actingFor: "the person in this chat", grants: {}, companySummary: "No company summary is available.", openLoops: [] };
         principal = principalOf(c);
         const earlier = earlierAssist.length ? earlierConversationBlock(earlierAssist) : "";
-        text = assistPack({ nonce, now: opts.clock.now(), actingFor: c.actingFor, grants: c.grants, request: input.text, assist: input.assist!, ...(earlier ? { earlier } : {}) });
+        text = assistPack({ nonce, now: opts.clock.now(), actingFor: c.actingFor, grants: c.grants, request: input.text, assist: input.assist!, ...(earlier ? { earlier } : {}), ...(pointer?.outcome.ok ? { pointer: { id: pointer.id, outcome: pointer.outcome } } : {}) });
         noteRunRecall(handle.runId, { query: input.text, reason: "assist_run", chars: 0 });
       } else if (kind === "chat") {
         const c = (await opts.contextSource?.chat({ companyId, runId: handle.runId })) ?? { actingFor: "the person in this chat", grants: {}, companySummary: "No company summary is available.", openLoops: [] };
@@ -553,7 +612,7 @@ export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSou
           // A handoff from the cursor assistant: that exchange is the earlier turn this run continues.
           const turns = input.handoff ? [...prior, { question: input.handoff.question ?? input.text, answer: `The assistant at the pointer handed this to you (${input.handoff.reason}): ${input.handoff.task}` }] : prior;
           const earlier = turns.length ? earlierConversationBlock(turns) : "";
-          text = chatPack({ nonce, now: opts.clock.now(), actingFor: c.actingFor, grants: c.grants, companySummary: c.companySummary, openLoops: c.openLoops, request: input.text, pageContext: input.pageContext, ...(earlier ? { earlier } : {}) });
+          text = chatPack({ nonce, now: opts.clock.now(), actingFor: c.actingFor, grants: c.grants, companySummary: c.companySummary, openLoops: c.openLoops, request: input.text, pageContext: input.pageContext, ...(earlier ? { earlier } : {}), ...((c as { waitingTask?: string | null }).waitingTask ? { waitingTask: (c as { waitingTask?: string | null }).waitingTask } : {}) });
           text = withRecall(text, await recallFor(handle.runId, { kind: "chat", query: input.text, subjectRefs: [] }));
         }
       } else {
@@ -567,11 +626,24 @@ export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSou
         route: input.assist.screen.route,
         under: input.assist.cursor.under ? { entity: input.assist.cursor.under.entity, kind: input.assist.cursor.under.kind } : null,
         recordIds: [...new Set(input.assist.records.flatMap((r) => r.rows.map((x) => x.id)))].slice(0, 20),
+        // The records on the page (ids only): a card the person is looking at is never offered again as a copy.
+        onScreen: [...new Set(input.assist.screen.items.flatMap((i) => (i.entity ?? "").split(":").filter(Boolean)))].slice(0, 80),
       } : undefined;
       await writeContext(handle.runId, {
         promptKind: kind, allowlist, nonce, routineId: null, text, pack: true, principal, ...(resolved ? { resolved } : {}), ...(brief ? { brief, request: input.text } : {}),
         ...(input.handoff ? { handoffFrom: { runId: input.handoff.fromRunId, reason: input.handoff.reason, task: input.handoff.task, ...(input.handoff.requestTrusted ? { requestTrusted: true } : {}) } } : {}),
+        ...(task ? { mode: "task" as const, canPropose: input.task!.canPropose === true, ...(input.task!.continuesRunId ? { continuesRunId: input.task!.continuesRunId } : {}) } : {}),
       });
+      // The pointer read is recorded as code's own step (grounding evidence; never a model item).
+      if (pointer) {
+        const o = pointer.outcome;
+        const resolvedTool = (o as { resolvedTool?: string }).resolvedTool ?? null;
+        await store.appendStep(handle.runId, {
+          stage: "assemble", kind: "tool_call", parentN: null, callId: "code_pointer", toolName: "records__get", toolArgs: { id: pointer.id },
+          outcome: o.ok ? (o.status === "pending_approval" ? `pending:${o.proposalId}` : "ok") : `refused:${o.refusal.code}`,
+          result: { output: outputFor(o, null), outcome: o, codeIssued: true, ...(resolvedTool ? { resolvedTool } : {}) }, native: null, usage: null, costUsdMicros: 0, attempt: 1, requestId: null, prefixHash: null, timings: null,
+        });
+      }
       enqueue(handle.runId, providerFor(row).live);
     },
     async startRoutineRun(handle, input: { routine: RoutineDef; routineRun: RoutineRun; trigger: WeftEvent | null; precheck: PrecheckResult }) {
@@ -617,9 +689,48 @@ export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSou
       }
       enqueue(runId, providerFor(run).live, handle);
     },
+    async wakeTask(runId, input) {
+      const run = await store.getRun(runId);
+      if (!run || run.status !== "waiting" || run.requeues !== input.requeues) return "ignored";
+      const setup = await setupOf(runId);
+      if (setup?.mode !== "task") return "ignored";
+      if (run.requeues + 1 > MAX_REQUEUES) {
+        await store.updateRun(runId, { status: "escalated", terminalReason: "BUDGET_EXCEEDED", requeues: run.requeues + 1, endedAt: opts.clock.now(), summary: "I stopped here: this task used its rounds. Continue in Agent." });
+        await store.appendStep(runId, { stage: "terminal", kind: "verify", parentN: null, callId: null, toolName: null, toolArgs: null, outcome: "ok", result: { status: "escalated", reason: "BUDGET_EXCEEDED", stop: "rounds" }, native: null, usage: null, costUsdMicros: 0, attempt: 1, requestId: null, prefixHash: null, timings: null });
+        notifySettled((await store.getRun(runId))!);
+        return "escalated";
+      }
+      const handle = await handleOf(runId);
+      if (!(await store.casRequeue(runId, input.requeues))) return "ignored";
+      await store.appendStep(runId, { stage: "post", kind: "notice", parentN: null, callId: null, toolName: null, toolArgs: null, outcome: "ok", result: { notice: input.notice.kind, attrs: { ...input.notice.attrs, n: setup.nonce }, text: input.notice.text }, native: null, usage: null, costUsdMicros: 0, attempt: 1, requestId: null, prefixHash: null, timings: null });
+      if (!handle) {
+        await store.updateRun(runId, { status: "failed", terminalReason: "PROCESS_RESTART", endedAt: opts.clock.now(), summary: "The run handle was lost in a restart. Run it again." });
+        notifySettled((await store.getRun(runId))!);
+        return "ignored";
+      }
+      enqueue(runId, providerFor(run).live, handle);
+      return "requeued";
+    },
+    async stopTask(runId, input) {
+      const run = await store.getRun(runId);
+      if (!run || run.status !== "waiting") return;
+      await store.updateRun(runId, { status: "escalated", terminalReason: input.reason, endedAt: opts.clock.now(), summary: input.summary });
+      await store.appendStep(runId, { stage: "terminal", kind: "verify", parentN: null, callId: null, toolName: null, toolArgs: null, outcome: "ok", result: { status: "escalated", reason: input.reason, ...("stop" in input ? { stop: input.stop } : {}) }, native: null, usage: null, costUsdMicros: 0, attempt: 1, requestId: null, prefixHash: null, timings: null });
+      notifySettled((await store.getRun(runId))!);
+    },
+    onTaskWaiting(cb) {
+      taskWaiting.add(cb);
+      return () => { taskWaiting.delete(cb); };
+    },
+    async noteTask(runId, note) {
+      await store.appendStep(runId, { stage: "post", kind: "verify", parentN: null, callId: null, toolName: null, toolArgs: null, outcome: "ok", result: { taskNote: { code: note.code, text: note.text.slice(0, 200) } }, native: null, usage: null, costUsdMicros: 0, attempt: 1, requestId: null, prefixHash: null, timings: null });
+    },
     async wake(runId, notice) {
       const run = await store.getRun(runId);
       if (!run || run.status !== "waiting") return "ignored";
+      // A narrated task is woken only by its own listener, once nothing it filed is pending (wakeTask); a routine's
+      // decision callback that reaches it here changes nothing.
+      if (run.mode === "task" || (await setupOf(runId))?.mode === "task") return "ignored";
       const handle = await handleOf(runId);
       const items = await checklist(run);
       const pending = handle ? (await opts.executor.runState(handle)).pendingProposalIds : [];

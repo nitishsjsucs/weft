@@ -14,7 +14,18 @@ import { NOOP_LOOP_TRACE, recallDocs, runInputOf, traceRun, type LoopTrace } fro
 import { frozenPrompt, prefixHash, type PromptKind } from "./prompts/index";
 import type { NewStep, RunStore } from "./store";
 import type { GatewayStepResult } from "./providers/gateway";
-import { ASSIST_BUDGET } from "../../contracts/src/ext/assist";
+import { ASSIST_BUDGET, ASSIST_COPY, shownLine } from "../../contracts/src/ext/assist";
+import { parseFinaleLines, REASON_CODE_RE, reasonCodeOf, type TaskStopWhy } from "../../contracts/src/ext/present";
+
+/**
+ * A narrated task (a chat run in mode "task", contracts ext/present.ts). Per segment (the first run, and each wake
+ * after a person decided its cards): answer by step 6 (ANSWER_NOW at 5), 8 calls a step, a 6 minute wall from the
+ * segment's start. Across segments: 18 model steps in all and one cumulative run cap (the ledger keys it by run id);
+ * MAX_REQUEUES (2) makes at most 3 segments.
+ */
+export const TASK_BUDGET = { steps: 18, usd: 0.1, minutes: 6, toolCallsPerStep: 8, answerBy: 6 } as const;
+/** A model's one-line "why" beside a batch: at most this long, or it is not shown. */
+export const NARRATION_MAX = 160;
 
 export const BUDGETS = {
   chat: { steps: 12, usd: 0.1, minutes: 10, toolCallsPerStep: 8 },
@@ -46,7 +57,11 @@ export function presentationText(calls: readonly { name: string; argumentsJson: 
   return words.map((w) => w.trim()).filter(Boolean).join(" ");
 }
 
-/** What an assist run that ended on presentation calls reads as: each call's summary, in order ("Opened Inbox and pointed at Approve it here."). */
+/**
+ * Each presentation call's summary, in order ("Opened Inbox and pointed at Approve it here."): for progress lines and
+ * traces only. It is never a run's summary: a step that only moved the view answers with its ui__say line, or with
+ * code's past-tense line for the moves (contracts ext/assist.ts shownLine).
+ */
 export function presentationSummary(outcomes: readonly ToolOutcome[]): string {
   const lines = outcomes.flatMap((o) => (o.ok && o.status === "done" && o.summary && o.summary !== "Answered in the popover" ? [o.summary.replace(/[.\s]+$/, "")] : []));
   return lines.length ? `${lines.join(". ")}.` : "Done.";
@@ -92,13 +107,24 @@ export interface RunSetup {
    * text inside the pack can stand in for it (grounding, a handoff's question, the task code writes).
    */
   request?: string;
-  /** An assist run: the compact page facts a handoff passes on (never the screen map's text). */
-  brief?: { route: string; under: { entity: string; kind: string } | null; recordIds: string[] };
+  /**
+   * An assist run: the compact page facts a handoff passes on (never the screen map's text). `onScreen`: the record ids
+   * the screen map's items carried, so the trace never offers a copy of a card the person was looking at.
+   */
+  brief?: { route: string; under: { entity: string; kind: string } | null; recordIds: string[]; onScreen?: string[] };
   /**
    * A chat run an assist run handed its request to. `requestTrusted`: its request is the assist run's request as the
    * person wrote it, and that run counted it as evidence.
    */
   handoffFrom?: { runId: string; reason: string; task: string; requestTrusted?: boolean };
+  /**
+   * A narrated task (contracts ext/present.ts): a chat run with TASK_BUDGET, the task prompt block, narration rows,
+   * code-issued reads, and an ending that waits for the cards it filed. `canPropose`: code gave it the act list.
+   * `continuesRunId`: a reply after an earlier task asked a question; its first step is that task's brief.
+   */
+  mode?: "task";
+  canPropose?: boolean;
+  continuesRunId?: string;
 }
 
 export interface ChecklistState { id: string; label: string; passed: boolean }
@@ -136,6 +162,9 @@ export function historyFromSteps(steps: RunStepRow[], provider: ModelProvider["i
     batch = null;
   };
   for (const s of steps) {
+    // A read code issued itself (a task's brief, the cards it filed, the record under the pointer) is evidence, never a
+    // model item: the model never called it, so no output for it goes back.
+    if (s.kind === "tool_call" && (s.result as { codeIssued?: boolean } | null)?.codeIssued === true) continue;
     if (s.kind === "tool_call" && s.stage === "dispatch") {
       if (!batch || batch.parentN !== s.parentN) { flush(); batch = { parentN: s.parentN, outputs: [] }; }
       const r = s.result as { output?: string } | null;
@@ -189,7 +218,7 @@ function outcomeCode(o: ToolOutcome): RunStepRow["outcome"] {
   return "ok";
 }
 
-interface Terminal { status: RunStatus; reason: TerminalReason; summary: string | null; fallback?: boolean; handoff?: AssistHandoffRecord }
+interface Terminal { status: RunStatus; reason: TerminalReason; summary: string | null; fallback?: boolean; handoff?: AssistHandoffRecord; extra?: Record<string, unknown> }
 
 /** An assist run's handoff to a chat run (ext/assist.ts ui.handoff), as its terminal step records it. */
 export interface AssistHandoffRecord { to: string; reason: "change" | "analysis" | "multi_part"; forced: boolean; task: string }
@@ -201,6 +230,28 @@ export const HANDOFF_SUMMARY: Readonly<Record<AssistHandoffRecord["reason"], str
 };
 /** What the runtime's handoff port takes: why, what to do, and whether code (not the model) decided it. */
 export interface HandoffRequest { reason: AssistHandoffRecord["reason"]; task: string; forced: boolean }
+
+/**
+ * A decision's reason code as the brief notice may carry it (contracts ext/present.ts REASON_CODE_RE): one code-shaped
+ * token, else null. The reads already drop a free-text reason; the notice checks again, so a decider's words never
+ * reach the prompt's instruction channel.
+ */
+export const BRIEF_REASON_CODE_RE = REASON_CODE_RE;
+const briefReasonCode = reasonCodeOf;
+
+/**
+ * The code fields of a decision brief (tasks.brief), for the notice that tells the model about it: the run id, the
+ * counts, and per proposal its id, command, status, decision code and time. Free text stays out (see the caller), and
+ * a reason code that is not code-shaped reads as null.
+ */
+export function briefCodeFields(data: unknown): Record<string, unknown> {
+  const d = (data && typeof data === "object" ? data : {}) as { run_id?: unknown; counts?: unknown; proposals?: unknown };
+  const rows = Array.isArray(d.proposals) ? d.proposals as Record<string, unknown>[] : [];
+  return {
+    run_id: d.run_id ?? null, counts: d.counts ?? null,
+    proposals: rows.map((r) => ({ id: r.id ?? null, command: r.command ?? null, status: r.status ?? null, reason_code: briefReasonCode(r.reason_code), decided_at: r.decided_at ?? null })),
+  };
+}
 
 function parseArgs(json: string): unknown {
   try { return json.trim() ? JSON.parse(json) : {}; } catch { return undefined; }
@@ -223,7 +274,7 @@ export async function runLoop(deps: LoopDeps, handle: RunHandle): Promise<AgentR
   if (!r0 || !s0) return driveLoop(deps, handle, NOOP_LOOP_TRACE);
   return traceRun({
     run: r0, promptKind: s0.promptKind, allowlist: s0.allowlist, routineId: s0.routineId, principal: s0.principal ?? null,
-    input: runInputOf(s0.text), prompt: frozenPrompt(s0.promptKind),
+    input: runInputOf(s0.text), prompt: frozenPrompt(s0.promptKind, s0.mode),
     // The run-start recall is shown once, on the segment that first assembles the pack (not again after a wake).
     recall: st0.some((s) => s.kind === "model_call") ? null : recallDocs(s0.text),
   }, (lt) => driveLoop(deps, handle, lt));
@@ -241,7 +292,7 @@ export async function traceWakeSegment(store: RunStore, runId: string, items: Ch
     if (!run || !s) return;
     await traceRun({
       run, promptKind: s.promptKind, allowlist: s.allowlist, routineId: s.routineId, principal: s.principal ?? null,
-      input: runInputOf(s.text), prompt: frozenPrompt(s.promptKind), segment: "zero_token_wake",
+      input: runInputOf(s.text), prompt: frozenPrompt(s.promptKind, s.mode), segment: "zero_token_wake",
     }, (lt) => lt.stage("terminal", {
       "weft.status": run.status, "weft.terminal_reason": run.terminalReason, "weft.zero_token_wake": true,
       "weft.checklist_passed": items ? items.filter((i) => i.passed).length : null, "weft.checklist_total": items ? items.length : null,
@@ -258,17 +309,19 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
   const steps = await store.steps(run.id);
   const setup = setupOf(steps);
   if (!setup) throw new Error(`runLoop: run ${run.id} has no context step`);
-  const budget = BUDGETS[setup.promptKind];
+  const task = setup.mode === "task" && setup.promptKind === "chat";
+  const budget = task ? TASK_BUDGET : BUDGETS[setup.promptKind];
   const stepBudget = run.budget.steps || budget.steps;
   // A provider or model priced far above Luna (Claude, Terra) gets a scaled run cap, here and in the ledger, or no step fits.
   const runCapScale = runCapScaleFor(provider.id, run.model);
   const usdBudget = (run.budget.usd || budget.usd) * runCapScale;
-  const prompt = frozenPrompt(setup.promptKind);
+  const prompt = frozenPrompt(setup.promptKind, setup.mode);
   assertToolCap(setup.allowlist.length, `runLoop: run ${run.id} allowlist`);
   // The assist recipe is chat at the pointer: the same answer-by step, repairs and grounding, plus presentation tools.
   const assist = setup.promptKind === "assist";
   const chat = setup.promptKind === "chat" || assist;
-  const answerBy = chat ? Math.min(chatAnswerBy(), stepBudget) : stepBudget;
+  // A task answers by its segment's sixth step: a woken segment counts from the steps the run used before it.
+  const answerBy = task ? Math.min(run.stepsUsed + TASK_BUDGET.answerBy, stepBudget) : chat ? Math.min(chatAnswerBy(), stepBudget) : stepBudget;
   const allowlist = (await executor.toolAllowlist?.(handle, setup.allowlist)) ?? setup.allowlist;   // wave 4: per-action deny
   const tools: ToolSpec[] = executor.registry.toolSpecs({ agentKind: run.kind, allowlist })
     .filter((t) => !(chat && CHAT_HIDDEN_TOOLS.has(t.name)));
@@ -277,11 +330,16 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
   const settings = { model: run.model, effort: run.effort, parallelToolCalls: true, store: false, toolChoice: "auto" };
   const pHash = prefixHash(prompt, tools, settings);
   let history = historyFromSteps(steps, provider.id);
+  // Measured from this loop entry: a task that waited hours for a decision starts its woken segment with a full wall.
   const startedWall = wall();
   const failuresByTool = new Map<string, number>();
-  let corrected = steps.some((s) => s.kind === "notice" && (s.result as { notice?: string } | null)?.notice === "repair");
+  // A task's repairs, refunds and its answer-now notice are per segment (each wake answers on its own); every other
+  // run reads its whole history, as before. A segment starts after the run's last terminal row.
+  const segStart = task ? steps.findLastIndex((s) => s.stage === "terminal") + 1 : 0;
+  const scoped = task ? steps.slice(segStart) : steps;
+  let corrected = scoped.some((s) => s.kind === "notice" && (s.result as { notice?: string } | null)?.notice === "repair");
   // Chat grounding repairs (FM3): one before the answer-by step, one reserved for an answer at or after it.
-  const repairAt = steps.flatMap((s) => {
+  const repairAt = scoped.flatMap((s) => {
     const a = s.kind === "notice" ? (s.result as { attrs?: { code?: string; at?: string } } | null)?.attrs : undefined;
     return a?.code === "UNGROUNDED" ? [a.at === "last" ? "last" : "early"] : [];
   });
@@ -289,7 +347,8 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
   let lastRepairUsed = repairAt.includes("last");
   // A post-repair batch of identical re-reads served from the run moves the answer-by step back by one, once. Never
   // past the step budget: an assist run answers by its last step, and a refund there would skip the last-step notice.
-  let rereadRefunded = steps.some((s) => s.kind === "recite" && (s.result as { served?: boolean } | null)?.served === true);
+  let rereadRefunded = scoped.some((s) => s.kind === "recite" && (s.result as { served?: boolean } | null)?.served === true);
+  let answerNowSent = scoped.some((s) => s.kind === "notice" && (s.result as { attrs?: { code?: string } } | null)?.attrs?.code === "ANSWER_NOW");
   let answerAt = Math.min(answerBy + (rereadRefunded ? 1 : 0), stepBudget);
   // Grounding evidence beyond the tool results: the person's own request and the run clock. The request counts only
   // when the run was untainted before its first model step (a tagged thread or a tainted suggestion carries other
@@ -306,7 +365,8 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
   const startState = async () => {
     const t = await executor.runState(handle).catch(() => ({ tainted: true, taintedBy: null }));
     const by = t.taintedBy ?? "";
-    return !t.tainted || (assist && /^(?:screen|thread):/.test(by)) || (handedFrom !== null && (by === `run:${handedFrom}` || /^thread:/.test(by)));
+    // A task the person asked for at the pointer carries the page's taint (screen:*) like the assist run it replaced.
+    return !t.tainted || ((assist || task) && /^(?:screen|thread):/.test(by)) || (handedFrom !== null && (by === `run:${handedFrom}` || /^thread:/.test(by)));
   };
   const requestTrusted = !chat ? false
     : storedTrust !== null ? storedTrust
@@ -338,7 +398,7 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
       status: t.status, terminalReason: t.reason, summary: t.summary ?? run!.summary, endedAt,
       tainted: state?.tainted ?? run!.tainted, taintedBy: state?.taintedBy ?? run!.taintedBy,
     });
-    const row = await append({ stage: "terminal", kind: "verify", outcome: "ok", result: { status: t.status, reason: t.reason, ms: wall() - t0, ...(t.fallback ? { groundingFallback: true } : {}), ...(t.handoff ? { handoff: t.handoff } : {}) }, timings: emptyTimings() });
+    const row = await append({ stage: "terminal", kind: "verify", outcome: "ok", result: { status: t.status, reason: t.reason, ms: wall() - t0, ...(t.fallback ? { groundingFallback: true } : {}), ...(t.handoff ? { handoff: t.handoff } : {}), ...(t.extra ?? {}) }, timings: emptyTimings() });
     span.set({ "weft.step_n": row.n });
     return (await store.getRun(run!.id))!;
   });
@@ -349,8 +409,12 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
   const evidence = async () => runEvidence(await store.steps(run!.id), { now: clockAtStart });
   const allToolResults = async (): Promise<unknown[]> => (await evidence()).results;
   // Reads this run already made, by tool and canonical arguments (served again after a repair instead of re-run).
+  // A task's woken segment counts only its own reads: a decision invalidates what was read before the wake (a card's
+  // status, the record it changed), so a re-read after a repair runs again. Reads code issued (the decision brief)
+  // are never served in place of the model's own.
   const reads = new Map<string, ToolOutcome>();
-  for (const r of steps) {
+  for (const r of scoped) {
+    if ((r.result as { codeIssued?: unknown } | null)?.codeIssued === true) continue;
     const o = (r.result as { outcome?: ToolOutcome } | null)?.outcome;
     const k = r.kind === "tool_call" && r.toolName ? readKey(r.toolName, r.toolArgs) : null;
     // Presentation calls are never served again: each one dispatches, so its words are checked every time.
@@ -366,7 +430,7 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
     const g = await lt.stage("post", {}, () => lt.guard("grounding", text, async () => { const ev = await evidence(); return check(text, ev.results, ev.opts); }, (r) => ({
       "weft.grounded": r.ok, "weft.unmatched": r.offending.join(", "),
     })));
-    if (g.ok) return finish({ status: "done", reason: "DONE", summary });
+    if (g.ok) return task ? taskEnd(summary) : finish({ status: "done", reason: "DONE", summary });
     const r0 = run!;
     const last = r0.stepsUsed >= answerAt;
     const canRepair = last ? !lastRepairUsed && r0.stepsUsed < stepBudget : !earlyRepairUsed;
@@ -384,8 +448,54 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
       history = [...history, { kind: "notice", ...notice }];
       return null;
     }
-    const receipt = async () => finish({ status: "done", reason: "DONE", summary: await groundedFallback(text, evidence), fallback: true });
+    const receipt = async () => {
+      const summary = await groundedFallback(text, evidence);
+      return task ? taskEnd(summary, true) : finish({ status: "done", reason: "DONE", summary, fallback: true });
+    };
     return assist ? handOff({ reason: "analysis", task: requestText(), forced: true }, receipt) : receipt();
+  };
+
+  /** A narrated task's stop records why on its terminal row (the trace's state words read it; other runs unchanged). */
+  const taskStop = (why: TaskStopWhy): { extra?: Record<string, unknown> } => (task ? { extra: { stop: why } } : {});
+  /** The proposal ids this run filed (or found already waiting), in the order it filed them. */
+  const filedIds = async (): Promise<string[]> => [...new Set((await store.steps(run!.id)).flatMap((s) => (s.kind === "tool_call" && s.outcome?.startsWith("pending:") ? [s.outcome.slice("pending:".length)] : [])))];
+  /**
+   * The cards this run filed itself (never one it found already waiting) that are decided, but that no decision brief
+   * of this segment reported as decided.
+   */
+  const decidedUnread = async (): Promise<string[]> => {
+    const now = await store.steps(run!.id);
+    const seg = now.slice(now.findLastIndex((s) => s.stage === "terminal") + 1);
+    const own = [...new Set(now.flatMap((s) => {
+      const o = (s.result as { outcome?: { existing?: boolean } } | null)?.outcome;
+      return s.kind === "tool_call" && s.outcome?.startsWith("pending:") && o?.existing !== true ? [s.outcome.slice("pending:".length)] : [];
+    }))];
+    if (!own.length) return [];
+    const read = new Set(seg.flatMap((s) => {
+      const o = (s.result as { outcome?: ToolOutcome } | null)?.outcome;
+      const rows = s.toolName === "tasks__brief" && o?.ok && o.status === "done" ? ((o.data as { proposals?: { id?: unknown; status?: unknown }[] } | null)?.proposals ?? []) : [];
+      return rows.filter((r) => r.status !== "pending" && typeof r.id === "string").map((r) => r.id as string);
+    }));
+    const pending = new Set((await executor.runState(handle).catch(() => ({ pendingProposalIds: own }))).pendingProposalIds);
+    return own.filter((id) => !pending.has(id) && !read.has(id));
+  };
+  /**
+   * How a task's segment ends once its answer is grounded (or replaced by the receipt): waiting while any card it
+   * filed is pending, done with needsReply when the answer ends on a question, else done. The answer's "[prp_...]"
+   * lines and its "Next:" line are parsed by code (only ids this run filed) for the Inbox finale.
+   */
+  const taskEnd = async (summary: string, fallback = false): Promise<AgentRunRow> => {
+    const state = await executor.runState(handle).catch(() => ({ pendingProposalIds: [] as string[], tainted: true, taintedBy: null }));
+    const filed = await filedIds();
+    const lines = parseFinaleLines(summary, filed);
+    const finale = { perCard: lines.perCard, after: lines.after, answer: lines.rest };
+    if (state.pendingProposalIds.length > 0) return finish({ status: "waiting", reason: "WAITING_APPROVAL", summary, ...(fallback ? { fallback } : {}), extra: { finale } });
+    // A card this run filed that a person decided while the segment was still working: the answer was written before
+    // that decision and no brief of this segment read it, so the task waits and is woken at once (the runtime's
+    // onTaskWaiting, through the waker's compare and set), and its next segment starts with the brief.
+    if ((await decidedUnread()).length > 0) return finish({ status: "waiting", reason: "WAITING_APPROVAL", summary, ...(fallback ? { fallback } : {}), extra: { finale, decidedDuring: true } });
+    const needsReply = /\?\s*$/.test(lines.rest || summary);
+    return finish({ status: "done", reason: "DONE", summary, ...(fallback ? { fallback } : {}), extra: { finale, ...(needsReply ? { needsReply: true } : {}) } });
   };
 
   /** The person's request: stored on the context step (an assist run), else the pack's own request block, its last one. */
@@ -413,6 +523,44 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
     return finish({ status: "done", reason: "HANDED_OFF", summary: HANDOFF_SUMMARY[h.reason], handoff: { to, reason: h.reason, forced: h.forced, task: h.task.slice(0, 600) } });
   };
 
+  /**
+   * A read code dispatches itself (never a model's call): a task's decision brief, the cards a batch just filed. It
+   * runs through the executor like any call (allowlist, scope, grants, taint), is recorded as a tool_call step flagged
+   * codeIssued (grounding evidence, a stay scene, never a model item) and returns the outcome.
+   */
+  const codeIssue = async (command: string, args: Record<string, unknown>, at: { stage: "assemble" | "post"; parentN: number | null; callId: string }) => {
+    let outcome: ToolOutcome;
+    try { outcome = await executor.exec(handle, { callId: at.callId, command, args }); } catch (e) {
+      outcome = refusal("INTERNAL", `The executor failed: ${e instanceof Error ? e.message.slice(0, 200) : "error"}`);
+    }
+    const row = await append({
+      stage: at.stage, kind: "tool_call", parentN: at.parentN, callId: at.callId, toolName: command.replace(".", "__"), toolArgs: args, outcome: outcomeCode(outcome),
+      result: { output: outputFor(outcome, null), outcome, codeIssued: true }, timings: emptyTimings(),
+    });
+    return { outcome, row };
+  };
+
+  // A task's woken segment (and a reply that continues an earlier task) starts with the decision brief: code reads
+  // what happened to each card from rows, records it, and tells the model in a structured notice (no decision note).
+  const briefed = scoped.some((s) => s.kind === "tool_call" && s.toolName === "tasks__brief");
+  const woken = task && segStart > 0;
+  const continuing = task && !!setup.continuesRunId && !steps.some((s) => s.kind === "model_call");
+  if ((woken || continuing) && !briefed) {
+    const args = continuing && !woken ? { run_id: setup.continuesRunId! } : {};
+    const { outcome, row } = await codeIssue("tasks.brief", args, { stage: "assemble", parentN: null, callId: `code_brief_${run.requeues}_${steps.length}` });
+    if (outcome.ok && outcome.status === "done") {
+      // The notice is the prompt's instruction channel, so it carries code fields only (ids, commands, statuses,
+      // codes, times, counts). A proposal's headline, subject name, fields and what ran can carry text a tainted run
+      // read: they stay in the code-issued step above, as grounding evidence, never in the notice.
+      const notice = {
+        notice: "decision" as const, attrs: { n: setup.nonce, code: "TASK_BRIEF", step: String(row.n), result_id: outcome.resultId },
+        text: `Decision brief for this task (code-built from its proposals; read outcomes before you state them): ${canonicalJson(briefCodeFields(outcome.data))}`,
+      };
+      await append({ stage: "post", kind: "notice", result: notice });
+      history = [...history, { kind: "notice", ...notice }];
+    }
+  }
+
   for (;;) {
     // Rule 1: cancelled by a person.
     if (deps.isCancelled(run.id)) return finish({ status: "cancelled", reason: "CANCELLED", summary: "Cancelled by a person." });
@@ -422,14 +570,15 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
     run = (await store.getRun(run.id))!;
     // Template steps (the deterministic fallback) are free and bounded by their script, so only model steps count.
     if (run.stepsUsed >= stepBudget && run.model !== "template") {
-      const stop = () => finish({ status: "escalated", reason: "BUDGET_EXCEEDED", summary: `Stopped at the step budget (${stepBudget} model steps).` });
+      const stop = () => finish({ status: "escalated", reason: "BUDGET_EXCEEDED", summary: `Stopped at the step budget (${stepBudget} model steps).`, ...taskStop("steps") });
       return assist ? handOff({ reason: "analysis", task: requestText(), forced: true }, stop) : stop();
     }
     if (wall() - startedWall > budget.minutes * 60_000) {
-      return finish({ status: "escalated", reason: "BUDGET_EXCEEDED", summary: "Stopped at the wall-clock budget." });
+      return finish({ status: "escalated", reason: "BUDGET_EXCEEDED", summary: "Stopped at the wall-clock budget.", ...taskStop("time") });
     }
     // Chat: the step before the answer-by step tells the model to answer now (gate report item 3).
-    if (chat && run.stepsUsed === answerAt - 1 && answerAt > 1 && !history.some((h) => h.kind === "notice" && h.notice === "budget" && h.attrs.code === "ANSWER_NOW")) {
+    if (chat && run.stepsUsed === answerAt - 1 && answerAt > 1 && !(task ? answerNowSent : history.some((h) => h.kind === "notice" && h.notice === "budget" && h.attrs.code === "ANSWER_NOW"))) {
+      answerNowSent = true;
       const notice = { notice: "budget" as const, attrs: { n: setup.nonce, code: "ANSWER_NOW" }, text: assist
         ? "This is your last step. Answer now with presentation calls (ui__say, and a point or show if it helps) from the tool results above; any read in this step is not run."
         : "This is your last step. Write the answer now from the tool results above; any tool call in this step is not run." };
@@ -449,13 +598,13 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
       const reserveMicros = provider.live ? usdToMicros(reserveUsd(estInput, sentOut, deps.prices)) : 0;
       if (provider.live && run.costUsdMicros + reserveMicros > usdBudget * 1e6) {
         await append({ stage: "admission", kind: "verify", outcome: "refused:BUDGET_EXCEEDED", result: { cap: "run", reserveMicros }, timings: { ...emptyTimings(), admissionMs: wall() - tAdm } });
-        return finish({ status: "escalated", reason: "BUDGET_EXCEEDED", summary: "Stopped before the per-run spend cap." });
+        return finish({ status: "escalated", reason: "BUDGET_EXCEEDED", summary: "Stopped before the per-run spend cap.", ...taskStop("spend") });
       }
       const rsv = await ledger.reserve({ runId: run.id, usdMicros: reserveMicros, model: run.model, live: provider.live, runCapScale });
       const admissionMs = wall() - tAdm;
       if (!rsv.ok) {
         await append({ stage: "admission", kind: "verify", outcome: "refused:BUDGET_EXCEEDED", result: { cap: rsv.cap, spentMicros: rsv.spentMicros, reserveMicros }, timings: { ...emptyTimings(), admissionMs } });
-        return finish({ status: "escalated", reason: "BUDGET_EXCEEDED", summary: `Stopped by the ${rsv.cap} spend cap.` });
+        return finish({ status: "escalated", reason: "BUDGET_EXCEEDED", summary: `Stopped by the ${rsv.cap} spend cap.`, ...taskStop(rsv.cap === "run" ? "spend" : rsv.cap === "live" ? "live" : "day") });
       }
       await append({ stage: "admission", kind: "verify", outcome: "ok", attempt, result: { reservationId: rsv.reservationId, reserveMicros, estInputTokens: estInput }, timings: { ...emptyTimings(), admissionMs } });
 
@@ -537,6 +686,19 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
     await store.updateRun(run.id, { stepsUsed, consecutiveErrors: 0 });
     history = [...history, { kind: "model", provider: provider.id, native: result.native }];
 
+    // A task's narration: the one line the model wrote beside a batch, checked against the results settled before this
+    // step and the person's request. Only a grounded line, in an untainted run, is ever shown (under a caption). No
+    // repair and no extra step; a tainted run writes no row at all.
+    const why = result.text.trim().split(/\r?\n/)[0]?.trim() ?? "";
+    if (task && result.toolCalls.length > 0 && why) {
+      const t = await executor.runState(handle).catch(() => ({ tainted: true }));
+      if (!t.tainted) {
+        const ev = await evidence();
+        const g = why.length <= NARRATION_MAX ? check(why, ev.results, ev.opts) : { ok: false };
+        await append({ stage: "post", kind: "verify", parentN: modelStepRow!.n, outcome: "ok", result: { narration: why.slice(0, NARRATION_MAX), grounded: g.ok }, timings: emptyTimings() });
+      }
+    }
+
     // Chat after a grounding repair: a batch that only repeats reads this run already made is served from the run
     // (nothing is re-run) and, once per run, does not count toward the answer-by step (FM3, CH-02).
     const served = chat && (earlyRepairUsed || lastRepairUsed) && !rereadRefunded && result.toolCalls.length > 0
@@ -577,7 +739,10 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
       return { reason, task: String(a.task ?? "").trim() || requestText(), forced: run!.model === "resolver" };
     };
     if (chat && result.toolCalls.length > 0 && run.stepsUsed >= answerAt && !presentationOnly) {
-      const receipt = async () => finish({ status: "done", reason: "DONE", summary: await groundedFallback(null, evidence), fallback: true });
+      const receipt = async () => {
+        const summary = await groundedFallback(null, evidence);
+        return task ? taskEnd(summary, true) : finish({ status: "done", reason: "DONE", summary, fallback: true });
+      };
       // An assist run at its step cap with reads still pending continues as a chat run.
       return assist ? handOff(handoffCall ? modelHandoff() : { reason: "analysis", task: requestText(), forced: true }, receipt) : receipt();
     }
@@ -664,18 +829,27 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
         return { callId: o.callId, name: o.name, output: outputFor(shown, i === outputs.length - 1 ? plan : null) };
       });
       for (let i = 0; i < outputs.length; i++) {
-        const row = await append({ ...outputs[i]!.row, result: { output: toolOutputs[i]!.output, outcome: outputs[i]!.outcome } });
+        // records.get: the read it resolved to is recorded beside the alias the model called (the executor's rewrite).
+        const resolvedTool = (outputs[i]!.outcome as { resolvedTool?: unknown }).resolvedTool;
+        const row = await append({ ...outputs[i]!.row, result: { output: toolOutputs[i]!.output, outcome: outputs[i]!.outcome, ...(typeof resolvedTool === "string" ? { resolvedTool } : {}) } });
         toolSpans[i]?.end(row);
       }
       history = [...history, { kind: "tool_outputs", outputs: toolOutputs }];
       await append({ stage: "post", kind: "recite", result: { plan, ms: wall() - tPost, batchDispatchMs: tPost - tDisp }, timings: { ...emptyTimings(), dispatchMs: tPost - tDisp } });
+      // A task batch that filed cards: code reads them back (code-built rows from their stored previews), so the answer's
+      // per-card lines are grounded on what the card says, with no model step.
+      const filedNow = task ? [...new Set(outputs.flatMap((o) => (o.outcome.ok && o.outcome.status === "pending_approval" ? [o.outcome.proposalId] : [])))] : [];
+      if (filedNow.length) await codeIssue("proposals.get", { proposal_ids: filedNow.slice(0, 6) }, { stage: "post", parentN: modelStepRow!.n, callId: `code_cards_${modelStepRow!.n}` });
       // An assist batch's accepted presentation calls, whatever else the batch holds: their words (the popover line,
       // walkthrough text and labels, pointer labels) are checked against this run's results now, and the marker says
       // whether the client may play them. A batch with no marker, or one marked withheld, never reaches the screen.
       const accepted = assist ? result.toolCalls.filter((c) => isPresentationTool(c.name) && outputs.find((o) => o.callId === c.callId)?.outcome.ok) : [];
+      // The batch's presentation marker: withheld means nothing of it reached the screen.
+      let withheld = false;
       if (accepted.length) {
         const words = presentationText(accepted);
         const g = words ? await (async () => { const ev = await evidence(); return check(words, ev.results, ev.opts); })() : { ok: true, offending: [] as string[] };
+        withheld = !g.ok;
         await append({ stage: "post", kind: "verify", parentN: modelStepRow!.n, outcome: "ok", result: { presentation: g.ok ? "grounded" : "withheld", offending: g.offending }, timings: emptyTimings() });
         // Withheld in a step the run goes on from (beside reads, or beside a refusal), the model learns its words were
         // not shown, as a repair would tell it; a step that ends here gets the repair itself or hands off, below. It
@@ -701,10 +875,23 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
       if (presentationOnly && outputs.every((o) => o.outcome.ok)) {
         const say = result.toolCalls.find((c) => c.name === "ui__say");
         const line = say ? String(((parseArgs(say.argumentsJson) ?? {}) as { text?: unknown }).text ?? "").trim() : "";
+        // A step that only moved the view, with no popover line, while steps remain: the model is asked once to say in
+        // one line what it showed and why (no repair is spent); the effects already played. On a second miss, or at
+        // the last step, the answer is code's past-tense line for the moves (never an executor's internal summary).
+        const askedBefore = scoped.some((x) => x.kind === "notice" && (x.result as { attrs?: { code?: string } } | null)?.attrs?.code === "ANSWER_REQUIRED")
+          || history.some((h) => h.kind === "notice" && h.attrs.code === "ANSWER_REQUIRED");
+        // Only after a view that played: a withheld one goes to the grounding repair below, which names its figures,
+        // so the model never narrates a pointer or walkthrough the person did not see.
+        if (!line && !withheld && !askedBefore && run.stepsUsed < stepBudget && run.model !== "resolver") {
+          const notice = { notice: "repair" as const, attrs: { n: setup.nonce, code: "ANSWER_REQUIRED" }, text: ASSIST_COPY.answerRequired };
+          await append({ stage: "post", kind: "notice", result: notice });
+          history = [...history, { kind: "notice", ...notice }];
+          continue;
+        }
         // Everything the batch shows is read like the popover line (a walkthrough's text and labels, the pointer's
-        // labels): their figures must come from this run's results. The summary without a line repeats the labels.
+        // labels): their figures must come from this run's results.
         const words = presentationText(result.toolCalls);
-        const shown = presentationSummary(outputs.map((o) => o.outcome));
+        const shown = shownLine(outputs.flatMap((o) => (o.outcome.ok && o.outcome.status === "done" ? [String((o.outcome.data as { effect?: unknown } | null)?.effect ?? "")] : [])));
         if (!words) return finish({ status: "done", reason: "DONE", summary: shown });
         const settled = await answerOrRepair(words, line || shown);
         if (settled) return settled;

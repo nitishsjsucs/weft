@@ -29,5 +29,7 @@ export { setTraceRedactor, traceRedact, runTraceTags, traceMcpCall, type McpCall
 export { assistPack, assistUntrustedSource, intentsLine, ASSIST_BUDGET_TOKENS, type AssistPackInput } from "./assist/pack";   // the cursor assistant
 export { readsAsChange, resolveAssist, resolverProvider, RESOLVER_LABEL, type AssistCall, type AssistResolution } from "./assist/resolver";
 export { chipFor, closingShow, entitiesIn, CLOSING_CHIPS, type AssistClosing, type ClosingChip } from "./assist/closing";
-export { handoffPageLine } from "./runtime";
-export { isPresentationTool, presentationSummary, type AssistHandoffRecord, type HandoffRequest } from "./loop";
+export { handoffPageLine, pointerRecordOf, type TaskStart } from "./runtime";
+export { isPresentationTool, presentationSummary, TASK_BUDGET, NARRATION_MAX, type AssistHandoffRecord, type HandoffRequest } from "./loop";
+export { POINTER_HINT } from "./assist/pack";
+export { TASK_PROMPT_REVISION } from "./prompts/index";
