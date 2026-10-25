@@ -4,17 +4,20 @@
 // holds precomputed conditioning, not audio, so no clip and no speech encoder run are involved:
 //   audio_tokens       i64[1,250]      gen.prompt_token
 //   speaker_embeddings f32[1,192]      gen.embedding
-//   speaker_features   f32[1,500,80]   gen.prompt_feat
+//   speaker_features   f32[1,500,80]   gen.prompt_feat, frame by frame (conds.pt stores it mel bin by mel bin: size
+//                                      (1, 500, 80), stride (40000, 1, 500), so it is permuted to row-major here)
 //   audio_features     f32[1,376,768]  the speech encoder's constant speaker row (owensong's conversion bakes it into
 //                                      speech_encoder_q4f16.onnx_data), then speech_emb.weight's row for each of
 //                                      t3.cond_prompt_speech_tokens' 375 ids (embed_tokens_fp16.onnx_data)
 // Nothing downloaded is run or unpickled: conds.pt is a zip of raw little-endian storages read by byte length, its
-// pickle is only scanned for which storage holds which tensor, and the two ONNX rows come from HTTP byte ranges of the
+// pickle's opcodes are walked on a symbolic stack for each tensor's storage, size and stride (a permuted stride is
+// gathered into row-major order, any other refused), and the two ONNX rows come from HTTP byte ranges of the
 // pinned files. Every file is pinned by revision and checked by size and sha256 (the ONNX repo's own SHA256SUMS);
 // a ranged read checks the whole file's size and hash as the server states them, and the slice's own sha256.
 // --full downloads both ONNX data files whole instead (about 264 MB) and checks their sha256 itself. Either way the
 // build then reads the first 21 MB of the official t3_nano_v1.safetensors and checks the speaker row against
-// spkr_enc(t3.speaker_emb) and the speech rows against its float32 table (both agree within 2e-3).
+// spkr_enc(t3.speaker_emb) and the speech rows against its float32 table (both agree within 2e-3), and checks that
+// speaker_features reads as a mel spectrogram frame by frame (melSteps).
 //
 //   pnpm voice:build [--full]
 //
@@ -61,7 +64,7 @@ export const SLICES = {
   speakerRow: { file: ONNX.encoderData, offset: 3_840, bytes: HIDDEN * 2, sha256: "b85fe6f914ec8fc0b4f3c7c7a116d3b0ed29facc1e3330819a5cceb5cbcf1670" },
   speechEmb: { file: ONNX.embedData, offset: 77_223_936, bytes: SPEECH_VOCAB * HIDDEN * 2, sha256: "9d7c3b3ba82b6433db6ddd04600bcfac2b567750e8738622f640b1a0564cf457" },
 } as const;
-/** conds.pt's storages: the tensor each holds and its size in bytes (count times 8 for int64, 4 for float32). */
+/** conds.pt's tensors as the voice takes them, row-major: dtype and size (the pickle's own size must match). */
 export const CONDS_TENSORS = {
   speakerEmb: { name: "speaker_emb", dtype: "float32", dims: [1, 256] },
   condTokens: { name: "cond_prompt_speech_tokens", dtype: "int64", dims: [1, 375] },
@@ -104,52 +107,177 @@ export function zipEntries(zip: Uint8Array): Map<string, Uint8Array> {
   return out;
 }
 
+/** How a torch pickle lays out one tensor: its storage's key and dtype, and the offset, size and stride into it. */
+export interface PickleTensor { key: string; storage: string; numel: number; offset: number; size: number[]; stride: number[] }
+
 /**
- * Which storage key holds each named tensor in a torch pickle, without unpickling it: the pickle's short unicode
- * strings in order, where a tensor's name is followed by its storage's key (a decimal string) before the next name.
+ * Every tensor a torch zip's data.pkl names, by its dict key, read by walking the pickle's opcodes on a symbolic stack:
+ * nothing is unpickled and no callable is run. Only the two callables a saved state dict uses are recognised,
+ * torch._utils._rebuild_tensor_v2(persistent_load(("storage", <dtype>Storage, key, location, numel)), storage_offset,
+ * size, stride, requires_grad, OrderedDict()) and collections.OrderedDict(); any other callable or opcode is refused.
+ * The stride matters: a tensor saved from a transposed view keeps its permuted storage (conds.pt's prompt_feat is
+ * size (1, 500, 80), stride (40000, 1, 500), stored mel bin by mel bin).
  */
-export function pickleStorageKeys(pkl: Uint8Array, names: readonly string[]): Map<string, string> {
-  const strings: string[] = [];
-  for (let i = 0; i + 5 <= pkl.length; i++) {
-    if (pkl[i] !== 0x58) continue;   // BINUNICODE: 'X', a 4-byte little-endian length, then UTF-8
-    const len = pkl[i + 1]! | (pkl[i + 2]! << 8) | (pkl[i + 3]! << 16) | (pkl[i + 4]! << 24);
-    if (len < 1 || len > 64 || i + 5 + len > pkl.length) continue;
-    const s = new TextDecoder("utf-8", { fatal: false }).decode(pkl.subarray(i + 5, i + 5 + len));
-    if (!/^[\w.:]+$/.test(s)) continue;
-    strings.push(s);
-    i += 4 + len;
+export function pickleTensors(pkl: Uint8Array): Map<string, PickleTensor> {
+  type Val = string | number | boolean | null | { global: string } | { tuple: Val[] } | { dict: [Val, Val][] } | { persid: Val } | { tensor: PickleTensor };
+  const MARK = Symbol("mark");
+  const stack: (Val | typeof MARK)[] = [];
+  const memo = new Map<number, Val>();
+  const v = new DataView(pkl.buffer, pkl.byteOffset, pkl.byteLength);
+  const text = (a: number, b: number) => new TextDecoder("utf-8", { fatal: true }).decode(pkl.subarray(a, b));
+  const pop = (): Val => { const x = stack.pop(); if (x === undefined || x === MARK) throw new Error("the pickle's stack runs short"); return x; };
+  const popMark = (): Val[] => { const at = stack.lastIndexOf(MARK); if (at < 0) throw new Error("the pickle has no mark here"); return stack.splice(at).slice(1) as Val[]; };
+  const top = (): Val => { const x = stack[stack.length - 1]; if (x === undefined || x === MARK) throw new Error("the pickle's stack is empty"); return x; };
+  const ints = (x: Val, what: string): number[] => {
+    if (typeof x !== "object" || x === null || !("tuple" in x) || !x.tuple.every((n) => typeof n === "number")) throw new Error(`the pickle gives a tensor's ${what} as no tuple of ints`);
+    return x.tuple as number[];
+  };
+  const reduce = (fn: Val, args: Val): Val => {
+    const name = typeof fn === "object" && fn !== null && "global" in fn ? fn.global : "";
+    const a = typeof args === "object" && args !== null && "tuple" in args ? args.tuple : null;
+    if (!a) throw new Error(`the pickle calls ${name || "something"} with no argument tuple`);
+    if (name === "collections OrderedDict" && a.length === 0) return { dict: [] };
+    if (name !== "torch._utils _rebuild_tensor_v2" || a.length < 4) throw new Error(`the pickle calls ${name || "something unnamed"}, which is not read here`);
+    const pid = a[0];
+    const p = typeof pid === "object" && pid !== null && "persid" in pid && typeof pid.persid === "object" && pid.persid !== null && "tuple" in pid.persid ? pid.persid.tuple : null;
+    const dtype = p?.[1];
+    if (!p || p[0] !== "storage" || typeof dtype !== "object" || dtype === null || !("global" in dtype) || typeof p[2] !== "string" || typeof p[4] !== "number") throw new Error("the pickle gives a tensor no storage");
+    if (typeof a[1] !== "number") throw new Error(`the pickle gives storage ${p[2]} no offset`);
+    return { tensor: { key: p[2], storage: dtype.global.replace(/^torch /, ""), numel: p[4], offset: a[1], size: ints(a[2]!, "size"), stride: ints(a[3]!, "stride") } };
+  };
+  let i = 0;
+  for (;;) {
+    if (i >= pkl.length) throw new Error("the pickle has no STOP");
+    const op = pkl[i++]!;
+    switch (op) {
+      case 0x80: i += 1; break;                                        // PROTO
+      case 0x2e: {                                                     // STOP
+        const out = new Map<string, PickleTensor>();
+        const walk = (x: Val) => {
+          if (typeof x !== "object" || x === null || !("dict" in x)) return;
+          for (const [k, val] of x.dict) {
+            if (typeof val === "object" && val !== null && "tensor" in val) {
+              if (typeof k !== "string") throw new Error("the pickle keys a tensor by something other than a name");
+              if (out.has(k)) throw new Error(`the pickle names ${k} twice`);
+              out.set(k, val.tensor);
+            } else walk(val);
+          }
+        };
+        walk(pop());
+        return out;
+      }
+      case 0x28: stack.push(MARK); break;                              // MARK
+      case 0x7d: stack.push({ dict: [] }); break;                      // EMPTY_DICT
+      case 0x29: stack.push({ tuple: [] }); break;                     // EMPTY_TUPLE
+      case 0x4e: stack.push(null); break;                              // NONE
+      case 0x88: stack.push(true); break;                              // NEWTRUE
+      case 0x89: stack.push(false); break;                             // NEWFALSE
+      case 0x4b: stack.push(pkl[i]!); i += 1; break;                   // BININT1
+      case 0x4d: stack.push(v.getUint16(i, true)); i += 2; break;      // BININT2
+      case 0x4a: stack.push(v.getInt32(i, true)); i += 4; break;       // BININT
+      case 0x58: { const n = v.getUint32(i, true); stack.push(text(i + 4, i + 4 + n)); i += 4 + n; break; }   // BINUNICODE
+      case 0x8c: { const n = pkl[i]!; stack.push(text(i + 1, i + 1 + n)); i += 1 + n; break; }              // SHORT_BINUNICODE
+      case 0x63: {                                                     // GLOBAL: "module\nname\n"
+        const a = pkl.indexOf(0x0a, i), b = pkl.indexOf(0x0a, a + 1);
+        if (a < 0 || b < 0) throw new Error("the pickle's GLOBAL is cut short");
+        stack.push({ global: `${text(i, a)} ${text(a + 1, b)}` });
+        i = b + 1;
+        break;
+      }
+      case 0x71: memo.set(pkl[i]!, top()); i += 1; break;              // BINPUT
+      case 0x72: memo.set(v.getUint32(i, true), top()); i += 4; break; // LONG_BINPUT
+      case 0x94: memo.set(memo.size, top()); break;                    // MEMOIZE
+      case 0x68: case 0x6a: {                                          // BINGET, LONG_BINGET
+        const k = op === 0x68 ? pkl[i]! : v.getUint32(i, true);
+        i += op === 0x68 ? 1 : 4;
+        if (!memo.has(k)) throw new Error(`the pickle gets memo ${k} before it is put`);
+        stack.push(memo.get(k)!);
+        break;
+      }
+      case 0x74: stack.push({ tuple: popMark() }); break;              // TUPLE
+      case 0x85: stack.push({ tuple: [pop()] }); break;                // TUPLE1
+      case 0x86: { const b = pop(), a = pop(); stack.push({ tuple: [a, b] }); break; }                     // TUPLE2
+      case 0x87: { const c = pop(), b = pop(), a = pop(); stack.push({ tuple: [a, b, c] }); break; }       // TUPLE3
+      case 0x51: stack.push({ persid: pop() }); break;                 // BINPERSID
+      case 0x52: { const args = pop(), fn = pop(); stack.push(reduce(fn, args)); break; }                  // REDUCE
+      case 0x73: case 0x75: {                                          // SETITEM, SETITEMS
+        const items = op === 0x73 ? (() => { const val = pop(), k = pop(); return [k, val]; })() : popMark();
+        const d = top();
+        if (typeof d !== "object" || d === null || !("dict" in d) || items.length % 2) throw new Error("the pickle sets items on something other than a dict");
+        for (let k = 0; k < items.length; k += 2) d.dict.push([items[k]!, items[k + 1]!]);
+        break;
+      }
+      default: throw new Error(`pickle opcode 0x${op.toString(16)} at ${i - 1} is not read here`);
+    }
   }
-  const out = new Map<string, string>();
-  for (const n of names) {
-    const at = strings.indexOf(n);
-    if (at < 0) throw new Error(`the pickle names no ${n}`);
-    const key = strings.slice(at + 1).find((s) => /^\d+$/.test(s) || names.includes(s));
-    if (!key || !/^\d+$/.test(key)) throw new Error(`the pickle gives ${n} no storage`);
-    out.set(n, key);
+}
+
+/** Row-major strides for a size. */
+export const contiguousStrides = (size: readonly number[]) => size.map((_, k) => size.slice(k + 1).reduce((a, b) => a * b, 1));
+
+/**
+ * Whether a stride addresses every element of `size` exactly once: the contiguous strides of some ordering of its
+ * axes (axes of size 1 are free). A broadcast, overlapping or gapped stride is not.
+ */
+export function isPermutedLayout(size: readonly number[], stride: readonly number[]): boolean {
+  if (size.length !== stride.length) return false;
+  const axes = size.map((n, k) => k).filter((k) => size[k]! > 1).sort((a, b) => stride[b]! - stride[a]!);
+  let want = 1;
+  for (let j = axes.length - 1; j >= 0; j--) { if (stride[axes[j]!] !== want) return false; want *= size[axes[j]!]!; }
+  return true;
+}
+
+/** A strided storage's elements in row-major order of `size`: out[contiguous index] = storage[sum(index * stride)]. */
+export function gatherContiguous<T extends Float32Array | BigInt64Array>(storage: T, size: readonly number[], stride: readonly number[]): T {
+  const out = new (storage.constructor as new (n: number) => T)(storage.length);
+  const idx = size.map(() => 0);
+  for (let o = 0; o < out.length; o++) {
+    let src = 0;
+    for (let k = 0; k < size.length; k++) src += idx[k]! * stride[k]!;
+    (out as Float32Array)[o] = (storage as Float32Array)[src]!;
+    for (let k = size.length - 1; k >= 0; k--) { if (++idx[k]! < size[k]!) break; idx[k] = 0; }
   }
   return out;
 }
 
 export interface CondsTensors { speakerEmb: Float32Array; condTokens: BigInt64Array; promptToken: BigInt64Array; promptFeat: Float32Array; embedding: Float32Array }
+/** How conds.pt laid out one tensor, and whether it had to be permuted to row-major. */
+export interface CondsLayout { name: string; size: number[]; stride: number[]; read: "contiguous" | "permuted to contiguous" }
 
-/** The five tensors the voice needs from conds.pt, each checked by its storage's byte length and a little-endian file. */
-export function readConds(zip: Uint8Array): CondsTensors {
+const STORAGE = { float32: "FloatStorage", int64: "LongStorage" } as const;
+
+/**
+ * The five tensors the voice needs from conds.pt, row-major, each checked by its storage's dtype and byte length,
+ * its size and offset, and its stride: a contiguous one is copied, a permuted one (prompt_feat) is gathered into
+ * row-major order, and any other stride is refused, so no strided tensor is ever read as if it were contiguous.
+ */
+export function readConds(zip: Uint8Array): CondsTensors & { layouts: CondsLayout[] } {
   const entries = zipEntries(zip);
   const entry = (suffix: string) => [...entries].find(([n]) => n.endsWith(`/${suffix}`))?.[1];
   const order = entry("byteorder");
   if (!order || new TextDecoder().decode(order) !== "little") throw new Error("conds.pt is not little-endian");
   const pkl = entry("data.pkl");
   if (!pkl) throw new Error("conds.pt has no data.pkl");
-  const keys = pickleStorageKeys(pkl, Object.values(CONDS_TENSORS).map((t) => t.name));
+  const tensors = pickleTensors(pkl);
+  const layouts: CondsLayout[] = [];
   const read = <K extends keyof CondsTensors>(k: K): CondsTensors[K] => {
     const t = CONDS_TENSORS[k];
-    const raw = entry(`data/${keys.get(t.name)!}`);
+    const p = tensors.get(t.name);
+    if (!p) throw new Error(`the pickle names no ${t.name}`);
+    if (p.storage !== STORAGE[t.dtype]) throw new Error(`${t.name} is a ${p.storage}, not a ${STORAGE[t.dtype]}`);
+    const raw = entry(`data/${p.key}`);
     if (!raw) throw new Error(`conds.pt lacks the storage of ${t.name}`);
     if (raw.length !== tensorBytes(t)) throw new Error(`${t.name} holds ${raw.length} bytes, not ${tensorBytes(t)}`);
+    if (p.size.join() !== t.dims.join()) throw new Error(`${t.name} is size (${p.size.join(", ")}), not (${t.dims.join(", ")})`);
+    if (p.offset !== 0) throw new Error(`${t.name} starts at storage offset ${p.offset}, not 0`);
+    const contiguous = p.stride.every((s, j) => p.size[j] === 1 || s === contiguousStrides(p.size)[j]);
+    if (!contiguous && !isPermutedLayout(p.size, p.stride)) throw new Error(`${t.name} has stride (${p.stride.join(", ")}), which is not a permutation of size (${p.size.join(", ")})`);
+    layouts.push({ name: t.name, size: p.size, stride: p.stride, read: contiguous ? "contiguous" : "permuted to contiguous" });
     const copy = raw.slice().buffer;
-    return (t.dtype === "int64" ? new BigInt64Array(copy) : new Float32Array(copy)) as CondsTensors[K];
+    const storage = t.dtype === "int64" ? new BigInt64Array(copy) : new Float32Array(copy);
+    return (contiguous ? storage : gatherContiguous(storage, p.size, p.stride)) as CondsTensors[K];
   };
-  return { speakerEmb: read("speakerEmb"), condTokens: read("condTokens"), promptToken: read("promptToken"), promptFeat: read("promptFeat"), embedding: read("embedding") };
+  return { speakerEmb: read("speakerEmb"), condTokens: read("condTokens"), promptToken: read("promptToken"), promptFeat: read("promptFeat"), embedding: read("embedding"), layouts };
 }
 
 // ---- ONNX graphs: where an initializer's bytes are -----------------------------------------------------------
@@ -237,7 +365,7 @@ export function voiceTensors(c: CondsTensors, speakerRowF16: Uint16Array, speech
     { name: "audio_features", dtype: "float32", dims: [1, 1 + c.condTokens.length, HIDDEN], data: audioFeatures(speakerRowF16, speechEmbF16, c.condTokens) },
     { name: "audio_tokens", dtype: "int64", dims: [1, c.promptToken.length], data: c.promptToken },
     { name: "speaker_embeddings", dtype: "float32", dims: [1, c.embedding.length], data: c.embedding },
-    { name: "speaker_features", dtype: "float32", dims: [1, c.promptFeat.length / 80, 80], data: c.promptFeat },
+    { name: "speaker_features", dtype: "float32", dims: [1, c.promptFeat.length / MEL_BINS, MEL_BINS], data: c.promptFeat },
   ];
 }
 
@@ -298,6 +426,27 @@ export function crossCheck(af: Float32Array, c: Pick<CondsTensors, "speakerEmb" 
 }
 export const CROSS_CHECK_TOLERANCE = 2e-3;
 
+/**
+ * The mean absolute step between neighbouring frames (time) and between neighbouring mel bins (frequency) of a
+ * row-major [frames, bins] spectrogram. A real mel prompt changes about as much from frame to frame as from bin to bin
+ * (the default voice: 0.54 and 0.59); one read in the wrong layout jumps between frames (1.78 against 0.55, when every
+ * "frame" was 80 time steps of a single bin).
+ */
+export function melSteps(feat: Float32Array, bins: number): { frameStep: number; binStep: number } {
+  const frames = feat.length / bins;
+  if (!Number.isInteger(frames) || frames < 2 || bins < 2) throw new Error(`speaker_features of ${feat.length} values is not whole frames of ${bins} bins`);
+  let f = 0, b = 0;
+  for (let t = 0; t < frames; t++) for (let c = 0; c < bins; c++) {
+    const x = feat[t * bins + c]!;
+    if (t + 1 < frames) f += Math.abs(feat[(t + 1) * bins + c]! - x);
+    if (c + 1 < bins) b += Math.abs(feat[t * bins + c + 1]! - x);
+  }
+  return { frameStep: f / ((frames - 1) * bins), binStep: b / (frames * (bins - 1)) };
+}
+/** The most a voice's frame step may be, as a multiple of its bin step. */
+export const MEL_STEP_MAX_RATIO = 1.5;
+export const MEL_BINS = 80;
+
 /** The official spkr_enc and speech_emb.weight, from a range read of the safetensors file's header and first tensors. */
 async function officialWeights(): Promise<{ bias: Float32Array; weight: Float32Array; table: Float32Array }> {
   const url = resolveUrl(T3);
@@ -328,7 +477,10 @@ async function main(argv: string[]): Promise<void> {
   const conds = await fetchWhole(resolveUrl(CONDS), CONDS.bytes, CONDS.sha256);
   keep(CONDS.path, conds);
   const c = readConds(conds);
-  log(`conds.pt: sha256 ok; ${c.condTokens.length} cond tokens, ${c.promptToken.length} prompt tokens`);
+  log(`conds.pt: sha256 ok; ${c.condTokens.length} cond tokens, ${c.promptToken.length} prompt tokens; ${c.layouts.map((l) => `${l.name} ${l.read}`).join(", ")}`);
+  const mel = melSteps(c.promptFeat, MEL_BINS);
+  if (mel.frameStep > MEL_STEP_MAX_RATIO * mel.binStep) throw new Error(`speaker_features does not read as a mel spectrogram: frame step ${mel.frameStep}, bin step ${mel.binStep}`);
+  log(`speaker_features: frame step ${mel.frameStep.toFixed(3)}, bin step ${mel.binStep.toFixed(3)}`);
 
   const sums = parseSums(new TextDecoder().decode(await fetchWhole(resolveUrl({ ...ONNX, path: ONNX.sums.path }), ONNX.sums.bytes, null)));
   for (const f of [ONNX.embedGraph, ONNX.embedData, ONNX.encoderGraph, ONNX.encoderData]) {
@@ -371,13 +523,15 @@ async function main(argv: string[]): Promise<void> {
   const provenance = {
     voice: "Resemble AI built-in default voice, MIT; speaker not documented",
     file: { path: VOICE_OUT, bytes: file.length, sha256: sha256(file) },
-    tensors: tensors.map((t) => ({ name: t.name, dtype: t.dtype, dims: t.dims })),
+    tensors: tensors.map((t) => ({ name: t.name, dtype: t.dtype, dims: t.dims, sha256: sha256(new Uint8Array(t.data.buffer, t.data.byteOffset, t.data.byteLength)) })),
+    condsLayouts: c.layouts.map((l) => `${l.name}: size (${l.size.join(",")}) stride (${l.stride.join(",")}) ${l.read}`),
     sources: [
       { repo: CONDS.repo, revision: CONDS.revision, path: CONDS.path, bytes: CONDS.bytes, sha256: CONDS.sha256, license: "MIT", used: "gen.prompt_token, gen.embedding, gen.prompt_feat, t3.cond_prompt_speech_tokens" },
       { repo: ONNX.repo, revision: ONNX.revision, path: S.speakerRow.file.path, bytes: S.speakerRow.file.bytes, sha256: S.speakerRow.file.sha256, license: "MIT", used: `${rowInit.name}: bytes ${S.speakerRow.offset} to ${S.speakerRow.offset + S.speakerRow.bytes}, sha256 ${row.sha256}` },
       { repo: ONNX.repo, revision: ONNX.revision, path: S.speechEmb.file.path, bytes: S.speechEmb.file.bytes, sha256: S.speechEmb.file.sha256, license: "MIT", used: `${embInit.name}: bytes ${S.speechEmb.offset} to ${S.speechEmb.offset + S.speechEmb.bytes}, sha256 ${emb.sha256}` },
     ],
     crossCheck: { repo: T3.repo, revision: T3.revision, path: T3.path, sha256: T3.sha256, ...check },
+    speakerFeaturesSteps: mel,
     builtBy: "scripts/assist/build-voice.ts",
   };
   writeFileSync(join(ROOT, PROVENANCE_OUT), `${JSON.stringify(provenance, null, 2)}\n`);

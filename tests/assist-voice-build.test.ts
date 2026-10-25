@@ -1,11 +1,12 @@
 // The pure parts behind `pnpm voice:build` (scripts/assist/build-voice.ts), on synthetic bytes only: a stored zip's
-// entries, which storage a torch pickle gives each tensor (scanned, never unpickled), conds.pt's tensors checked by
-// byte length, an ONNX graph's external initializers, the voice's audio_features from the speaker row and the speech
+// entries, each tensor's storage, size and stride in a torch pickle (its opcodes walked, never unpickled), conds.pt's
+// tensors checked by byte length and read row-major from a permuted stride (the default voice's prompt_feat is stored
+// mel bin by mel bin), the mel spectrogram check, an ONNX graph's external initializers, the voice's audio_features from the speaker row and the speech
 // table, the four tensors in the voice file's order, SHA256SUMS, and the cross-check against float32 weights.
 import { describe, expect, it } from "vitest";
 import {
-  audioFeatures, CONDS_TENSORS, crossCheck, FLOAT16, HIDDEN, initializerAt, onnxInitializers, parseSums, pickleStorageKeys, readConds, resolveUrl,
-  tensorBytes, voiceTensors, zipEntries, type CondsTensors,
+  audioFeatures, CONDS_TENSORS, contiguousStrides, crossCheck, FLOAT16, gatherContiguous, HIDDEN, initializerAt, isPermutedLayout, MEL_STEP_MAX_RATIO,
+  melSteps, onnxInitializers, parseSums, pickleTensors, readConds, resolveUrl, tensorBytes, voiceTensors, zipEntries, type CondsTensors,
 } from "../scripts/assist/build-voice";
 import { decodeVoice, encodeVoice, VOICE_TENSORS } from "../apps/web/src/components/assist/chatterbox-core";
 
@@ -28,12 +29,37 @@ function zip(entries: [string, Uint8Array][], method = 0): Uint8Array {
   const cd = cat(...centrals);
   return cat(...locals, cd, u32(0x06054b50), u16(0), u16(0), u16(entries.length), u16(entries.length), u32(cd.length), u32(offset), u16(0));
 }
-/** A pickle-like run: each string as BINUNICODE, with other opcodes' bytes between. */
-const pickle = (...strings: string[]) => cat(new Uint8Array([0x80, 0x02]), ...strings.flatMap((s) => [new Uint8Array([0x71, 0x01]), new Uint8Array([0x58]), u32(enc(s).length), enc(s)]), new Uint8Array([0x2e]));
+/** A tensor in a torch pickle: its storage key and type, the storage's element count, offset, size and stride. */
+interface T { key: string; storage?: string; numel: number; offset?: number; size: number[]; stride?: number[] }
+type Tree = { [k: string]: T | Tree | null };
+const isT = (x: T | Tree | null): x is T => x !== null && "numel" in x;
+const int = (n: number) => (n < 256 ? new Uint8Array([0x4b, n]) : n < 65_536 ? cat(new Uint8Array([0x4d]), u16(n)) : cat(new Uint8Array([0x4a]), u32(n)));
+const str = (x: string) => cat(new Uint8Array([0x58]), u32(enc(x).length), enc(x));
+const global = (m: string, n: string) => cat(new Uint8Array([0x63]), enc(`${m}\n${n}\n`));
+const tuple = (xs: number[]) => (xs.length === 2 ? cat(...xs.map(int), new Uint8Array([0x86])) : xs.length === 3 ? cat(...xs.map(int), new Uint8Array([0x87])) : cat(new Uint8Array([0x28]), ...xs.map(int), new Uint8Array([0x74])));
+/**
+ * A protocol 2 pickle laid out as torch.save writes a dict of tensors: nested dicts set by SETITEMS, each tensor a
+ * REDUCE of _rebuild_tensor_v2 (memoised once and fetched again with BINGET) over a persistent storage id.
+ */
+function torchPickle(tree: Tree): Uint8Array {
+  let memoised = false;
+  const value = (x: T | Tree | null): Uint8Array => {
+    if (x === null) return new Uint8Array([0x4e]);
+    if (!isT(x)) return cat(new Uint8Array([0x7d, 0x28]), ...Object.entries(x).flatMap(([k, v]) => [str(k), value(v)]), new Uint8Array([0x75]));
+    const rebuild = memoised ? new Uint8Array([0x68, 1]) : cat(global("torch._utils", "_rebuild_tensor_v2"), new Uint8Array([0x71, 1]));
+    memoised = true;
+    return cat(rebuild, new Uint8Array([0x28, 0x28]), str("storage"), global("torch", x.storage ?? "FloatStorage"), str(x.key), str("cpu"), int(x.numel), new Uint8Array([0x74, 0x51]),
+      int(x.offset ?? 0), tuple(x.size), tuple(x.stride ?? contiguousStrides(x.size)), new Uint8Array([0x89]), global("collections", "OrderedDict"), new Uint8Array([0x29, 0x52, 0x74, 0x52]));
+  };
+  return cat(new Uint8Array([0x80, 0x02]), value(tree), new Uint8Array([0x2e]));
+}
 
 /** conds.pt's layout at a smaller size is not possible (its byte lengths are checked), so this is the real shape. */
-function conds(over: Partial<Record<string, Uint8Array>> = {}): Uint8Array {
-  const pkl = pickle("t3", "speaker_emb", "storage", "0", "cuda:0", "clap_emb", "cond_prompt_speech_tokens", "storage", "1", "cuda:0", "emotion_adv", "2", "gen", "prompt_token", "3", "prompt_token_len", "4", "prompt_feat", "5", "embedding", "6");
+function conds(over: Partial<Record<string, Uint8Array>> = {}, feat: Partial<T> = {}): Uint8Array {
+  const pkl = torchPickle({
+    t3: { speaker_emb: { key: "0", numel: 256, size: [1, 256] }, clap_emb: null, cond_prompt_speech_tokens: { key: "1", storage: "LongStorage", numel: 375, size: [1, 375] }, emotion_adv: { key: "2", numel: 1, size: [1, 1, 1] } },
+    gen: { prompt_token: { key: "3", storage: "LongStorage", numel: 250, size: [1, 250] }, prompt_token_len: { key: "4", storage: "LongStorage", numel: 1, size: [1] }, prompt_feat: { key: "5", numel: 40_000, size: [1, 500, 80], ...feat }, embedding: { key: "6", numel: 192, size: [1, 192] } },
+  });
   const tokens = new BigInt64Array(375).map((_, i) => BigInt(i % 7));
   const files: Record<string, Uint8Array> = {
     "conds/data.pkl": pkl, "conds/byteorder": enc("little"),
@@ -44,6 +70,8 @@ function conds(over: Partial<Record<string, Uint8Array>> = {}): Uint8Array {
   } as Record<string, Uint8Array>;
   return zip(Object.entries(files));
 }
+/** prompt_feat as torch stored the default voice's: mel bin by mel bin, value 1000 * frame + bin. */
+const channelMajor = () => { const s = new Float32Array(40_000); for (let b = 0; b < 80; b++) for (let f = 0; f < 500; f++) s[b * 500 + f] = 1000 * f + b; return new Uint8Array(s.buffer); };
 
 describe("conds.pt", () => {
   it("reads a zip's stored entries and refuses a compressed one", () => {
@@ -53,12 +81,32 @@ describe("conds.pt", () => {
     expect(() => zipEntries(zip([["a", enc("x")]], 8))).toThrow(/compressed/);
     expect(() => zipEntries(enc("not a zip at all, just text that is long enough"))).toThrow(/not a zip/);
   });
-  it("finds each tensor's storage from the pickle's strings, without unpickling", () => {
-    const keys = pickleStorageKeys(pickle("speaker_emb", "storage", "0", "cuda:0", "cond_prompt_speech_tokens", "1", "prompt_token", "3", "prompt_token_len", "4"), ["speaker_emb", "cond_prompt_speech_tokens", "prompt_token"]);
-    expect(Object.fromEntries(keys)).toEqual({ speaker_emb: "0", cond_prompt_speech_tokens: "1", prompt_token: "3" });
-    expect(() => pickleStorageKeys(pickle("a", "1"), ["b"])).toThrow(/names no b/);
-    // A name followed by another wanted name before any storage key has none of its own.
-    expect(() => pickleStorageKeys(pickle("a", "b", "2"), ["a", "b"])).toThrow(/gives a no storage/);
+  it("walks the pickle's opcodes for each tensor's storage, offset, size and stride, without unpickling", () => {
+    const t = pickleTensors(torchPickle({ a: { key: "0", numel: 6, size: [2, 3] }, b: { inner: { key: "7", storage: "LongStorage", numel: 40_000, offset: 0, size: [1, 500, 80], stride: [40_000, 1, 500] } }, c: null }));
+    expect(Object.fromEntries(t)).toEqual({
+      a: { key: "0", storage: "FloatStorage", numel: 6, offset: 0, size: [2, 3], stride: [3, 1] },
+      inner: { key: "7", storage: "LongStorage", numel: 40_000, offset: 0, size: [1, 500, 80], stride: [40_000, 1, 500] },
+    });
+    expect(() => pickleTensors(torchPickle({ a: { key: "0", numel: 1, size: [1] }, b: { a: { key: "1", numel: 1, size: [1] } } }))).toThrow(/names a twice/);
+  });
+  it("refuses any callable but the tensor rebuild and OrderedDict, and any opcode it does not read", () => {
+    const call = cat(new Uint8Array([0x80, 0x02]), global("os", "system"), str("echo"), new Uint8Array([0x85, 0x52, 0x2e]));
+    expect(() => pickleTensors(call)).toThrow(/calls os system, which is not read here/);
+    expect(() => pickleTensors(new Uint8Array([0x80, 0x02, 0x7d, 0x5d, 0x2e]))).toThrow(/opcode 0x5d at 3 is not read here/);
+    expect(() => pickleTensors(new Uint8Array([0x80, 0x02, 0x7d]))).toThrow(/no STOP/);
+  });
+  it("tells a permuted stride from a broadcast, overlapping or gapped one", () => {
+    expect(contiguousStrides([1, 500, 80])).toEqual([40_000, 80, 1]);
+    expect(isPermutedLayout([1, 500, 80], [40_000, 80, 1])).toBe(true);
+    expect(isPermutedLayout([1, 500, 80], [40_000, 1, 500])).toBe(true);
+    expect(isPermutedLayout([1, 500, 80], [7, 1, 500])).toBe(true);   // a size-1 axis may have any stride
+    expect(isPermutedLayout([1, 500, 80], [40_000, 2, 500])).toBe(false);
+    expect(isPermutedLayout([1, 500, 80], [40_000, 0, 1])).toBe(false);
+    expect(isPermutedLayout([2, 3], [1, 1])).toBe(false);
+    expect(isPermutedLayout([2, 3], [3, 1, 1])).toBe(false);
+    // A [2, 3] tensor stored column by column: storage [a00 a10 a01 a11 a02 a12].
+    expect([...gatherContiguous(new Float32Array([0, 10, 1, 11, 2, 12]), [2, 3], [1, 2])]).toEqual([0, 1, 2, 10, 11, 12]);
+    expect([...gatherContiguous(new BigInt64Array([0n, 10n, 1n, 11n]), [2, 2], [1, 2])]).toEqual([0n, 1n, 10n, 11n]);
   });
   it("reads the five tensors by byte length from a little-endian file", () => {
     const c = readConds(conds());
@@ -67,8 +115,36 @@ describe("conds.pt", () => {
     expect(c.promptFeat.length).toBe(40_000);
     expect(c.embedding[191]).toBe(2);
     expect(tensorBytes(CONDS_TENSORS.promptFeat)).toBe(160_000);
+    expect(c.layouts.every((l) => l.read === "contiguous")).toBe(true);
     expect(() => readConds(conds({ "conds/data/6": new Uint8Array(764) }))).toThrow(/embedding holds 764 bytes, not 768/);
     expect(() => readConds(conds({ "conds/byteorder": enc("big") }))).toThrow(/little-endian/);
+  });
+  it("reads a prompt_feat stored mel bin by mel bin (stride 40000, 1, 500) frame by frame, as conds.pt's default voice needs", () => {
+    const c = readConds(conds({ "conds/data/5": channelMajor() }, { stride: [40_000, 1, 500] }));
+    // Row-major [1, 500, 80]: element (frame f, bin b) at f * 80 + b holds 1000 * f + b.
+    expect([c.promptFeat[0], c.promptFeat[1], c.promptFeat[79], c.promptFeat[80], c.promptFeat[123 * 80 + 45], c.promptFeat[39_999]]).toEqual([0, 1, 79, 1000, 123_045, 499_079]);
+    expect(c.layouts.find((l) => l.name === "prompt_feat")).toEqual({ name: "prompt_feat", size: [1, 500, 80], stride: [40_000, 1, 500], read: "permuted to contiguous" });
+    // Read as if contiguous (the old reader), frame 1 would have been bin 0's frames 80 to 159.
+    expect(new Float32Array(channelMajor().buffer)[80]).toBe(80_000);
+  });
+  it("refuses a prompt_feat whose stride, offset, size or storage type it cannot read as row-major", () => {
+    expect(() => readConds(conds({}, { stride: [40_000, 2, 500] }))).toThrow(/prompt_feat has stride \(40000, 2, 500\), which is not a permutation/);
+    expect(() => readConds(conds({}, { stride: [40_000, 0, 1] }))).toThrow(/not a permutation/);
+    expect(() => readConds(conds({}, { offset: 80 }))).toThrow(/storage offset 80, not 0/);
+    expect(() => readConds(conds({}, { size: [1, 80, 500] }))).toThrow(/size \(1, 80, 500\), not \(1, 500, 80\)/);
+    expect(() => readConds(conds({}, { storage: "HalfStorage" }))).toThrow(/prompt_feat is a HalfStorage, not a FloatStorage/);
+  });
+  it("tells a mel spectrogram read frame by frame from one read in the wrong layout", () => {
+    // Smooth in time, a fixed spectral shape across bins: what a real prompt looks like.
+    const mel = new Float32Array(500 * 80).map((_, i) => -2 - 0.05 * (i % 80) + Math.sin(Math.floor(i / 80) / 20));
+    const good = melSteps(mel, 80);
+    expect(good.frameStep).toBeLessThan(good.binStep);
+    // The same values stored bin by bin and read as frames: each "frame" is 80 time steps of one bin.
+    const bad = new Float32Array(mel.length);
+    for (let f = 0; f < 500; f++) for (let b = 0; b < 80; b++) bad[b * 500 + f] = mel[f * 80 + b]!;
+    const wrong = melSteps(bad, 80);
+    expect(wrong.frameStep).toBeGreaterThan(MEL_STEP_MAX_RATIO * wrong.binStep);
+    expect(() => melSteps(new Float32Array(81), 80)).toThrow(/not whole frames/);
   });
 });
 
