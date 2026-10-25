@@ -11,6 +11,7 @@ import { EVENT_WORDS, triggerLabel } from "./schedule";
 import { PageHeader } from "../page";
 import { principalName } from "../refs";
 import { useAgent } from "../agent-context";
+import { useLinkedRecord } from "../linked-record";
 import { AUTONOMY_COPY, AutonomyControl } from "./autonomy-control";
 import { RoutineGallery, RunTimes, type RoutineRow } from "./gallery";
 import { RoutineDecisionCounts, RoutineGalleryW4 } from "./gallery/routine-gallery-w4";
@@ -119,7 +120,7 @@ const leftWords = (s: string) => humanLine(s.replace(/\b([a-z_]+)\.([a-z_]+)\b/g
  *  untrusted for the cursor assistant: the run's taint is not on this row, and a run that read a notice may repeat it. */
 export function RunLogRow({ x }: { x: RoutineRunDto }) {
   return (
-    <TR data-testid={TID.routineRunRow} data-status={x.status}>
+    <TR data-testid={TID.routineRunRow} data-entity-id={x.id} data-status={x.status}>
       <TD className="h-11 max-w-[220px]"><span title={x.triggerRef} className="text-1 break-words">{triggerRefWords(x.triggerRef)}</span>{x.attended || x.overdue ? <span className="mt-0.5 flex flex-wrap gap-1">{x.attended ? <Badge tone="blue" size="xs">Attended</Badge> : null}{x.overdue ? <Badge tone="red" size="xs">Overdue</Badge> : null}</span> : null}</TD>
       <TD className="h-11"><Badge tone={RUN_TONE[x.status]}>{RUN_STATUS_WORDS[x.status] ?? statusLabel(x.status)}</Badge></TD>
       <TD className="h-11 whitespace-nowrap">{x.startedAt ? fmtDateTime(x.startedAt) : "-"}</TD>
@@ -146,11 +147,14 @@ export function RoutineDetail({ id }: { id: string }) {
     return res;
   });
   const d = r.data;
+  // A run the link names (?run=rtr_...) is scrolled to and ringed in the run log once it has loaded.
+  useLinkedRecord("run", /^rtr_[a-z0-9]{4,24}$/);
   if (r.error && !d) return <div role="alert" className="p-8 text-2 text-red-11">{errorText(r.error)}</div>;
   if (!d) return <div className="p-8 text-2 text-gray-10">Loading routine...</div>;
   return (
     <div className="mx-auto w-full max-w-[1100px] px-4 py-6 tablet:px-8 tablet:py-8">
       <PageHeader
+        entityId={d.id}
         title={d.name}
         subtitle={d.description}
         meta={<><TriggerChip t={d.trigger} /><Badge tone={d.enabled ? "green" : "gray"} size="md">{d.enabled ? "Enabled" : "Disabled"}</Badge><span className="text-1 text-gray-11">Owner {principalName(d.ownerPrincipalId)} · budget {d.budget.steps} steps, ${d.budget.usd.toFixed(2)}</span></>}

@@ -95,7 +95,7 @@ export function labelOf(el: Element): { label: string; untrusted: boolean } {
 /** The record an element shows (context-core.ts entityFromAttrs over its attributes). */
 export function entityOfEl(el: Element, route: string): { entity: string; kind: string } | null {
   const h = el as HTMLElement;
-  return entityFromAttrs({ entity: h.dataset?.entity, entityKind: h.dataset?.entityKind, proposalId: h.dataset?.proposalId, runId: h.dataset?.runId, testid: h.dataset?.testid }, route);
+  return entityFromAttrs({ entity: h.dataset?.entity, entityKind: h.dataset?.entityKind, entityId: h.dataset?.entityId, proposalId: h.dataset?.proposalId, runId: h.dataset?.runId, testid: h.dataset?.testid }, route);
 }
 
 /**

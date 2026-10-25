@@ -2,10 +2,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { client, startPoller } from "@/lib/api/hooks";
 import { HOSTED } from "@/lib/hosted/flags";
-import { recentAgentRuns, routineIdOf } from "./agent/follow";
+import { ownActiveTasks, recentAgentRuns, routineIdOf } from "./agent/follow";
 
-/** `background` marks a routine run the panel picked up on its own (no click started it). */
-export interface ThreadItem { id: string; kind: "user" | "run" | "error"; text?: string; runId?: string; label?: string; background?: boolean }
+/**
+ * `background` marks a run the panel picked up on its own (no click started it): a routine run, or (`task`) one of the
+ * person's own narrated tasks still going on, which the panel follows the same way.
+ */
+export interface ThreadItem { id: string; kind: "user" | "run" | "error"; text?: string; runId?: string; label?: string; background?: boolean; task?: boolean }
 
 interface AgentCtx {
   open: boolean;
@@ -57,6 +60,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let seen: Set<string> | null = null;
+    let ticks = 0;
     const names = new Map<string, string>();
     const nameOf = async (routineId: string): Promise<string> => {
       if (!names.size) {
@@ -80,6 +84,16 @@ export function AgentProvider({ children }: { children: ReactNode }) {
           }
         }
       } catch { /* the list may be unavailable for this viewer */ }
+      // The person's own narrated tasks (queued, running or waiting for them) join too, from the first look on and on
+      // every third after it (one more list read); like routine runs they never open a closed panel.
+      try {
+        if (!touring() && ticks++ % 3 === 0) {
+          for (const r of await ownActiveTasks()) {
+            if (!live) return;
+            setThread((t) => (t.some((x) => x.runId === r.id) ? t : [...t, { id: `${Date.now()}-${t.length}`, kind: "run", runId: r.id, label: taskLabel(r.question), background: true, task: true }]));
+          }
+        }
+      } catch { /* the conversation list may be unavailable for this viewer */ }
       if (live && !HOSTED) timer = setTimeout(() => void tick(), FOLLOW_MS);
     };
     // Hosted: the poll scheduler runs the follower (paused while hidden, and on commits once the change feed is up).
@@ -92,6 +106,12 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   const value = useMemo(() => ({ open, setOpen, thread, push, watch, clear }), [open, thread, push, watch, clear]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
+
+/** A followed task's label: the person's own question, short. */
+const taskLabel = (q: string | null): string => {
+  const t = (q ?? "").replace(/\s+/g, " ").trim();
+  return t ? `Task: ${t.length > 80 ? `${t.slice(0, 79)}…` : t}` : "Task";
+};
 
 export function useAgent(): AgentCtx {
   const v = useContext(Ctx);

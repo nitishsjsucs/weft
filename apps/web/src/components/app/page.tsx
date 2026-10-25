@@ -22,9 +22,10 @@ export function PageBody({ width = "default", className, children }: { width?: P
  * Page title block. A detail view passes `crumb` (usually the same text as the title) so the top bar's breadcrumb
  * reads the record's name instead of its id.
  */
-export function PageHeader({ title, subtitle, actions, meta, crumb }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode; meta?: ReactNode; crumb?: string }) {
+/** `entityId`: the record a record page shows (data-entity-id), so a link or a narrated task's scene can ring its header. */
+export function PageHeader({ title, subtitle, actions, meta, crumb, entityId }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode; meta?: ReactNode; crumb?: string; entityId?: string }) {
   return (
-    <div className="@container mb-6"><div className="flex flex-col gap-3 @min-[820px]:flex-row @min-[820px]:items-start">
+    <div className="@container mb-6"><div data-entity-id={entityId} data-record-header={entityId ? "" : undefined} className="flex flex-col gap-3 @min-[820px]:flex-row @min-[820px]:items-start">
       {crumb ? <CrumbLabel label={crumb} /> : null}
       <div className="min-w-0 flex-1">
         <h1 className="text-6 font-semibold tracking-tight text-balance">{title}</h1>

@@ -15,16 +15,18 @@ const kindOf = (id: string): string => {
   return p ? PREFIX_KIND[p]! : "record";
 };
 
-export interface EntityAttrs { entity?: string | null; entityKind?: string | null; proposalId?: string | null; runId?: string | null; testid?: string | null }
+export interface EntityAttrs { entity?: string | null; entityKind?: string | null; entityId?: string | null; proposalId?: string | null; runId?: string | null; testid?: string | null }
 
 /**
- * The record an element shows, or null: data-entity first (with data-entity-kind), then data-proposal-id and
- * data-run-id, then a test id that ends in an id (payroll-row-wrk_0026 on a pay run page is that run's paycheck).
+ * The record an element shows, or null: data-entity first (with data-entity-kind), then data-entity-id (the id a row
+ * puts there for its record link, as the audit log's rows do), data-proposal-id and data-run-id, then a test id that
+ * ends in an id (payroll-row-wrk_0026 on a pay run page is that run's paycheck).
  */
 export function entityFromAttrs(a: EntityAttrs, route = ""): { entity: string; kind: string } | null {
   const ok = (v: string | null | undefined): v is string => !!v && ENTITY_RE.test(v);
   // A run's paycheck is named by the run and the person ("pay_2026_10_30:wrk_0026").
   if (ok(a.entity)) return { entity: a.entity, kind: a.entityKind?.slice(0, 24) || (/^pay_[^:]+:wrk_/.test(a.entity) ? "paycheck" : kindOf(a.entity.split(":").pop()!)) };
+  if (ok(a.entityId)) return { entity: a.entityId, kind: a.entityKind?.slice(0, 24) || kindOf(a.entityId) };
   if (ok(a.proposalId)) return { entity: a.proposalId, kind: "proposal" };
   if (ok(a.runId)) return { entity: a.runId, kind: "run" };
   const m = a.testid ? /(?:^|-)([a-z]{2,5}_[A-Za-z0-9_]+)$/.exec(a.testid) : null;

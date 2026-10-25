@@ -16,7 +16,14 @@ const effectOf = (s: RunStepRow): AssistEffect | null => {
   const e = d?.ok ? (d.data as { effect?: unknown } | undefined) : undefined;
   return e && typeof e.effect === "string" && EFFECTS.has(e.effect) ? (e as AssistEffect) : null;
 };
-const isRepair = (s: RunStepRow) => s.kind === "notice" && (s.result as { notice?: unknown } | null)?.notice === "repair";
+/**
+ * A notice that sends the step back: a repair, but not ANSWER_REQUIRED, which only asks a step whose moves were grounded
+ * and accepted for its popover line (loop.ts: "the effects already played"), so those moves still play.
+ */
+const isRepair = (s: RunStepRow) => {
+  const r = s.result as { notice?: unknown; attrs?: { code?: unknown } } | null;
+  return s.kind === "notice" && r?.notice === "repair" && r.attrs?.code !== "ANSWER_REQUIRED";
+};
 /** The loop's verdict on a batch's presentation words (loop.ts presentationText): grounded, withheld, or none yet. */
 const markOf = (s: RunStepRow) => (s.kind === "verify" && s.stage === "post" ? (s.result as { presentation?: unknown } | null)?.presentation : undefined);
 

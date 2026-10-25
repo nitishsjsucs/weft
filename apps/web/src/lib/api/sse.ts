@@ -4,6 +4,7 @@
 // Hosted (docs/cloudflare/design.md 3.4): the fallback polls every 5 s through the poll scheduler, so it pauses while
 // the tab is hidden and, with the change feed connected, re-reads the trace only when a commit touches it.
 import type { AgentRunRow, RunStatus, RunStepRow, RunTrace } from "@weft/contracts";
+import type { Scene, TaskFinale, TaskInfo } from "../../../../../packages/contracts/src/ext/present";
 import { getPrincipal, onInvalidate, rawFetch } from "./hooks";
 import { mocksEnabled } from "./mocks";
 import { scheduler, type Registration } from "./poll";
@@ -20,7 +21,14 @@ export const isTerminal = (s: RunStatus | undefined) => !!s && TERMINAL.includes
 /** Paused runs (waiting for an approval, or held) wake later, so they are re-checked slowly. */
 export const isPaused = (s: RunStatus | undefined) => s === "waiting" || s === "held";
 
-export interface RunWatch { run: AgentRunRow | null; steps: RunStepRow[]; trace: RunTrace | null; mode: "sse" | "polling" | "idle"; missing?: boolean }
+/**
+ * `scenes`, `finale` and `task` (a narrated task, contracts ext/present.ts): the scenes the run's settled steps play as
+ * (each step frame's own, then the trace's coalesced list as it is read), the Inbox finale while the task waits, and
+ * the task's state words. Absent for every other run.
+ */
+export interface RunWatch { run: AgentRunRow | null; steps: RunStepRow[]; trace: RunTrace | null; mode: "sse" | "polling" | "idle"; missing?: boolean; scenes?: Scene[]; finale?: TaskFinale | null; task?: TaskInfo | null }
+/** The trace as a narrated task's run returns it (GET /v1/agent/runs/:id/trace, AssistTraceExtras). */
+type TaskTrace = RunTrace & { scenes?: Scene[]; finale?: TaskFinale | null; task?: TaskInfo | null };
 
 /** Parses an SSE byte stream into (event, data) pairs. Exported for tests. */
 export function createSseParser(onEvent: (event: string, data: string) => void) {
@@ -44,23 +52,49 @@ export function createSseParser(onEvent: (event: string, data: string) => void) 
 }
 
 export type SseFrame =
-  | { kind: "step"; step: RunStepRow }
+  | { kind: "step"; step: RunStepRow; scene?: Scene }
   | { kind: "run"; run: AgentRunRow }
   | { kind: "trace"; trace: RunTrace }
   | { kind: "status"; status: RunStatus }
   | { kind: "other" };
 
+/** A scene as the API sends it: a key, a step number and a caption at least (anything else is not one). */
+export function isScene(v: unknown): v is Scene {
+  const s = v as Partial<Scene> | null;
+  return !!s && typeof s === "object" && typeof s.key === "string" && typeof s.n === "number" && typeof s.caption === "string" && typeof s.kind === "string" && (s.route === null || typeof s.route === "string");
+}
+
 /**
  * Classifies one SSE frame from GET /v1/agent/runs/:id/events. The API sends `event: step` with a RunStepRow and a
- * final `event: status` with `{ status }`; full run rows and traces are accepted too. Exported for tests.
+ * final `event: status` with `{ status }`; full run rows and traces are accepted too. A narrated task's step frame is
+ * the row with its scene as one optional `scene` field ({ step, scene } is read the same way); the row keeps no
+ * `scene` of its own. Exported for tests.
  */
 export function classifyFrame(event: string, v: unknown): SseFrame {
   if (!v || typeof v !== "object") return { kind: "other" };
-  if ("n" in v && "stage" in v) return { kind: "step", step: v as RunStepRow };
+  if ("step" in v && v.step && typeof v.step === "object" && "n" in v.step && "stage" in v.step) {
+    const scene = (v as { scene?: unknown }).scene;
+    return { kind: "step", step: v.step as RunStepRow, ...(isScene(scene) ? { scene } : {}) };
+  }
+  if ("n" in v && "stage" in v) {
+    if (!("scene" in v)) return { kind: "step", step: v as RunStepRow };
+    const { scene, ...step } = v as RunStepRow & { scene?: unknown };
+    return { kind: "step", step: step as RunStepRow, ...(isScene(scene) ? { scene } : {}) };
+  }
   if ("run" in v && "steps" in v) return { kind: "trace", trace: v as RunTrace };
   if ("status" in v && "id" in v) return { kind: "run", run: v as AgentRunRow };
   if ("status" in v && typeof (v as { status: unknown }).status === "string" && (event === "status" || Object.keys(v).length === 1)) return { kind: "status", status: (v as { status: RunStatus }).status };
   return { kind: "other" };
+}
+
+/**
+ * The scenes a watch exposes: the trace's (coalesced, checked for this viewer) for the steps it covers, then the live
+ * frames' scenes for the steps after it, in step order. Exported for tests.
+ */
+export function mergeScenes(traceScenes: readonly Scene[] | undefined, coveredN: number, live: ReadonlyMap<number, Scene>): Scene[] {
+  const out = [...(traceScenes ?? [])];
+  for (const [n, s] of [...live.entries()].sort((a, b) => a[0] - b[0])) if (n > coveredN || !traceScenes) out.push(s);
+  return out.sort((a, b) => a.n - b.n);
 }
 
 export function mergeSteps(prev: RunStepRow[], incoming: RunStepRow[]): RunStepRow[] {
@@ -86,6 +120,16 @@ export function watchRun(runId: string, onUpdate: (w: RunWatch) => void, opts: {
   let pollReg: Registration | null = null;
   const ctrl = new AbortController();
   const emit = (patch: Partial<RunWatch>) => { state = { ...state, ...patch }; if (!stopped) onUpdate(state); };
+  // A narrated task's scenes: each live frame's, and the trace's once read (it covers the steps it holds).
+  const liveScenes = new Map<number, Scene>();
+  let traceScenes: Scene[] | undefined;
+  let coveredN = -1;
+  const fromTrace = (trace: RunTrace): Partial<RunWatch> => {
+    const t = trace as TaskTrace;
+    if (!t.scenes && !t.task && !t.finale) return {};
+    if (Array.isArray(t.scenes)) { traceScenes = t.scenes.filter(isScene); coveredN = trace.steps.reduce((m, x) => Math.max(m, x.n), -1); }
+    return { scenes: mergeScenes(traceScenes, coveredN, liveScenes), finale: t.finale ?? null, task: t.task ?? null };
+  };
   const headers = () => ({ accept: "application/json", "x-weft-principal": getPrincipal() });
 
   async function pollOnce(): Promise<boolean> {
@@ -96,7 +140,7 @@ export function watchRun(runId: string, onUpdate: (w: RunWatch) => void, opts: {
       if (res.status === 404 && !state.run) { emit({ missing: true }); return true; }
       if (!res.ok) return false;
       const trace = (await res.json()) as RunTrace;
-      emit({ trace, run: trace.run, steps: mergeSteps(state.steps, trace.steps) });
+      emit({ trace, run: trace.run, steps: mergeSteps(state.steps, trace.steps), ...fromTrace(trace) });
       return isTerminal(trace.run.status);
     } catch { return false; }
   }
@@ -150,9 +194,12 @@ export function watchRun(runId: string, onUpdate: (w: RunWatch) => void, opts: {
           try {
             const v = JSON.parse(data) as unknown;
             const frame = classifyFrame(event, v);
-            if (frame.kind === "step") emit({ steps: mergeSteps(state.steps, [frame.step]) });
+            if (frame.kind === "step") {
+              if (frame.scene) liveScenes.set(frame.step.n, frame.scene);
+              emit({ steps: mergeSteps(state.steps, [frame.step]), ...(frame.scene ? { scenes: mergeScenes(traceScenes, coveredN, liveScenes) } : {}) });
+            }
             else if (frame.kind === "run") emit({ run: frame.run });
-            else if (frame.kind === "trace") emit({ trace: frame.trace, run: frame.trace.run, steps: mergeSteps(state.steps, frame.trace.steps) });
+            else if (frame.kind === "trace") emit({ trace: frame.trace, run: frame.trace.run, steps: mergeSteps(state.steps, frame.trace.steps), ...fromTrace(frame.trace) });
             else if (frame.kind === "status" && state.run) emit({ run: { ...state.run, status: frame.status } });
             // A status frame (the API sends `event: status` with { status } before it closes) or an end marker means
             // the run row changed: read the trace once for the final row, proposals and the stage summary.

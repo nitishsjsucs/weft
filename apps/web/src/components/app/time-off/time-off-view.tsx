@@ -2,7 +2,7 @@
 // Time Off (wave 3, w3-timeoff): Requests, Calendar, Balances, Policies and Holidays. Every amount is minutes from the
 // append-only ledger, shown as hours. Requests carry their deterministic checks and routing; the routed approver (or
 // the People admin) decides here, and the server checks that a manager decides only for direct reports.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CalendarDays, CalendarRange, Check, ClipboardList, Landmark, Scale, X } from "lucide-react";
 import { Badge, Button, Card, CardHeading, TBody, TD, TH, THead, TR, Table, Tabs, TabsContent, TabsList, TabsTrigger } from "@weft/ui/components";
 import { W3_TIMEOFF_TID as TID, type ToolOutcome } from "@weft/contracts";
@@ -11,6 +11,7 @@ import { PageHeader } from "../page";
 import { fmtDate } from "../format";
 import { humanDateText } from "../copy";
 import { oneOf, useUrlState } from "@/lib/url-state";
+import { useLinkedRecord } from "../linked-record";
 import { DEPARTMENT_IDS, MONTH_RE, PAGE_TABS } from "../../../../../../packages/contracts/src/ext/assist";
 import { useAssistIntent } from "../../assist/intents";
 
@@ -74,7 +75,7 @@ function RequestCard({ r, viewer, onDone, today }: { r: TimeOffRequestRow; viewe
   const blocked = r.checks.some((c) => c.severity === "block");
   const go = async (d: "approve" | "deny") => { const o = await decide.run(d); if (o && o.ok) onDone(o.status === "done" ? o.summary : `Proposal ${o.proposalId} is waiting in the Inbox`); };
   return (
-    <li data-testid={TID.requestRow(r.id)} data-tour="time-off-request" data-checks={r.checks.map((c) => c.rule).join(" ")} data-status={r.status} className="flex flex-col gap-2 px-4 py-3">
+    <li data-testid={TID.requestRow(r.id)} data-entity-id={r.id} data-tour="time-off-request" data-checks={r.checks.map((c) => c.rule).join(" ")} data-status={r.status} className="flex flex-col gap-2 px-4 py-3">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span className="font-medium">{r.workerName}</span>
         <span className="text-[13px] text-gray-11">{r.policyName}</span>
@@ -331,8 +332,11 @@ export function HolidaysTab() {
 }
 
 export function TimeOffView() {
-  // The tab is in the link (?tab=calendar; Requests when absent).
+  // The tab is in the link (?tab=calendar; Requests when absent). A request the link names (?request=tor_...) opens on
+  // Requests, scrolled to and ringed.
   const [tabParam, setTabParam] = useUrlState("tab", oneOf(PAGE_TABS.timeOff));
+  const linked = useLinkedRecord("request", /^tor_[0-9]{4,6}$/);
+  useEffect(() => { if (linked && tabParam) setTabParam(null); }, [linked]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="mx-auto w-full max-w-[1100px] px-4 py-6 tablet:px-8 tablet:py-8">
       <PageHeader title="Time Off" subtitle="Balances come from an append-only ledger in minutes. A request takes its hours from the dates and the holiday calendar, runs its checks and goes to the person who decides." />

@@ -81,6 +81,7 @@ export function PayrollReview({ id }: { id: string }) {
   return (
     <div className="mx-auto w-full max-w-[1200px] px-4 py-6 tablet:px-8 tablet:py-8">
       <PageHeader
+        entityId={r.id}
         title={title}
         meta={
           <>

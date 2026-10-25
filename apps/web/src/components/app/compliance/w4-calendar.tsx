@@ -5,6 +5,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { oneOf, useUrlState } from "@/lib/url-state";
+import { useLinkedRecord } from "../linked-record";
 import { CALENDAR_KINDS } from "../../../../../../packages/contracts/src/ext/assist";
 import { useAssistIntent } from "../../assist/intents";
 import { Badge, Button, Card, Drawer, TBody, TD, TH, THead, TR, Table } from "@weft/ui/components";
@@ -115,6 +116,8 @@ export function FilingsPanel() {
   const list = useGet("/v1/filings", { query: { limit: 100 }, refreshMs: 5_000 });
   const [open, setOpen] = useState<string | null>(null);
   const rows = ((list.data as unknown as Page<FilingDto> | undefined)?.data ?? []);
+  // A filing the link names (?tab=filings&filing=fil_...) is scrolled to and ringed once the list has loaded.
+  useLinkedRecord("filing", /^fil_[a-z0-9_]{1,40}$/);
   return (
     <>
       {list.error ? <div role="alert" className="mb-3 text-1 text-red-11">{errorText(list.error)}</div> : null}
@@ -123,7 +126,7 @@ export function FilingsPanel() {
           <THead><TR><TH>Form</TH><TH>Period</TH><TH>Due</TH><TH numeric>Total</TH><TH>Status</TH></TR></THead>
           <TBody>
             {rows.map((f) => (
-              <TR key={f.id} data-testid={`filing-row-${f.form}-${f.period}`} data-status={f.status} className="cursor-pointer hover:bg-gray-2" onClick={() => setOpen(f.id)}>
+              <TR key={f.id} data-testid={`filing-row-${f.form}-${f.period}`} data-entity-id={f.id} data-status={f.status} className="cursor-pointer hover:bg-gray-2" onClick={() => setOpen(f.id)}>
                 <TD className="font-medium">{f.formLabel}<span className="ml-2 text-1 text-gray-10">{f.jurisdiction}</span></TD>
                 <TD>{periodWords(f.period)}</TD>
                 <TD className="whitespace-nowrap">{f.dueOn ? fmtDate(f.dueOn, { month: "short", day: "numeric", year: "numeric" }) : "-"}</TD>

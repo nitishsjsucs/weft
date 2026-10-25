@@ -10,6 +10,7 @@ import { auditLabel } from "../copy";
 import { oneOf, useUrlState } from "@/lib/url-state";
 import { DOCUMENT_TABS } from "../../../../../../packages/contracts/src/ext/assist";
 import { useAssistIntent } from "../../assist/intents";
+import { useLinkedRing } from "../linked-record";
 
 const TABS = [["signed", "Signed"], ["sent", "Sent"], ["pending", "Pending"]] as const;
 const tabOf = (d: WorkerDocument): "signed" | "sent" | "pending" => (d.status === "voided" ? (d.sentAt ? "sent" : "pending") : d.status === "signed" ? "signed" : d.status === "sent" ? "sent" : "pending");
@@ -22,7 +23,11 @@ export function DocumentLibrary({ workerId }: { workerId: string }) {
   // The list's tab is in the link (?tab=documents&filter.documents=sent; Signed when absent), and the cursor
   // assistant's list.filter(documents, ...) writes it there too.
   const [tabParam, setTabParam] = useUrlState("filter.documents", oneOf(DOCUMENT_TABS));
-  const tab = tabParam ?? "signed";
+  // A document the link names (?tab=documents&doc=doc_...) opens on the list that holds it, scrolled to and ringed.
+  const [docId] = useUrlState("doc", (v) => /^doc_[0-9]{4,6}$/.test(v));
+  const linkedDoc = docId ? docs.find((d) => d.id === docId) : undefined;
+  useLinkedRing(linkedDoc ? [linkedDoc.id] : []);
+  const tab = tabParam ?? (linkedDoc ? tabOf(linkedDoc) : "signed");
   const setTab = (v: string) => setTabParam(v === "signed" ? null : v);
   useAssistIntent("list.filter", ({ name, value }) => name === "documents" && (DOCUMENT_TABS as readonly string[]).includes(value ?? "") ? (setTab(value!), true) : false);
   const [open, setOpen] = useState<DocDetail | null>(null);
@@ -42,7 +47,7 @@ export function DocumentLibrary({ workerId }: { workerId: string }) {
               {rows.length === 0 ? <p className="text-[13px] text-gray-10">{q.loading && !q.data ? "Loading..." : "No documents here."}</p> : (
                 <ul className="flex flex-col divide-y divide-[var(--app-border)]">
                   {rows.map((d) => (
-                    <li key={d.id} data-testid={T.docRow} data-kind={d.kind} data-status={d.status} className="flex flex-wrap items-center gap-2 py-2 text-[13px]">
+                    <li key={d.id} data-testid={T.docRow} data-entity-id={d.id} data-kind={d.kind} data-status={d.status} className="flex flex-wrap items-center gap-2 py-2 text-[13px]">
                       <button type="button" className="min-w-0 flex-1 text-left font-medium break-words hover:underline tablet:truncate" onClick={() => void show(d.id)}>{d.title}</button>
                       {d.status === "voided" ? <Badge size="xs">Void</Badge> : null}
                       <span className="text-gray-10">{d.signedAt ? `Signed ${fmtDate(d.signedAt)}` : d.sentAt ? `Sent ${fmtDate(d.sentAt)}` : `Created ${fmtDate(d.createdAt)}`}</span>

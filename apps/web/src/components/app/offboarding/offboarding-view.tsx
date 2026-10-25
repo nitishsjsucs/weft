@@ -55,7 +55,7 @@ export function OffboardingList() {
             {cases.map((c) => {
               const finished = c.steps.filter((s) => s.status === "done" || s.status === "skipped").length;
               return (
-                <TR key={c.id} data-testid={w2OffboardingTid.caseRow(c.id)} className={STACK.row}>
+                <TR key={c.id} data-testid={w2OffboardingTid.caseRow(c.id)} data-entity-id={c.id} className={STACK.row}>
                   <TD className={cn(STACK.leadShared, "@max-[40rem]:order-first")}><Link href={`/app/offboarding/${c.id}`} className="font-medium hover:underline">{names.get(c.workerId) ?? c.workerId}</Link></TD>
                   <TD data-label="Kind" className={STACK.cell}>{capitalize(human(c.kind))}</TD>
                   <TD data-label="Last day" className={STACK.cell}>{fmtDate(c.lastDay, { month: "short", day: "numeric", year: "numeric" })}</TD>
@@ -103,7 +103,7 @@ export function OffboardingCaseView({ id }: { id: string }) {
   const name = names.get(c.workerId) ?? c.workerId;
   return (
     <div className="mx-auto w-full max-w-[1000px] px-4 py-6 tablet:px-8 tablet:py-8">
-      <PageHeader title={`Offboarding ${name}`} subtitle={`${capitalize(human(c.kind))} termination, last day ${fmtDate(c.lastDay, { month: "short", day: "numeric", year: "numeric" })}. Opened ${fmtDateTime(c.createdAt)}.`}
+      <PageHeader entityId={c.id} title={`Offboarding ${name}`} subtitle={`${capitalize(human(c.kind))} termination, last day ${fmtDate(c.lastDay, { month: "short", day: "numeric", year: "numeric" })}. Opened ${fmtDateTime(c.createdAt)}.`}
         meta={<span className="flex items-center gap-3"><Badge data-testid={W2_OFFBOARDING_TID.caseStatus} tone={CASE_TONE[c.status]} size="md">{CASE_LABEL[c.status]}</Badge><Link href={`/app/people/${c.workerId}`} className="text-2 text-accent-11 hover:underline">View person</Link></span>}
         actions={c.status === "open" ? (
           <Button data-testid={W2_OFFBOARDING_TID.runRemaining} variant="primary" size="sm" disabled={!finalPayDone || pendingDirect.length === 0 || runRemaining.pending}

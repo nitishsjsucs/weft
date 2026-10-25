@@ -64,7 +64,7 @@ export function ExpenseDrawer({ id, onClose }: { id: string | null; onClose: () 
     <Drawer open={!!id} onOpenChange={(o) => { if (!o) onClose(); }} title={live ? `${usd(live.amountCents)} ${CATEGORY_LABEL[live.category].toLowerCase()}` : "Expense"}
       description={live ? `${live.workerName} · ${STATUS_LABEL[live.status]}` : undefined}>
       {live ? (
-        <div data-testid={TID.drawer} data-status={live.status}>
+        <div data-testid={TID.drawer} data-entity-id={live.id} data-status={live.status}>
           {err ? <div role="alert" className="mb-3 rounded-lg bg-red-3 px-3 py-2 text-1 text-red-11">{errorText(err)}</div> : null}
           {done ? <div role="status" className="mb-3 rounded-lg bg-gray-3 px-3 py-2 text-1 text-gray-12">{done}</div> : null}
           <Section title="Claim">

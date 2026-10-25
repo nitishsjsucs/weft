@@ -110,7 +110,7 @@ export function ExpensesView() {
                   <TD colSpan={5} className="h-8 text-1 font-medium tracking-wide text-gray-10 uppercase">{BAND_LABEL[b]} <span className="ml-1 tabular text-gray-9">{page?.bands[b] ?? inBand.length}</span></TD>
                 </TR>,
                 ...(inBand.length ? inBand.map((r) => (
-                  <TR key={r.id} data-testid={TID.row(r.id)} data-tour="expense-row" data-band={r.band} data-checks={r.checks.some((c) => c.severity === "block") ? "red" : r.checks.some((c) => c.severity === "review") ? "amber" : "none"} data-status={r.status} className="cursor-pointer" onClick={() => setOpenId(r.id)}
+                  <TR key={r.id} data-testid={TID.row(r.id)} data-entity-id={r.id} data-tour="expense-row" data-band={r.band} data-checks={r.checks.some((c) => c.severity === "block") ? "red" : r.checks.some((c) => c.severity === "review") ? "amber" : "none"} data-status={r.status} className="cursor-pointer" onClick={() => setOpenId(r.id)}
                     tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpenId(r.id); } }}>
                     <TD className="h-auto max-w-0 py-2">
                       <div className="line-clamp-2 font-medium break-words" title={r.workerName}>{r.workerName}</div>

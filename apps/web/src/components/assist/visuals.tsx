@@ -114,7 +114,11 @@ export function placeNear(at: { x: number; y: number }, size: { width: number; h
  * `focusKey`: the card takes keyboard focus once it is placed, and again when the key changes (a new question in the
  * same card), so its controls are the next Tab stops instead of the end of the page.
  */
-export function FloatingCard({ at, avoid, sheet, children, testId, label, live, focusKey }: { at: { x: number; y: number }; avoid: Rect | null; sheet: boolean; children: ReactNode; testId: string; label: string; live?: boolean; focusKey?: number | string }) {
+/**
+ * `handlers`: the narrated task's card listens on itself (Space pauses while it has focus; hovering it or focusing one
+ * of its controls holds the scene).
+ */
+export function FloatingCard({ at, avoid, sheet, children, testId, label, live, focusKey, handlers }: { at: { x: number; y: number }; avoid: Rect | null; sheet: boolean; children: ReactNode; testId: string; label: string; live?: boolean; focusKey?: number | string; handlers?: Pick<React.HTMLAttributes<HTMLDivElement>, "onKeyDown" | "onPointerMove" | "onPointerLeave" | "onFocus" | "onBlur" | "onClickCapture"> }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const placed = sheet || pos !== null;
@@ -136,6 +140,7 @@ export function FloatingCard({ at, avoid, sheet, children, testId, label, live, 
   return (
     <div
       ref={ref}
+      {...handlers}
       data-assist-ui=""
       data-testid={testId}
       role="dialog"
