@@ -151,10 +151,20 @@ registry with no model call and no cost.
 
 Voice:
 
-- **In.** The browser's live speech recognition with a live transcript where it exists (Chrome, Edge, Safari).
-  Elsewhere, on the hosted app, a clip of at most 15 s recorded as 16 kHz mono WAV goes to Weft's own dictation route
-  (Workers AI whisper); on the local app without speech recognition the composer says to type. A refused microphone
-  is said plainly.
+- **In.** The browser's live speech recognition with a live transcript where it exists and works (Chrome, Edge,
+  Safari). Where it does not (no speech recognition at all, or a Chromium build without Google's speech service, such
+  as Helium, whose recognition fails with `network`; also `service-not-allowed` and `language-not-supported`), a clip
+  of at most 15 s is recorded as 16 kHz mono WAV and sent to the dictation route at the same path on both apps
+  (`POST /api/_hosted/dictate`). The hosted app transcribes it with Weft's own route (Workers AI whisper). The local
+  app transcribes it through the local API with OpenAI's `gpt-4o-mini-transcribe` (English, about $0.003 a minute)
+  and the OpenAI key the API already holds, so it needs `WEFT_LLM=openai` and a key; `/v1/health` says
+  `dictation: true` when it will. The local route takes only a signed-in person's 16 kHz mono 16-bit PCM WAV of at
+  most 16 s (520,000 bytes), records each clip's cost in the spend ledger against the day and live caps like a model
+  call, and never logs the audio or the transcript. With the scripted provider or no key it answers 503
+  `DICTATION_UNAVAILABLE`. Once live recognition has failed for want of its service, later questions in the page go
+  straight to a clip. Every stop says why and what to do: no speech service here, no microphone found, the
+  microphone busy in another app, the microphone not allowed, no speech heard, the transcription service unavailable
+  or out of budget. Sending local audio to OpenAI is new (Nitish, 2026-10-25) and approved for this purpose only.
 - **Out.** Off by default; the speaker toggle in the card turns it on. The first choice is Chatterbox Nano in the
   browser on WebGPU with `shader-f16` (Chrome or Edge), in Resemble AI's built-in default voice (MIT; the speaker is
   not documented), with no label and no audio watermark. The model is the MIT community ONNX build
