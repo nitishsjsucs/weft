@@ -4,7 +4,9 @@
 //
 //   1. git worktree add --detach <build dir> HEAD; pnpm install --frozen-lockfile
 //   2. the fixtures module is fresh (pnpm cf:fixtures --check)
-//   3. the snapshot (pnpm cf:snapshot, `--deploy` sealed with the deploy vault key), or `--snapshot-from <dir>`
+//   3. the snapshot (pnpm cf:snapshot, `--deploy-snapshot` sealed with the deploy vault key and kept in the snapshot
+//      store, scripts/cf/lib/snapshot-store.ts), or a stored one: `--snapshot-from <id or dir>`, or `--reuse-deployed`
+//      for the snapshot .scratch/cf-deploy/deployed.json records (a code-only redeploy keeps KV snapshot.version)
 //   4. apps/cf/resources.json (pnpm cf:resources), read before the web build: it holds the weft widget's sitekey
 //   5. the web export: the snapshot's stats.json into apps/web/public (the landing's HTML carries its numbers), then
 //      WEFT_STATIC_EXPORT=1 NEXT_PUBLIC_WEFT_HOSTED=1 pnpm --filter @weft/web build with
@@ -19,7 +21,8 @@
 // missing part is replaced by a placeholder, said so loudly, and recorded in the build record. Such a build, a build
 // without resources (its export has the test sitekey), a failed import scan and a snapshot without company memory
 // are not deployable, and pnpm cf:deploy refuses them. Without resources the build still succeeds, as a dry run.
-// Output: <build dir>/apps/cf/dist/build.json, and .scratch/cf-build/last.json in this checkout pointing at it.
+// Output: <build dir>/apps/cf/dist/build.json, and .scratch/cf-build/last.json in this checkout pointing at it. The
+// per-commit log in .scratch/cf-build is appended to, so an earlier build of the same commit keeps its lines.
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,6 +30,8 @@ import { extname, join } from "node:path";
 import { deployConfigs, readResources, readWranglerConfig, usesMcpPlaceholder, writeDeployConfigs, type CfResources } from "./lib/configs";
 import { REPO_ROOT } from "./lib/env-file";
 import { scanImports, type Metafile } from "./lib/import-scan";
+import { copySnapshot, loadSnapshot, readDeployed, storeSnapshot, type DeployRecord } from "./lib/snapshot-store";
+import { LOCAL_FINGERPRINT_PREFIX } from "./lib/vault-key";
 
 export const LIMITS = { frontKiB: 1024, coreKiB: 16 * 1024 } as const;
 const LOG_DIR = join(REPO_ROOT, ".scratch/cf-build");
@@ -47,8 +52,23 @@ export interface BuildRecord {
   placeholders: { snapshot: boolean; web: boolean; resources: boolean; mcp: boolean; sitekey: boolean };
   sizes: Record<"core" | "front", { uploadKiB: number; gzipKiB: number }>;
   importScan: { reachable: { module: string; chain: string[] }[]; inputs: number };
-  snapshot: { id: string | null; vaultKeyFingerprint: string | null; memoryHead: string | null };
+  /** source: built here, reused from the snapshot store (or a directory), or a placeholder; stored: where the store
+   * keeps it (a deploy-sealed snapshot only). Both absent in records from before the store. */
+  snapshot: { id: string | null; vaultKeyFingerprint: string | null; memoryHead: string | null; source?: "built" | "reused" | "placeholder"; stored?: string | null };
   deployable: boolean;
+}
+
+/**
+ * Which stored snapshot a build reuses (null: build one): `--snapshot-from <id or dir>`, or `--reuse-deployed` for the
+ * deployed record's id. Neither goes with `--deploy-snapshot`, which seals a new one.
+ */
+export function snapshotRef(o: { from: string | null; reuseDeployed: boolean; deploySnapshot: boolean }, deployed: DeployRecord | null): string | null {
+  if ((o.from || o.reuseDeployed) && o.deploySnapshot) throw new Error("--deploy-snapshot seals a new snapshot; it does not go with --snapshot-from or --reuse-deployed");
+  if (o.from && o.reuseDeployed) throw new Error("pass --snapshot-from or --reuse-deployed, not both");
+  if (o.from) return o.from;
+  if (!o.reuseDeployed) return null;
+  if (!deployed) throw new Error("--reuse-deployed: nothing records which snapshot is deployed (.scratch/cf-deploy/deployed.json); pnpm cf:deploy record <snapshot id> <commit> writes it");
+  return deployed.snapshotId;
 }
 
 /** "Total Upload: 7027.79 KiB / gzip: 1429.41 KiB" from wrangler's dry-run output. */
@@ -60,10 +80,12 @@ export function parseUploadSize(out: string): { uploadKiB: number; gzipKiB: numb
 }
 
 /** A build may ship only with no placeholder, its sizes under the limits, a clean import scan, a snapshot with company
- * memory, and no uncommitted changes (pnpm cf:deploy checks the same through deployRefusals). */
+ * memory sealed with a deploy key (not the local one), and no uncommitted changes (pnpm cf:deploy checks the same
+ * through deployRefusals, and that the key is the deploy key). */
 export function buildDeployable(b: Pick<BuildRecord, "placeholders" | "sizes" | "importScan" | "snapshot" | "dirty">): boolean {
   const p = b.placeholders;
-  return !p.snapshot && !p.web && !p.resources && !p.mcp && p.sitekey === false && sizeProblems(b.sizes).length === 0 && b.importScan.reachable.length === 0 && !!b.snapshot.memoryHead && !b.dirty;
+  const sealed = !!b.snapshot.vaultKeyFingerprint && !b.snapshot.vaultKeyFingerprint.startsWith(LOCAL_FINGERPRINT_PREFIX);
+  return !p.snapshot && !p.web && !p.resources && !p.mcp && p.sitekey === false && sizeProblems(b.sizes).length === 0 && b.importScan.reachable.length === 0 && !!b.snapshot.memoryHead && sealed && !b.dirty;
 }
 
 export function sizeProblems(sizes: BuildRecord["sizes"]): string[] {
@@ -118,7 +140,7 @@ async function main(argv: string[]): Promise<void> {
   const dir = join(root, sha.slice(0, 12));
   mkdirSync(LOG_DIR, { recursive: true });
   const log = join(LOG_DIR, `${sha.slice(0, 12)}.log`);
-  writeFileSync(log, `cf:build ${sha} ${new Date().toISOString()}\n`);
+  writeFileSync(log, `${existsSync(log) ? "\n" : ""}cf:build ${sha} ${new Date().toISOString()}\n`, { flag: "a" });
   const say = (l: string) => console.log(`cf:build: ${l}`);
   say(`commit ${sha.slice(0, 12)}${dirty ? " (uncommitted changes in this checkout do not ship)" : ""}; log ${log.replace(REPO_ROOT + "/", "")}`);
 
@@ -137,19 +159,34 @@ async function main(argv: string[]): Promise<void> {
 
   // 3. Snapshot.
   let placeholderSnapshot = false;
+  let snapshotSource: "built" | "reused" | "placeholder" = "built";
+  let stored: string | null = null;
   const gen = join(dir, "apps/cf/generated");
-  const from = arg("--snapshot-from");
-  if (from) {
-    for (const f of ["snapshot-rich.sql.gz", "seed-rows.json.gz", "manifest.json", "stats.json"]) copyFileSync(join(from, f), join(gen, f));
-    say(`snapshot copied from ${from}`);
+  const deploySnapshot = argv.includes("--deploy-snapshot");
+  const ref = snapshotRef({ from: arg("--snapshot-from"), reuseDeployed: argv.includes("--reuse-deployed"), deploySnapshot }, readDeployed());
+  if (ref) {
+    // Checked against this commit's own bundled migrations, not the checkout's.
+    const journalHash = sh(tsx, ["scripts/cf/snapshot.ts", "--journal-hash"], { cwd: dir, log }).trim().split("\n").at(-1)!;
+    const s = loadSnapshot(ref, { journalHash });
+    copySnapshot(s.dir, gen);
+    snapshotSource = "reused";
+    stored = s.sealed ? s.dir : null;
+    say(`snapshot ${s.id} reused from ${s.dir}${s.sealed ? " (every file matches its seal)" : " (no seal: an older directory)"}`);
   } else {
     let haveDeps = true;
     try { sh(tsx, ["scripts/cf/snapshot.ts", "--check-deps"], { cwd: dir, log }); } catch (e) { if ((e as { status?: number }).status === 3) haveDeps = false; else throw e; }
     if (haveDeps) {
-      sh(tsx, ["scripts/cf/snapshot.ts", ...(argv.includes("--deploy-snapshot") ? ["--deploy"] : [])], { cwd: dir, log });
+      sh(tsx, ["scripts/cf/snapshot.ts", ...(deploySnapshot ? ["--deploy"] : [])], { cwd: dir, log });
       say("snapshot built");
+      if (deploySnapshot) {
+        // A sealed snapshot cannot be built again with the same id, so it is kept before anything can wipe this dir.
+        const s = storeSnapshot(gen, { sha });
+        stored = s.dir;
+        say(`snapshot ${s.id} ${s.created ? "stored in" : "already in"} ${s.dir}`);
+      }
     } else {
       placeholderSnapshot = true;
+      snapshotSource = "placeholder";
       const { gzipSync } = await import("node:zlib");
       writeFileSync(join(gen, "snapshot-rich.sql.gz"), gzipSync("[]"));
       writeFileSync(join(gen, "seed-rows.json.gz"), gzipSync("{}"));
@@ -211,7 +248,7 @@ async function main(argv: string[]): Promise<void> {
   const problems = sizeProblems(sizes);
   const manifest = JSON.parse(readFileSync(join(gen, "manifest.json"), "utf8")) as { extra?: { snapshotId?: string; vaultKeyFingerprint?: string; memoryHead?: string | null } };
   const placeholders = { snapshot: placeholderSnapshot, web: placeholderWeb, resources: !resources, mcp: placeholderMcp, sitekey: testSitekeyFiles.length > 0 };
-  const snapshot = { id: manifest.extra?.snapshotId ?? null, vaultKeyFingerprint: manifest.extra?.vaultKeyFingerprint ?? null, memoryHead: manifest.extra?.memoryHead ?? null };
+  const snapshot = { id: manifest.extra?.snapshotId ?? null, vaultKeyFingerprint: manifest.extra?.vaultKeyFingerprint ?? null, memoryHead: manifest.extra?.memoryHead ?? null, source: snapshotSource, stored };
   const record: BuildRecord = {
     sha, dirty, dir, createdAt: new Date().toISOString(), placeholders, sizes, importScan: scan, snapshot,
     deployable: buildDeployable({ placeholders, sizes, importScan: scan, snapshot, dirty }),
@@ -224,7 +261,9 @@ async function main(argv: string[]): Promise<void> {
   say(scan.reachable.length
     ? `import scan FAILED (design 6.4): ${scan.reachable.map((r) => `${r.module} via ${r.chain.join(" -> ")}`).join("; ")} (${scan.inputs} modules)`
     : `import scan: no node:fs, node:child_process or node:net (${scan.inputs} modules)`);
-  say(`wrangler deploy --dry-run succeeded for both configs; ${record.deployable ? "deployable" : "not deployable (placeholders, resources, the test sitekey, size, the import scan, no memory HEAD or uncommitted changes)"}`);
+  say(`wrangler deploy --dry-run succeeded for both configs; ${record.deployable ? "deployable" : "not deployable (placeholders, resources, the test sitekey, size, the import scan, no memory HEAD, a local-key snapshot or uncommitted changes)"}`);
+  const deployed = readDeployed();
+  if (snapshot.id && deployed) say(deployed.snapshotId === snapshot.id ? `snapshot ${snapshot.id} is the deployed one (a code-only deploy)` : `snapshot ${snapshot.id} is not the deployed ${deployed.snapshotId}: pnpm cf:deploy refuses it without --new-snapshot`);
   if (problems.length) {
     console.error(`cf:build: ${problems.join("; ")}`);
     process.exit(1);

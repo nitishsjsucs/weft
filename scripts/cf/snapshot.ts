@@ -15,19 +15,17 @@
 // never printed); without it a local key under .scratch/ is used and the manifest says so, and pnpm cf:deploy refuses
 // such a snapshot.
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as weftDb from "../../packages/db/src/index";
 import { CF_SECRETS_FILE, hex, readEnvValue, REPO_ROOT } from "./lib/env-file";
 import { LOCAL_FINGERPRINT_PREFIX, LOCAL_VAULT_KEY_FILE as LOCAL_KEY_FILE, vaultFingerprint } from "./lib/vault-key";
+import { snapshotId } from "./lib/snapshot-store";
 import { FIXTURE_FILES } from "../../apps/cf/generated/fixtures";
 
 export const OUT_DIR = join(REPO_ROOT, "apps/cf/generated");
 export const DATA_DIR = join(REPO_ROOT, ".scratch/cf-snapshot");
-export { LOCAL_FINGERPRINT_PREFIX, vaultFingerprint };
-
-export const snapshotId = (digest: string, journalHash: string): string => createHash("sha256").update(`${digest}|${journalHash}`).digest("hex").slice(0, 16);
+export { LOCAL_FINGERPRINT_PREFIX, snapshotId, vaultFingerprint };
 
 type Db = Record<string, unknown>;
 const need = <T>(name: string): T => {
@@ -106,6 +104,8 @@ async function main(argv: string[]): Promise<void> {
     console.log("cf:snapshot: cf1-db's snapshot exports are present");
     return;
   }
+  // The journal hash this commit's bundled migrations restore under (pnpm cf:build checks a reused snapshot against it).
+  if (argv.includes("--journal-hash")) { console.log(bundledJournalHash()); return; }
   const deploy = argv.includes("--deploy");
   // Fail before seeding when cf1's snapshot code is not here.
   const openDurableEmulator = need<(o: { path: string }) => unknown>("openDurableEmulator");

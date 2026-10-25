@@ -4,13 +4,23 @@
 //   with-cf.sh pnpm cf:deploy secrets     generate the missing generated secrets into ~/Developer/projects/
 //                                         .weft.cf.secrets.env (mode 600, never printed) and install every Worker
 //                                         secret with put-secret.sh (names only are printed)
-//   with-cf.sh pnpm cf:deploy             deploy the last pnpm cf:build: D1 migrations, weft-core, then weft, then
+//   with-cf.sh pnpm cf:deploy [--new-snapshot]
+//                                         deploy the last pnpm cf:build: D1 migrations, weft-core, then weft, then
 //                                         KV snapshot.version; it refuses a build with placeholders, without
 //                                         resources, with the test sitekey in its web export, with uncommitted
 //                                         changes, with node:fs, node:child_process or node:net reachable from
 //                                         weft-core, with a snapshot that has no company memory, sealed with
-//                                         another vault key, or with Workers Logs invocation logs on (design 10)
+//                                         another vault key, or with Workers Logs invocation logs on (design 10).
+//                                         A snapshot other than the deployed one (.scratch/cf-deploy/deployed.json),
+//                                         or any while nothing records one, is refused without --new-snapshot: it
+//                                         means a full restore of every workspace. What ships is kept in the snapshot
+//                                         store and recorded in deployed.json and history.jsonl
 //   with-cf.sh pnpm cf:deploy rollback <core version> <front version>
+//                                         (KV snapshot.version is not changed; history.jsonl names the snapshot each
+//                                         earlier deploy set)
+//   pnpm cf:deploy record <snapshot id> <commit>
+//                                         record which snapshot is deployed without deploying (no account call), for
+//                                         a deploy made before the record existed
 //
 // After a deploy the first step is the transaction conformance run (POST /api/_admin/conformance); any failure means
 // rolling back both scripts (design 9.2 step 5).
@@ -22,6 +32,7 @@ import type { BuildRecord } from "./build";
 import { observabilityProblems, type WorkerName } from "./lib/configs";
 import { CF_SECRETS_FILE, CF_DIR, ensureEnvValue, readEnvValue, REPO_ROOT, WEFT_SECRETS_FILE, WORKER_SECRETS } from "./lib/env-file";
 import { parseJsonc } from "./lib/jsonc";
+import { readDeployed, recordDeploy, snapshotChangeRefusal, SNAPSHOT_ID_RE, storeSnapshot, DEPLOYED_FILE } from "./lib/snapshot-store";
 import { vaultFingerprint } from "./snapshot";
 
 const LAST_BUILD = join(REPO_ROOT, ".scratch/cf-build/last.json");
@@ -88,13 +99,31 @@ function deploy(argv: string[]): void {
   if (!existsSync(recordFile)) { console.error("cf:deploy: no build record; run pnpm cf:build first"); process.exit(1); }
   const b = JSON.parse(readFileSync(recordFile, "utf8")) as BuildRecord;
   const cf = join(b.dir, "apps/cf");
-  const refusals = [...deployRefusals(b, readEnvValue(CF_SECRETS_FILE, "WEFT_VAULT_KEY")), ...deployConfigRefusals(cf)];
+  const change = snapshotChangeRefusal(b.snapshot.id, readDeployed(), { newSnapshot: argv.includes("--new-snapshot") });
+  const refusals = [...deployRefusals(b, readEnvValue(CF_SECRETS_FILE, "WEFT_VAULT_KEY")), ...deployConfigRefusals(cf), ...(change ? [change] : [])];
   if (refusals.length) { console.error(`cf:deploy: refusing build ${b.sha.slice(0, 12)}:\n  ${refusals.join("\n  ")}`); process.exit(1); }
+  // What ships is kept before anything is deployed: the store gets it from the build dir if the build did not.
+  if (b.snapshot.id) {
+    const s = storeSnapshot(join(cf, "generated"), { sha: b.sha });
+    if (s.id !== b.snapshot.id) { console.error(`cf:deploy: the build dir holds snapshot ${s.id}, but its record says ${b.snapshot.id}`); process.exit(1); }
+    console.log(`cf:deploy: snapshot ${s.id} ${s.created ? "stored in" : "kept in"} ${s.dir}`);
+  }
   if (existsSync(join(cf, "d1"))) run("pnpm", ["exec", "wrangler", "d1", "migrations", "apply", "weft-ops", "--remote", "-c", "wrangler.core.deploy.json"], cf);
   run("pnpm", ["exec", "wrangler", "deploy", "-c", "wrangler.core.deploy.json"], cf);
   run("pnpm", ["exec", "wrangler", "deploy", "-c", "wrangler.front.deploy.json"], cf);
-  if (b.snapshot.id) run("pnpm", ["exec", "wrangler", "kv", "key", "put", HOSTED_CONFIG_KEYS.snapshotVersion, b.snapshot.id, "--binding", "CONFIG", "--remote", "-c", "wrangler.core.deploy.json"], cf);
+  if (b.snapshot.id) {
+    run("pnpm", ["exec", "wrangler", "kv", "key", "put", HOSTED_CONFIG_KEYS.snapshotVersion, b.snapshot.id, "--binding", "CONFIG", "--remote", "-c", "wrangler.core.deploy.json"], cf);
+    recordDeploy({ sha: b.sha, snapshotId: b.snapshot.id, vaultKeyFingerprint: b.snapshot.vaultKeyFingerprint, buildDir: b.dir, deployedAt: new Date().toISOString() });
+  }
   console.log(`cf:deploy: deployed ${b.sha.slice(0, 12)} (snapshot ${b.snapshot.id}). Next: POST /api/_admin/conformance, then POST /api/_admin/provision.`);
+}
+
+/** pnpm cf:deploy record <snapshot id> <commit>: what is deployed, for a deploy made before deployed.json existed. */
+export function recordDeployed(argv: string[], file = DEPLOYED_FILE): string {
+  const [id, sha] = argv;
+  if (!id || !SNAPSHOT_ID_RE.test(id) || !sha || !/^[0-9a-f]{7,40}$/.test(sha)) throw new Error("usage: pnpm cf:deploy record <snapshot id (16 hex)> <commit sha>");
+  recordDeploy({ sha, snapshotId: id, vaultKeyFingerprint: null, buildDir: "", deployedAt: new Date().toISOString() }, { file });
+  return `cf:deploy: recorded snapshot ${id} (commit ${sha.slice(0, 12)}) as deployed in ${file.replace(REPO_ROOT + "/", "")}`;
 }
 
 function rollback(argv: string[]): void {
@@ -111,6 +140,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   try {
     if (cmd === "secrets") secrets();
     else if (cmd === "rollback") rollback(rest);
+    else if (cmd === "record") console.log(recordDeployed(rest));
     else deploy(process.argv.slice(2));
   } catch (e) {
     console.error(`cf:deploy: ${e instanceof Error ? e.message : String(e)}`);

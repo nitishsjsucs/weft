@@ -31,7 +31,7 @@ Left for the Deploy stage, listed by `pnpm cf:resources` as manual steps:
 
 ## Created by `pnpm cf:deploy`
 
-`pnpm cf:deploy secrets` generates the missing secrets into `~/Developer/projects/.weft.cf.secrets.env` (mode 600, outside the repo) and installs them with `scripts/cf/put-secret.sh`, which prints names only. `pnpm cf:deploy` applies the D1 migrations, deploys weft-core, then weft, then writes KV `snapshot.version`.
+`pnpm cf:deploy secrets` generates the missing secrets into `~/Developer/projects/.weft.cf.secrets.env` (mode 600, outside the repo) and installs them with `scripts/cf/put-secret.sh`, which prints names only. `pnpm cf:deploy` applies the D1 migrations, deploys weft-core, then weft, then writes KV `snapshot.version`, and records the snapshot in `.scratch/cf-deploy/deployed.json`; it refuses a snapshot other than the recorded one without `--new-snapshot` (design 9.2 steps 3 and 4).
 
 ### Worker scripts
 

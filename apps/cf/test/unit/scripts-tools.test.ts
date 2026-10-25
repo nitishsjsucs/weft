@@ -1,6 +1,6 @@
 // The cf scripts' logic without the network (design 9.1 to 9.4 and 10): config rendering, idempotent resources with a
 // read-only billing check, the build's size limits and import scan, the deploy refusals, and the budget findings.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -13,9 +13,10 @@ import { readEnvValue } from "../../../../scripts/cf/lib/env-file";
 import { scanImports } from "../../../../scripts/cf/lib/import-scan";
 import { SNAPSHOT_STAND_INS, withSnapshotStandIns } from "../../../../scripts/cf/lib/core-scan";
 import { ensureResources, NAMES } from "../../../../scripts/cf/resources";
-import { buildDeployable, DEPLOY_ORIGIN, filesWithTestSitekey, parseUploadSize, sizeProblems, TURNSTILE_TEST_SITEKEY, webBuildEnv, type BuildRecord } from "../../../../scripts/cf/build";
+import { buildDeployable, DEPLOY_ORIGIN, filesWithTestSitekey, parseUploadSize, sizeProblems, snapshotRef, TURNSTILE_TEST_SITEKEY, webBuildEnv, type BuildRecord } from "../../../../scripts/cf/build";
+import { FULL_RESTORE_ROWS, loadSnapshot, readDeployed, recordDeploy, snapshotChangeRefusal, SNAPSHOT_FILES, storedIds, storeIgnoredProblem, storeSnapshot, type DeployRecord } from "../../../../scripts/cf/lib/snapshot-store";
 import { TURNSTILE_TEST_SITEKEY as WEB_TEST_SITEKEY } from "../../../web/src/lib/hosted/flags";
-import { deployConfigRefusals, deployRefusals } from "../../../../scripts/cf/deploy";
+import { deployConfigRefusals, deployRefusals, recordDeployed } from "../../../../scripts/cf/deploy";
 import { summarize, type BudgetData } from "../../../../scripts/cf/budget";
 import { snapshotId, snapshotMemoryProblem, unrevokedSeedKeys, vaultFingerprint } from "../../../../scripts/cf/snapshot";
 import { deferredWorlds, devVars, poolRestoreProblem, portInUse, turnstileVerifyUrl } from "../../../../scripts/cf/dev";
@@ -333,9 +334,126 @@ describe("pnpm cf:deploy", () => {
     expect(() => unrevokedSeedKeys({ api_keys: { columns: ["id"], rowid: true, rows: [] } })).toThrow(/revoked_at/);
   });
 
+  it("calls only a snapshot sealed with a deploy key deployable in the build record", () => {
+    expect(buildDeployable({ ...good, snapshot: { ...good.snapshot, vaultKeyFingerprint: "local:" + vaultFingerprint(key) } })).toBe(false);
+    expect(buildDeployable({ ...good, snapshot: { ...good.snapshot, vaultKeyFingerprint: null } })).toBe(false);
+  });
+
   it("fingerprints the vault key exactly as the vault does", () => {
     expect(vaultFingerprint(key)).toBe(fingerprint(key));
     expect(snapshotId("d", "j")).toMatch(/^[0-9a-f]{16}$/);
+  });
+});
+
+describe("the sealed snapshot store (cf:build and cf:deploy)", () => {
+  const J = "a".repeat(64);
+  /** A fake sealed snapshot in its own directory: small files, an id that recomputes from its digest and journal hash. */
+  function sealed(name: string, o: { digest?: string; journalHash?: string; fingerprint?: string; placeholder?: boolean; bytes?: string } = {}): { dir: string; id: string } {
+    const d = join(dir, "snap-src", name);
+    mkdirSync(d, { recursive: true });
+    const digest = o.digest ?? `digest-${name}`;
+    const journalHash = o.journalHash ?? J;
+    const id = snapshotId(digest, journalHash);
+    writeFileSync(join(d, "snapshot-rich.sql.gz"), o.bytes ?? `chunks of ${name}`);
+    writeFileSync(join(d, "seed-rows.json.gz"), `seed rows of ${name}`);
+    writeFileSync(join(d, "manifest.json"), JSON.stringify({ version: 1, journalHash, digest, ...(o.placeholder ? { placeholder: true } : {}), extra: { snapshotId: id, vaultKeyFingerprint: o.fingerprint ?? "fp_0123456789ab", createdAt: "2026-10-25T03:00:00Z" } }));
+    writeFileSync(join(d, "stats.json"), "{}\n");
+    return { dir: d, id };
+  }
+  const mode = (p: string) => statSync(p).mode & 0o777;
+
+  it("keeps a deploy-sealed snapshot under its id, private and whole, and never overwrites it", () => {
+    const store = join(dir, "store-1");
+    const a = sealed("a");
+    const r = storeSnapshot(a.dir, { store, sha: "d68ad880e6c8", now: () => new Date("2026-10-25T03:10:00Z") });
+    expect(r).toEqual({ id: a.id, dir: join(store, a.id), created: true });
+    expect(mode(store)).toBe(0o700);
+    expect(mode(r.dir)).toBe(0o700);
+    for (const f of [...SNAPSHOT_FILES, "seal.json"]) expect(mode(join(r.dir, f))).toBe(0o600);
+    const seal = JSON.parse(readFileSync(join(r.dir, "seal.json"), "utf8")) as { id: string; sha: string; journalHash: string; vaultKeyFingerprint: string; files: Record<string, string> };
+    expect(seal).toMatchObject({ id: a.id, sha: "d68ad880e6c8", journalHash: J, vaultKeyFingerprint: "fp_0123456789ab", sealedAt: "2026-10-25T03:10:00.000Z" });
+    expect(Object.keys(seal.files)).toEqual([...SNAPSHOT_FILES]);
+    // The same bytes again: nothing to do. Other bytes under the same id: refused, the stored copy untouched.
+    expect(storeSnapshot(a.dir, { store }).created).toBe(false);
+    writeFileSync(join(a.dir, "snapshot-rich.sql.gz"), "other bytes");
+    expect(() => storeSnapshot(a.dir, { store })).toThrow(/already holds snapshot .* never overwritten/);
+    expect(readFileSync(join(r.dir, "snapshot-rich.sql.gz"), "utf8")).toBe("chunks of a");
+    expect(storedIds(store)).toEqual([a.id]);
+  });
+
+  it("refuses to store a local-key, placeholder or inconsistent snapshot, or into a store git would commit", () => {
+    const store = join(dir, "store-2");
+    expect(() => storeSnapshot(sealed("local", { fingerprint: "local:fp_0123456789ab" }).dir, { store })).toThrow(/local vault key/);
+    expect(() => storeSnapshot(sealed("ph", { placeholder: true }).dir, { store })).toThrow(/placeholder/);
+    const bad = sealed("bad");
+    const m = JSON.parse(readFileSync(join(bad.dir, "manifest.json"), "utf8")) as { digest: string };
+    writeFileSync(join(bad.dir, "manifest.json"), JSON.stringify({ ...m, digest: "edited" }));
+    expect(() => storeSnapshot(bad.dir, { store })).toThrow(/does not recompute/);
+    expect(storedIds(store)).toEqual([]);
+    // The default store is gitignored; a directory in the repo that is not ignored is refused before anything is written.
+    expect(storeIgnoredProblem(join(REPO, ".scratch/snapshots"), REPO)).toBeNull();
+    expect(storeIgnoredProblem(join(dir, "anywhere"), REPO)).toBeNull();
+    const tracked = join(REPO, "scripts/cf/snapshot-store-test");
+    expect(storeIgnoredProblem(tracked, REPO)).toMatch(/not gitignored/);
+    expect(() => storeSnapshot(sealed("c").dir, { store: tracked, repoRoot: REPO })).toThrow(/not gitignored/);
+    expect(existsSync(tracked)).toBe(false);
+  });
+
+  it("reuses a stored snapshot by id or directory only when every file, the id, the key and the journal hash hold", () => {
+    const store = join(dir, "store-3");
+    const a = sealed("reuse");
+    const { dir: storedDir } = storeSnapshot(a.dir, { store });
+    expect(loadSnapshot(a.id, { store, journalHash: J })).toEqual({ id: a.id, dir: storedDir, sealed: true });
+    expect(loadSnapshot(storedDir, { store, journalHash: J })).toMatchObject({ id: a.id, sealed: true });
+    // The older form: a directory of the four files without a seal (as .scratch/snapshot-f66999a3 is).
+    const loose = sealed("loose");
+    expect(loadSnapshot(loose.dir, { store, journalHash: J })).toEqual({ id: loose.id, dir: loose.dir, sealed: false });
+    expect(() => loadSnapshot("0123456789abcdef", { store, journalHash: J })).toThrow(new RegExp(`not in the store .*stored: ${a.id}`));
+    // A migration since the snapshot was built: a code-only redeploy is refused.
+    expect(() => loadSnapshot(a.id, { store, journalHash: "b".repeat(64) })).toThrow(/journal hash .*a migration in between/);
+    expect(() => loadSnapshot(sealed("lk", { fingerprint: "local:fp_0123456789ab" }).dir, { store, journalHash: J })).toThrow(/local vault key/);
+    const gone = sealed("gone");
+    rmSync(join(gone.dir, "seed-rows.json.gz"));
+    expect(() => loadSnapshot(gone.dir, { store, journalHash: J })).toThrow(/has no seed-rows\.json\.gz/);
+    // A byte changed after it was stored.
+    writeFileSync(join(storedDir, "snapshot-rich.sql.gz"), "flipped");
+    expect(() => loadSnapshot(a.id, { store, journalHash: J })).toThrow(/snapshot-rich\.sql\.gz no longer match/);
+  });
+
+  it("picks the snapshot to reuse from the flags and the deploy record", () => {
+    const deployed: DeployRecord = { sha: "d68ad880e6c8", snapshotId: "fcd265e1beb22381", vaultKeyFingerprint: "fp_f08504db2046", buildDir: "/x", deployedAt: "2026-10-25T03:20:00Z" };
+    expect(snapshotRef({ from: null, reuseDeployed: false, deploySnapshot: true }, deployed)).toBeNull();
+    expect(snapshotRef({ from: null, reuseDeployed: true, deploySnapshot: false }, deployed)).toBe("fcd265e1beb22381");
+    expect(snapshotRef({ from: "fcd265e1beb22381", reuseDeployed: false, deploySnapshot: false }, null)).toBe("fcd265e1beb22381");
+    expect(() => snapshotRef({ from: null, reuseDeployed: true, deploySnapshot: false }, null)).toThrow(/nothing records which snapshot is deployed/);
+    expect(() => snapshotRef({ from: "x", reuseDeployed: false, deploySnapshot: true }, null)).toThrow(/--deploy-snapshot seals a new snapshot/);
+    expect(() => snapshotRef({ from: "x", reuseDeployed: true, deploySnapshot: false }, deployed)).toThrow(/not both/);
+  });
+
+  it("refuses to change the deployed snapshot without --new-snapshot, and records each deploy", () => {
+    const deployed: DeployRecord = { sha: "d68ad880e6c8aaaa", snapshotId: "fcd265e1beb22381", vaultKeyFingerprint: "fp_f08504db2046", buildDir: "/b", deployedAt: "2026-10-25T03:20:00Z" };
+    expect(snapshotChangeRefusal("fcd265e1beb22381", deployed, { newSnapshot: false })).toBeNull();
+    const other = snapshotChangeRefusal("26e43049f3ba15af", deployed, { newSnapshot: false })!;
+    expect(other).toContain("26e43049f3ba15af");
+    expect(other).toContain("fcd265e1beb22381 is deployed");
+    expect(other).toContain(`${FULL_RESTORE_ROWS.toLocaleString("en-US")} Durable Object rows`);
+    expect(other).toContain("--reuse-deployed");
+    expect(snapshotChangeRefusal("26e43049f3ba15af", deployed, { newSnapshot: true })).toBeNull();
+    expect(snapshotChangeRefusal("26e43049f3ba15af", null, { newSnapshot: false })).toMatch(/nothing records which snapshot is deployed/);
+    expect(snapshotChangeRefusal("26e43049f3ba15af", null, { newSnapshot: true })).toBeNull();
+    const file = join(dir, "cf-deploy", "deployed.json");
+    expect(readDeployed(file)).toBeNull();
+    recordDeploy(deployed, { file });
+    recordDeploy({ ...deployed, snapshotId: "26e43049f3ba15af", deployedAt: "2026-10-26T00:00:00Z" }, { file });
+    expect(readDeployed(file)).toMatchObject({ snapshotId: "26e43049f3ba15af" });
+    const lines = readFileSync(join(dir, "cf-deploy", "history.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as DeployRecord);
+    expect(lines.map((l) => l.snapshotId)).toEqual(["fcd265e1beb22381", "26e43049f3ba15af"]);
+    expect(mode(file)).toBe(0o600);
+    // A deploy made before the record existed is recorded by hand, with no account call.
+    const boot = join(dir, "cf-deploy-2", "deployed.json");
+    expect(recordDeployed(["fcd265e1beb22381", "d68ad880e6c8"], boot)).toContain("recorded snapshot fcd265e1beb22381");
+    expect(readDeployed(boot)).toMatchObject({ snapshotId: "fcd265e1beb22381", sha: "d68ad880e6c8" });
+    expect(() => recordDeployed(["fcd265e1", "d68ad880e6c8"], boot)).toThrow(/usage/);
   });
 });
 
