@@ -20,6 +20,12 @@ import { summarize, type BudgetData } from "../../../../scripts/cf/budget";
 import { snapshotId, snapshotMemoryProblem, unrevokedSeedKeys, vaultFingerprint } from "../../../../scripts/cf/snapshot";
 import { deferredWorlds, devVars, poolRestoreProblem, portInUse, turnstileVerifyUrl } from "../../../../scripts/cf/dev";
 import { REPO } from "../support/config-files";
+import { receiptOcrMismatches, receiptOcrVerdict, SMOKE_RECEIPT } from "../../../../scripts/cf/smoke";
+import { FAKE_OCR_MIN_EDGE_PX, fakeReceiptReply } from "../support/fake-ocr";
+import { imageSize, sniff, toBase64 } from "../../../../packages/cf-extras/src/bytes";
+import { normalizeReceipt } from "../../../../packages/cf-extras/src/ocr";
+import { OCR_MAX_EDGE_PX } from "../../../../packages/contracts/src/ext/cf-extras";
+import { parseExtract } from "../../../../packages/core/src/expenses/store";
 
 const dir = mkdtempSync(join(tmpdir(), "weft-cf-tools-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -330,6 +336,37 @@ describe("pnpm cf:deploy", () => {
   it("fingerprints the vault key exactly as the vault does", () => {
     expect(vaultFingerprint(key)).toBe(fingerprint(key));
     expect(snapshotId("d", "j")).toMatch(/^[0-9a-f]{16}$/);
+  });
+});
+
+describe("pnpm cf:smoke", () => {
+  const PNG_1PX = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64"));
+  const ask = (png: Uint8Array) => ({ messages: [{ role: "user", content: [{ type: "text", text: "read" }, { type: "image_url", image_url: { url: `data:image/png;base64,${toBase64(png)}` } }] }] });
+
+  it("uploads a legible receipt that the OCR path reads whole, where the old 1x1 PNG read as no extract at all", () => {
+    const png = new Uint8Array(readFileSync(SMOKE_RECEIPT.file));
+    expect(sniff(png)).toBe("png");
+    const size = imageSize(png)!;
+    expect(Math.min(size.width, size.height)).toBeGreaterThanOrEqual(FAKE_OCR_MIN_EDGE_PX);
+    expect(Math.max(size.width, size.height)).toBeLessThanOrEqual(OCR_MAX_EDGE_PX);
+    expect(png.byteLength).toBeLessThan(32 * 1024);
+    // The local stand-in reads the fixture, and reads the 1x1 PNG as the real model did on 2026-10-24: all nulls,
+    // which the write-back stores and GET /v1/expenses/:id (parseExtract) reports as no extract.
+    expect(normalizeReceipt(fakeReceiptReply(ask(png)))).toMatchObject({ totalCents: 1062, date: "2026-10-20" });
+    const blank = normalizeReceipt(fakeReceiptReply(ask(PNG_1PX)));
+    expect(blank).toEqual({ merchant: null, date: null, totalCents: null, currency: null, confidence: 0 });
+    expect(parseExtract(JSON.stringify({ ...blank, source: "ocr", read: true }))).toBeNull();
+  });
+
+  it("fails the OCR check as soon as the write-back is in the trail without an extract, and notes a misread total", () => {
+    const writeBack = { command: "expenses.attach_receipt_extract" };
+    expect(receiptOcrVerdict({ receiptExtract: null, trail: [{ command: "expenses.submit" }] })).toEqual({ state: "waiting" });
+    expect(receiptOcrVerdict({ receiptExtract: null })).toEqual({ state: "waiting" });
+    expect(receiptOcrVerdict({ receiptExtract: null, trail: [{ command: "expenses.submit" }, writeBack] })).toEqual({ state: "unreadable" });
+    const read = { totalCents: 1062, date: "2026-10-20", merchant: "Smoke Cafe" };
+    expect(receiptOcrVerdict({ receiptExtract: read, trail: [writeBack] })).toEqual({ state: "read", extract: read });
+    expect(receiptOcrMismatches(read)).toEqual([]);
+    expect(receiptOcrMismatches({ totalCents: 1026, date: "2026-10-02" })).toEqual(["total 1026 cents, the receipt prints 1062", "date 2026-10-02, the receipt prints 2026-10-20"]);
   });
 });
 

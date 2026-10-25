@@ -2,6 +2,7 @@
 // entrypoints that weft-core's test config binds in their place. Each records its calls so a test (or cf6-extras'
 // suite under test/extras) can assert what was asked and stay idempotent on redelivery. No network, no real model.
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { fakeReceiptReply } from "./fake-ocr";
 
 const calls: { binding: string; method: string; args: unknown }[] = [];
 const vectors = new Map<string, { id: string; values: number[]; namespace?: string; metadata?: Record<string, unknown> }>();
@@ -17,7 +18,7 @@ export class FakeAi extends WorkerEntrypoint {
     if (model.includes("whisper")) return { text: "fake dictation" };
     // Aura-2 text to speech: a few bytes that start like an MP3 file (an ID3 tag), as raw bytes.
     if (model.includes("aura")) return new Uint8Array([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
-    if (model.includes("mistral")) return { response: JSON.stringify({ merchant: "Fake Cafe", date: "2026-10-20", totalCents: 1062, currency: "USD", confidence: 0.9 }) };
+    if (model.includes("mistral")) return { response: JSON.stringify(fakeReceiptReply(inputs)) };
     return { output: [{ type: "message", content: [{ type: "output_text", text: "fake" }] }], usage: { input_tokens: 10, output_tokens: 2 } };
   }
 }

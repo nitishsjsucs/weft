@@ -22,6 +22,7 @@ import { ROUTES } from "../../../../packages/contracts/src/api";
 import { DO_NAMES, MAX_FETCHES_PER_ALARM, type SeedIndexProgress } from "../../src/shared/contracts";
 import { exportObjectKey } from "../../src/extras/queues";
 import { Harness, ORIGIN } from "../support/harness";
+import { receiptOcrVerdict, SMOKE_RECEIPT, type ExpenseOcrView } from "../../../../scripts/cf/smoke";
 import { MANIFEST_FILE as manifestFile, realEngine, realEngineProblems, skipReason } from "../support/real-engine";
 import { DELTA_RESET_SQL_MEMORY_BASELINE_ROWS, DELTA_RESET_SQL_MEMORY_MAX_ROWS } from "../../../../packages/db/test-workerd/flows";
 
@@ -369,7 +370,8 @@ describe.skipIf(!realEngine.run)("real engine in workerd", () => {
     // cf6-extras end to end on the real stack: expenses.submit appends an outbox row in its transaction, CompanyDO sends
     // it after the commit, the weft-jobs consumer reads the receipt (the fakes worker stands in for Workers AI) and
     // writes the extract back through CompanyDO.extrasWriteBack, which runs the executor's svc_jobs system path.
-    const PNG = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="), (ch) => ch.charCodeAt(0));
+    // The deployed smoke's legible receipt: the fakes worker reads a blank speck of an image as nulls, as the real model does.
+    const PNG = new Uint8Array(readFileSync(SMOKE_RECEIPT.file));
     const sql = await h.core.getDurableObjectStorage("CompanyDO", { name: DO_NAMES.smoke });
     const count = async (q: string, ...b: unknown[]) => Number(((await sql.exec(q, ...b)) as { n: number }[])[0]!.n);
     const actionsBefore = await count("SELECT count(*) AS n FROM actions");
@@ -387,6 +389,9 @@ describe.skipIf(!realEngine.run)("real engine in workerd", () => {
     const extract = JSON.parse(row.j!) as { source: string; merchant: string | null; read: boolean; ocrJobId: string };
     expect(extract).toMatchObject({ source: "ocr", merchant: "Fake Cafe", read: true });
     expect(extract.ocrJobId).toMatch(/^obx_[0-9a-f]{16}$/);
+    // What the deployed smoke reads: the API's extract, with the write-back in the expense's trail.
+    const detail = (await smokeJson<ExpenseOcrView>(`/api/v1/expenses/${id}`)).body;
+    expect(receiptOcrVerdict(detail)).toEqual({ state: "read", extract: { totalCents: 1062, date: "2026-10-20", merchant: "Fake Cafe" } });
     const writeBacks = () => count("SELECT count(*) AS n FROM actions WHERE command = 'expenses.attach_receipt_extract'");
     expect(await writeBacks()).toBe(1);
     expect(await count("SELECT count(*) AS n FROM outbox")).toBe(0);
@@ -414,6 +419,25 @@ describe.skipIf(!realEngine.run)("real engine in workerd", () => {
     expect(await writeBacks()).toBe(1);
     expect(await count("SELECT count(*) AS n FROM actions")).toBe(actionsBefore + 2);   // expenses.submit and its one write-back
     expect((await smokeJson<{ ok: boolean }>("/api/v1/actions/verify")).body.ok).toBe(true);
+  }, 120_000);
+
+  it("stores a receipt the model reads nothing from as unreadable, which the API shows as no extract and the smoke fails at once", async () => {
+    // The deployed smoke uploaded this 1x1 PNG until 2026-10-24: the real model read no total or date, the write-back
+    // stored read:true with null fields, and GET /v1/expenses/:id answered receiptExtract null until the check timed out.
+    const PNG = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="), (ch) => ch.charCodeAt(0));
+    const sql = await h.core.getDurableObjectStorage("CompanyDO", { name: DO_NAMES.smoke });
+    const form = new FormData();
+    for (const [k, v] of Object.entries({ workerId: "wrk_0025", category: "meals", merchant: "Blank Cafe", amountCents: "1062", transactionDate: "2026-10-20", businessPurpose: "Team lunch" })) form.set(k, v);
+    form.set("receipt", new Blob([PNG], { type: "image/png" }), "blank.png");
+    const encoded = new Response(form);
+    const bytes = new Uint8Array(await encoded.arrayBuffer());
+    const res = await smoke("/api/v1/expenses", { method: "POST", body: bytes, headers: { "content-type": encoded.headers.get("content-type")!, "content-length": String(bytes.byteLength) } });
+    const id = ((await res.json()) as { data: { expense_id: string } }).data.expense_id;
+    const row = await until(async () => ((await sql.exec("SELECT receipt_extract_json AS j FROM expenses WHERE id = ?", id)) as { j: string | null }[])[0]!, (r) => !!r.j, 60_000);
+    expect(JSON.parse(row.j!)).toMatchObject({ totalCents: null, date: null, merchant: null, read: true, source: "ocr" });
+    const detail = (await smokeJson<ExpenseOcrView>(`/api/v1/expenses/${id}`)).body;
+    expect(detail.receiptExtract).toBeNull();
+    expect(receiptOcrVerdict(detail)).toEqual({ state: "unreadable" });
   }, 120_000);
 
   it("runs weft-core's deployed cron handler: the Lobby sweep, then a parked job that is due goes back to its queue and runs", async () => {

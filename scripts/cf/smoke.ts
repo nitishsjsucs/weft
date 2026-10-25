@@ -26,6 +26,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { HOSTED_RATE_LIMITS } from "../../packages/contracts/src/ext/cf-hosted";
+import { HIDDEN_SERVICE_COMMANDS } from "../../packages/contracts/src/ext/cf-extras";
 import { ROUTES } from "../../packages/contracts/src/api";
 import { LOCAL, REPO_ROOT, signers, targetKind, tokensFile, type Signers, type TargetKind } from "../../e2e/cf/auth";
 import { pending, resetWorld, SCENARIOS, type ScenarioContext } from "../../e2e/cf/scenarios";
@@ -222,25 +223,54 @@ const SCENARIO_CHECKS: Check[] = [
   },
 ];
 
-const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+/**
+ * The receipt the OCR check uploads: a legible 480 x 576 PNG (scripts/cf/smoke-receipt.png) that prints what the
+ * claim says, so the real model on the deployed Worker has a total and a date to read. A blank image reads as nulls,
+ * which the write-back stores as an unreadable extract and GET /v1/expenses/:id reports as no extract.
+ */
+export const SMOKE_RECEIPT = { file: join(REPO_ROOT, "scripts/cf/smoke-receipt.png"), merchant: "Smoke Cafe", totalCents: 1062, date: "2026-10-20" } as const;
+
+type ReceiptExtractView = { totalCents: number; date: string; merchant?: string };
+export interface ExpenseOcrView { receiptExtract: ReceiptExtractView | null; trail?: { command: string }[] }
+export type OcrVerdict = { state: "waiting" } | { state: "unreadable" } | { state: "read"; extract: ReceiptExtractView };
+
+/**
+ * One read of GET /v1/expenses/:id for the OCR check. The extract appears once the weft-jobs consumer wrote it back
+ * with a total and a date. When the write-back is already in the expense's trail but there is still no extract, the
+ * model read neither from the receipt: the check fails then, not after its 60 s.
+ */
+export function receiptOcrVerdict(x: ExpenseOcrView): OcrVerdict {
+  if (x.receiptExtract) return { state: "read", extract: x.receiptExtract };
+  if ((x.trail ?? []).some((a) => a.command === HIDDEN_SERVICE_COMMANDS.receiptExtract)) return { state: "unreadable" };
+  return { state: "waiting" };
+}
+
+/** Where the extract differs from what the receipt prints (a note, not a failure: the model's reading may vary). */
+export function receiptOcrMismatches(x: ReceiptExtractView): string[] {
+  const out: string[] = [];
+  if (x.totalCents !== SMOKE_RECEIPT.totalCents) out.push(`total ${x.totalCents} cents, the receipt prints ${SMOKE_RECEIPT.totalCents}`);
+  if (x.date !== SMOKE_RECEIPT.date) out.push(`date ${x.date}, the receipt prints ${SMOKE_RECEIPT.date}`);
+  return out;
+}
 
 const EXTRAS: Check[] = [
   {
     id: "extras.receipt-ocr",
     async run(e) {
       const form = new FormData();
-      for (const [k, v] of Object.entries({ workerId: "wrk_0025", category: "meals", merchant: "Smoke Cafe", amountCents: "1062", transactionDate: "2026-10-20", businessPurpose: "Team lunch" })) form.set(k, v);
-      form.set("receipt", new Blob([Buffer.from(PNG_1PX, "base64")], { type: "image/png" }), "lunch.png");
+      for (const [k, v] of Object.entries({ workerId: "wrk_0025", category: "meals", merchant: SMOKE_RECEIPT.merchant, amountCents: String(SMOKE_RECEIPT.totalCents), transactionDate: SMOKE_RECEIPT.date, businessPurpose: "Team lunch" })) form.set(k, v);
+      form.set("receipt", new Blob([readFileSync(SMOKE_RECEIPT.file)], { type: "image/png" }), "lunch.png");
       const encoded = new Response(form);
       const bytes = new Uint8Array(await encoded.arrayBuffer());
       const r = await e.smoke.request<{ data?: { expense_id: string } }>("POST", "/api/v1/expenses", bytes, { headers: { "content-type": encoded.headers.get("content-type")!, "content-length": String(bytes.byteLength) } });
       ensure(r.status === 200 && r.body?.data?.expense_id, `the receipt upload answered ${r.status}: ${r.text.slice(0, 200)}`);
       const id = r.body!.data!.expense_id;
       const t0 = Date.now();
-      // GET /v1/expenses/:id shows the extract once the weft-jobs consumer has written it back (total and date read).
-      const exp = await until("the receipt's OCR extract", () => e.smoke.get<{ receiptExtract: { totalCents: number; date: string; merchant?: string } | null }>(`/api/v1/expenses/${id}`), (x) => !!x.receiptExtract, 60_000, 1000);
-      const x = exp.receiptExtract!;
-      return `${id}'s receipt has an OCR extract after ${((Date.now() - t0) / 1000).toFixed(1)} s (within 60 s): ${x.merchant ?? "no merchant"}, ${x.totalCents} cents, ${x.date}`;
+      const v = receiptOcrVerdict(await until("the receipt's OCR extract", () => e.smoke.get<ExpenseOcrView>(`/api/v1/expenses/${id}`), (x) => receiptOcrVerdict(x).state !== "waiting", 60_000, 1000));
+      if (v.state !== "read") throw new Error(`${id}: the extract was attached but the model read no total or date from the receipt (${SMOKE_RECEIPT.file})`);
+      const x = v.extract;
+      const off = receiptOcrMismatches(x);
+      return `${id}'s receipt has an OCR extract after ${((Date.now() - t0) / 1000).toFixed(1)} s (within 60 s): ${x.merchant ?? "no merchant"}, ${x.totalCents} cents, ${x.date}${off.length ? `; note: ${off.join("; ")}` : ""}`;
     },
   },
   {
