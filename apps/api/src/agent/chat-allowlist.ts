@@ -15,7 +15,7 @@
 // request names tax words or the list has no such slot (act mode). The choice is made here once, before the run opens,
 // so it is frozen in the run's allowlist. Only a registered read is ever routed in, and the list never grows.
 import { eq } from "drizzle-orm";
-import { CHAT_ACT_TOOLS, CHAT_DOMAIN_ROUTES, CHAT_ROUTE_SLOT, CHAT_ROUTE_SPARE, CHAT_TOOLS_W3, W3_SETTINGS, type ChatDomainRoute, type HumanSession } from "@weft/contracts";
+import { CHAT_ACT_TOOLS, CHAT_DOMAIN_ROUTES, CHAT_ROUTE_SLOT, CHAT_ROUTE_SPARE, CHAT_TASK_ACT_TOOLS, CHAT_TASK_READ_TOOLS, CHAT_TOOLS_W3, W3_SETTINGS, type ChatDomainRoute, type HumanSession } from "@weft/contracts";
 import { settings, type Db } from "@weft/db";
 
 export type ChatMode = "read" | "act";
@@ -90,6 +90,60 @@ export function readsActionIntent(text: string): boolean {
   return !QUESTION.test(t) || POLITE.test(t);
 }
 
+/**
+ * Narrated tasks (contracts ext/present.ts): words that hand the agent a whole job rather than ask about something
+ * ("sort out", "take care of", "get the new hire ready", "get the expense paid"). Read only on the cursor assistant's
+ * path, beside readsActionIntent (which the chat evals pin and this leaves unchanged). The question-opener rule and the
+ * bulk decision rule apply as there: "approve everything" is never a task, and a question about the world is not one.
+ */
+const TASK_WORDS = /\b(sort (?:it |this |that |them |everything )?out|take care of|handle|fix|deal with|set up|setup|get\b[^.?!]{0,60}\b(?:ready|paid|done|sorted)|prepare\b[^.?!]{0,60}\bfor|update everything|onboard|finish)\b/i;
+export function readsTaskIntent(text: string): boolean {
+  const t = text.trim();
+  if (!t || BULK.test(t)) return false;
+  if (!TASK_WORDS.test(t)) return false;
+  return !QUESTION.test(t) || POLITE.test(t);
+}
+
+/**
+ * The cursor assistant's quick questions stay in the assist lane however politely they are put: a where, how or
+ * show-me-where clause anywhere in the request ("Can you show me where to submit payroll?"), or a decision on a card
+ * ("Approve this"), which is the person's alone and is answered by pointing at their own control.
+ */
+const QUICK_CLAUSE = /\bwhere\b|\bhow (?:do|can|could|would|should) (?:i|we|you)\b|\bhow to\b|\bshow me where\b/i;
+/** A decision asked for (the verb itself; "the denied bonus" or "the approved expense" describes, it does not ask). */
+const DECISION_VERB = /\b(approve|deny|reject|decline)\b/i;
+/** A polite opener, stripped before the question or report word under it is read. */
+const POLITE_OPENER = /^\s*(?:please\s+)?(?:(?:can|could|would|will) you\s+)?(?:please\s+)?/i;
+/**
+ * A question or report put politely ("Could you tell me who still needs to finish onboarding?", "Can you check
+ * whether Lena's direct deposit is set up?"): after the opener, a report word (tell me, let me know, check or find out
+ * whether, if, who or what) or a question word. A second clause that hands over a job ("...and set it up") keeps it a
+ * task.
+ */
+const REPORT_OPENER = /^(?:tell me|let me know|show me|check (?:whether|if|who|what|which|when)|find out (?:whether|if|who|what|which|when)|see (?:whether|if)|who|whose|what|which|when|whether|if|is|are|was|were|has|have|had|did|does|do)\b/i;
+const THEN_ACT = /\b(?:and|then)\s+(?:then\s+)?(?:please\s+)?(?:sort|take care|handle|fix|deal with|set (?:it |them |this |that )?up|setup|get\b|prepare|update|onboard|finish|pay|propose|file|submit|request|book|schedule)\b/i;
+export function readsPoliteQuestion(text: string): boolean {
+  const t = text.trim().replace(/[\u2018\u2019]/g, "'");
+  const opener = POLITE_OPENER.exec(t)?.[0] ?? "";
+  if (!opener.trim()) return false;
+  return REPORT_OPENER.test(t.slice(opener.length)) && !THEN_ACT.test(t);
+}
+export function readsQuickQuestion(text: string): boolean {
+  const t = text.trim().replace(/[\u2018\u2019]/g, "'");
+  return QUICK_CLAUSE.test(t) || DECISION_VERB.test(t) || readsPoliteQuestion(t);
+}
+
+/**
+ * The narrated task lane of the cursor assistant (contracts ext/present.ts), from code only: a whole job in the
+ * person's words (readsTaskIntent), or a change the instant resolver reads (`resolverChange`, its CHANGE words) that
+ * is also an action request. A bare readsActionIntent is not enough ("Could you tell me how to request time off?"),
+ * and a quick question (readsQuickQuestion) never is one.
+ */
+export function readsTaskLane(text: string, resolverChange: boolean): boolean {
+  if (readsQuickQuestion(text)) return false;
+  return readsTaskIntent(text) || (resolverChange && readsActionIntent(text));
+}
+
 /** `agent.chat_can_propose` from the settings table: JSON `true` (or "on") turns it on; anything else is off. */
 export async function chatCanPropose(db: Db): Promise<boolean> {
   try {
@@ -113,9 +167,9 @@ interface RegistryLike {
  * threshold, or auto-allow for untainted runs) could execute from chat, so the act list drops it instead. Writes
  * already on the read list (comms.post_update, hidden from chat by the loop) are not act-mode additions.
  */
-export function notProposalOnly(registry: RegistryLike | undefined, names: readonly string[]): string[] {
+export function notProposalOnly(registry: RegistryLike | undefined, names: readonly string[], readList: readonly string[] = CHAT_TOOLS_W3): string[] {
   if (!registry) return [];
-  const reads = new Set<string>(CHAT_TOOLS_W3);
+  const reads = new Set<string>(readList);
   return names.filter((n) => {
     const known = registry.get(n);
     if (!known || reads.has(n) || known.effect === "read") return false;   // unregistered names are dropped by registered()
@@ -144,6 +198,27 @@ export function strictUnsafe(registry: RegistryLike | undefined, names: readonly
 export function registered(registry: RegistryLike | undefined, names: readonly string[]): string[] | null {
   if (!registry || typeof registry.get !== "function") return null;
   return names.filter((n) => { const d = registry.get(n); return Boolean(d && d.tiers.main !== "unavailable"); });
+}
+
+/**
+ * The tools of a narrated task (contracts ext/present.ts, wave3.ts CHAT_TASK_ACT_TOOLS and CHAT_TASK_READ_TOOLS): the
+ * act list only when `agent.chat_can_propose` is on (the one switch chat has), the session is a person in the app (an
+ * API key or MCP never runs a task), and code reads a change or a task in the person's words: readsActionIntent, the
+ * assist resolver's change words (`change`), or readsTaskIntent. Otherwise the read list: the task still reads and
+ * shows, and says the change is left to the person. Domain routing, the proposal-only rule and the strict-schema rule
+ * are chat's. Grants are unchanged (the executor's agent and person intersection, reads under the person's scope).
+ */
+export async function chooseTaskTools(deps: { db: Db; registry?: RegistryLike; liveProvider?: boolean; route?: boolean }, session: Pick<HumanSession, "keyScope" | "via">, text: string, opts: { change?: boolean } = {}): Promise<ChatToolChoice> {
+  const intent = readsActionIntent(text) || opts.change === true || readsTaskIntent(text);
+  const ui = session.via === "ui" && session.keyScope === null;
+  const canPropose = intent && ui ? await chatCanPropose(deps.db) : false;
+  const mode: ChatMode = intent && canPropose && ui ? "act" : "read";
+  const listed = registered(deps.registry, mode === "act" ? CHAT_TASK_ACT_TOOLS : CHAT_TASK_READ_TOOLS);
+  const { names, routed } = listed && deps.route !== false ? routeInto(deps.registry, listed, text) : { names: listed, routed: null };
+  const loose = names && mode === "act" ? notProposalOnly(deps.registry, names, CHAT_TASK_READ_TOOLS) : [];
+  const dropped = [...loose, ...(names && deps.liveProvider ? strictUnsafe(deps.registry, names.filter((n) => !loose.includes(n))) : [])];
+  const kept = routed ? routed.tools.filter((n) => !dropped.includes(n)) : [];
+  return { mode, intent, canPropose, allowlist: names ? names.filter((n) => !dropped.includes(n)) : null, dropped, routed: routed && kept.includes(routed.tool) ? { ...routed, tools: kept } : null };
 }
 
 /**

@@ -3,25 +3,42 @@
 import { describe, expect, it } from "vitest";
 import { CHAT_TOOLS } from "../src/commands";
 import {
-  anchorOn, ASSIST_ANCHORS, ASSIST_HELP, assistKnownRecords, assistRecordIds, ASSIST_INTENTS, ASSIST_NAV, ASSIST_QUERY_KEYS, ASSIST_READS, ASSIST_TOOLS, AssistInput, checkIntent, checkRoute, choiceText, EMPTY_CURSOR,
+  anchorOn, ASSIST_ANCHORS, ASSIST_COPY, ASSIST_HELP, assistKnownRecords, assistRecordIds, ASSIST_INTENTS, ASSIST_NAV, ASSIST_QUERY_KEYS, ASSIST_READS, ASSIST_TOOLS, AssistInput, checkIntent, checkRoute, choiceText, EMPTY_CURSOR,
   ASSIST_QUERY_NEEDS, cleanAssistInput, DEPARTMENT_IDS, DOCUMENT_TABS, cleanRoute, cleanView, fillSelectors, MUTATING_WORDS, normalizeRoute, PAGE_TABS, parseTarget, queryProblem, readsMutating, routeDomains, routePattern, SCREEN_LIMITS, screenLine, screenTable, ShowArgs,
   showRefusal, stepRefusal, testidMutating, viewParamProblem, WALKTHROUGH_MAX, type AssistIntentDef, type QueryShape, type ScreenItem,
 } from "../src/ext/assist";
 
-const SAMPLE: Record<string, string> = { wrk_: "wrk_0026", pay_: "pay_2026_10_30", prp_: "prp_0001", thr_: "thr_abcdefgh12", exp_: "exp_0007", run_: "run_0001" };
+const SAMPLE: Record<string, string> = {
+  wrk_: "wrk_0026", pay_: "pay_2026_10_30", prp_: "prp_0001", thr_: "thr_abcdefgh12", exp_: "exp_0007", run_: "run_0001",
+  ntc_: "ntc_0001", fil_: "fil_0001", txa_: "txa_ny_dol", tor_: "tor_0003", offr_: "offr_0001", act_: "act_0211", rt_: "rt_pre_payroll", ofb_: "ofb_0001",
+  doc_: "doc_0001", rtr_: "rtr_mvltrbck090e90",
+};
 /** A valid value for each of an intent's params. */
 const sampleParams = (d: AssistIntentDef) => Object.entries(d.params).map(([name, k]) => ({ name, value: k.kind === "id" ? SAMPLE[k.prefix]! : k.kind === "enum" ? k.values[0]! : k.kind === "anchor" ? "payroll-needs-review" : "pending" }));
 
 const item = (n: number, x: Partial<ScreenItem> = {}): ScreenItem => ({ n, kind: "button", label: `Item ${n}`, box: [10, 20 * n, 80, 24], ...x });
 
 describe("the assist tools", () => {
-  it("are ten chat reads and the six presentation tools: exactly the tool cap", () => {
+  it("are ten reads (nine chat reads and records.get) and the six presentation tools: exactly the tool cap", () => {
     expect(ASSIST_TOOLS).toHaveLength(16);
     expect(ASSIST_TOOLS.filter((t) => t.startsWith("ui."))).toEqual(["ui.point", "ui.navigate", "ui.show", "ui.say", "ui.handoff", "ui.steps"]);
     expect(ASSIST_READS).toHaveLength(10);
-    for (const r of ASSIST_READS) expect(CHAT_TOOLS as readonly string[], r).toContain(r);
+    // records.get took notices.get's slot (it reads a notice through notices.get, and every other kind of record);
+    // notices.list stays.
+    expect(ASSIST_READS).toContain("records.get");
+    expect(ASSIST_READS).toContain("notices.list");
+    expect(ASSIST_READS as readonly string[]).not.toContain("notices.get");
+    for (const r of ASSIST_READS.filter((x) => x !== "records.get")) expect(CHAT_TOOLS as readonly string[], r).toContain(r);
     // The full agent has these; ui.handoff and ui.steps took their places under the cap. The run feed post was never offered to chat.
     for (const gone of ["comms.post_update", "agent.read_artifact", "tax.list_registrations", "actions.get_run"]) expect(ASSIST_TOOLS as readonly string[], gone).not.toContain(gone);
+  });
+
+  it("are named by their wire names in every hint and notice the model reads (ui__say, never ui.say)", () => {
+    // A model that follows a hint calls the name it reads: a dotted name is not offered, and costs a step.
+    const strings = Object.entries(ASSIST_COPY).filter(([, v]) => typeof v === "string") as [string, string][];
+    for (const [k, v] of strings) for (const t of ASSIST_TOOLS) expect(new RegExp(`\\b${t.replace(".", "\\.")}\\b`).test(v), `${k}: ${t}`).toBe(false);
+    expect(ASSIST_COPY.alreadyOnScreen).toContain("ui__say");
+    expect(ASSIST_COPY.answerRequired).toContain("ui__say");
   });
 });
 
@@ -171,8 +188,8 @@ describe("the nav registry", () => {
   });
 
   it("every page's link keys: a value of its shape passes, a bad value, a key of another page and a tab of another page are refused", () => {
-    const sample = (shape: QueryShape): string => (shape.kind === "enum" ? shape.values[0]! : shape.kind === "month" ? "2026-11" : { wrk_: "wrk_0026", prp_: "prp_0001", thr_: "thr_abcdefgh12", run_: "run_0001", ntc_: "ntc_0001", exp_: "exp_0007" }[shape.prefix]!);
-    const routeOf = (pattern: string) => pattern.replace("/:id", pattern.startsWith("/app/people") ? "/wrk_0026" : "/pay_2026_10_30");
+    const sample = (shape: QueryShape): string => (shape.kind === "enum" ? shape.values[0]! : shape.kind === "month" ? "2026-11" : SAMPLE[shape.prefix]!);
+    const routeOf = (pattern: string) => pattern.replace("/:id", pattern.startsWith("/app/people") ? "/wrk_0026" : pattern.startsWith("/app/routines") ? "/rt_pre_payroll" : "/pay_2026_10_30");
     const allTabs = [...new Set(Object.values(PAGE_TABS).flat())];
     for (const [pattern, keys] of Object.entries(ASSIST_QUERY_KEYS)) {
       const route = routeOf(pattern);

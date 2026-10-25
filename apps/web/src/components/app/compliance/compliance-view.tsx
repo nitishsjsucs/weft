@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { useEffect } from "react";
 import { oneOf, useUrlState } from "@/lib/url-state";
+import { useLinkedRecord } from "../linked-record";
 import { PAGE_TABS } from "../../../../../../packages/contracts/src/ext/assist";
 import { STACK } from "../stack";
 import { Badge, Card, Drawer, Tabs, TabsContent, TabsList, TabsTrigger, TBody, TD, TH, THead, TR, Table } from "@weft/ui/components";
@@ -47,7 +48,7 @@ export function Escalation({ e }: { e: EscalationCase }) {
 /** A notice in the list. Its title is the agency's words (or a scan's), so it is marked untrusted for the assistant. */
 export function NoticeRow({ n, onOpen }: { n: Pick<Notice, "id" | "title" | "agency" | "formCode" | "receivedAt" | "respondBy" | "status">; onOpen: () => void }) {
   return (
-    <button type="button" data-testid={tid.noticeRow(n.id)} onClick={onOpen} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-gray-2">
+    <button type="button" data-testid={tid.noticeRow(n.id)} data-entity-id={n.id} onClick={onOpen} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-gray-2">
       <div className="min-w-0 flex-1">
         <div data-assist-untrusted="" className="truncate text-2 font-medium">{n.title}</div>
         <div className="truncate text-1 text-gray-10">{AGENCY[n.agency]} · {n.formCode} · received {fmtDateTime(n.receivedAt)}{n.respondBy ? ` · respond by ${fmtDate(n.respondBy)}` : ""}</div>
@@ -66,7 +67,7 @@ function NoticeDetail({ id, onClose }: { id: string | null; onClose: () => void 
     <Drawer open={!!id} onOpenChange={(o) => { if (!o) onClose(); }} title={d ? <span data-assist-untrusted="">{d.title}</span> : "Notice"} description={d ? `${AGENCY[d.agency]} · ${d.formCode} · received ${fmtDateTime(d.receivedAt)}` : undefined}>
       {n.error ? <div role="alert" className="text-1 text-red-11">{errorText(n.error)}</div> : null}
       {d ? (
-        <div className="flex flex-col gap-5" data-testid="notice-detail">
+        <div className="flex flex-col gap-5" data-testid="notice-detail" data-entity-id={d.id}>
           <div className="flex flex-wrap items-center gap-2"><Badge tone={NOTICE_TONE[d.status]} size="md">{human(d.status)}</Badge>{d.responseConfirmation ? <span className="text-1 text-gray-11">Confirmation <code data-assist-untrusted="" className="font-mono">{d.responseConfirmation}</code></span> : null}</div>
           {escalationOf(d) ? <Escalation e={escalationOf(d)!} /> : null}
           <HeldBack text={d.bodyText} />
@@ -125,6 +126,8 @@ export function ComplianceView() {
   useEffect(() => {
     if (open && tab !== "notices") setTab("notices");
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A tax account the link names (?tab=registrations&account=txa_...) is scrolled to and ringed.
+  useLinkedRecord("account", /^txa_[a-z0-9_]{1,40}$/);
   const rs = rates.data ?? [];
   const err = accounts.error ?? rates.error ?? notices.error;
   return (
@@ -149,7 +152,7 @@ export function ComplianceView() {
                 {(accounts.data ?? []).map((a) => {
                   const sui = a.accountType === "unemployment" || a.accountType === "combined" ? currentRate(rs, a.jurisdiction, "sui") : undefined;
                   return (
-                    <TR key={a.id} data-testid={tid.registrationRow(a.jurisdiction)} data-status={a.status} className={STACK.row}>
+                    <TR key={a.id} data-testid={tid.registrationRow(a.jurisdiction)} data-entity-id={a.id} data-status={a.status} className={STACK.row}>
                       <TD className={cn("font-medium", STACK.leadShared, "@max-[40rem]:order-first")}>{a.jurisdiction} <span className="hidden font-normal text-gray-11 @max-[40rem]:inline">{AGENCY[a.agency]}</span></TD>
                       <TD className={cn("h-auto py-2", STACK.lead, "@max-[40rem]:hidden")}><div className="whitespace-nowrap">{AGENCY[a.agency]}</div><div className="text-1 text-gray-10">{ACCOUNT_TYPE[a.accountType] ?? human(a.accountType)}</div></TD>
                       <TD data-label="Account" className={cn("font-mono text-1", STACK.cell, "@max-[40rem]:before:font-sans")}>{a.accountNumber ?? <span className="font-sans text-gray-9">{a.status === "awaiting_state" || a.status === "needs_info" ? "Pending" : "None yet"}</span>}</TD>

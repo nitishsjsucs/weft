@@ -43,13 +43,15 @@ interface FakeWorld {
   scopedGens: number[];
   /** How long each KV config read takes (envConfig, which the alarm and the boot await). */
   configDelayMs: number;
+  /** KV config values the fake CONFIG binding answers (absent keys read as null). */
+  config: Record<string, string>;
   /** Boots whose engine fails right after CompanyDO installs it (its change-feed subscription throws). */
   failAfterInstall: number;
   /** What each metered call (a request, an alarm's work) reads and writes, by method. */
   rows: (method: string) => { rowsRead: number; rowsWritten: number };
 }
 let world: FakeWorld;
-const fresh = (): FakeWorld => ({ boots: 0, bootDelayMs: 0, failBoots: 0, inTx: false, scoped: null, lockTail: Promise.resolve(), input: null, engine: null, closeDelayMs: 0, bootGens: [], closedGens: [], writeBacks: [], scopedGens: [], configDelayMs: 0, failAfterInstall: 0, rows: () => ({ rowsRead: 0, rowsWritten: 0 }) });
+const fresh = (): FakeWorld => ({ boots: 0, bootDelayMs: 0, failBoots: 0, inTx: false, scoped: null, lockTail: Promise.resolve(), input: null, engine: null, closeDelayMs: 0, bootGens: [], closedGens: [], writeBacks: [], scopedGens: [], configDelayMs: 0, config: {}, failAfterInstall: 0, rows: () => ({ rowsRead: 0, rowsWritten: 0 }) });
 /** The method of the request a fake engine call is serving (set by its fetch), for world.rows. */
 let servingMethod = "GET";
 
@@ -160,7 +162,7 @@ function company(o: { stamp?: Partial<WorldStamp> | null; lobbyStatus?: LobbySta
   };
   const env = {
     WEFT_CTX_SECRET: CTX, WEFT_PUBLIC_ORIGIN: "https://weft.test", WEFT_CONFIG_MEMO_MS: "0",
-    CONFIG: { get: async (keys: string[] | string) => { if (world.configDelayMs) await sleep(world.configDelayMs); return Array.isArray(keys) ? new Map(keys.map((k) => [k, null])) : null; } },
+    CONFIG: { get: async (keys: string[] | string) => { if (world.configDelayMs) await sleep(world.configDelayMs); return Array.isArray(keys) ? new Map(keys.map((k) => [k, world.config[k] ?? null])) : null; } },
     LOBBY: { idFromName: (n: string) => n, get: () => lobbyStub },
     SPEND: { idFromName: (n: string) => n, get: () => ({}) },
     COMPANY: { idFromName: (n: string) => n, get: () => ({}) },
@@ -398,6 +400,48 @@ describe("a run the world starts on its own (the cursor assistant's handoff)", (
     try {
       await expect(admit({ kind: "assist_handoff", fromRunId: "run_0002" })).rejects.toMatchObject({ code: "IO_IN_TX" });
     } finally { world.inTx = false; }
+  });
+});
+
+describe("a narrated task's next segment (RunAdmission task_continue)", () => {
+  it("checks the rows budget first, then RL_RUN under the lease visitor's key, and fails closed", async () => {
+    let allow = true;
+    let throws = false;
+    const c = company({ runLimit: () => { if (throws) throw new Error("limiter down"); return allow; } });
+    await c.ready();
+    const admit = world.input!.admitRun!;
+    expect(await admit({ kind: "task_continue", fromRunId: "run_0001", proposalId: "prp_0001" })).toEqual({ ok: true });
+    expect(c.runKeys).toEqual([`run:${VISITOR}`]);
+    // Past RL_RUN: refused in code words the task shows ("Paused: too many runs in the last minute").
+    allow = false;
+    expect(await admit({ kind: "task_continue", fromRunId: "run_0001" })).toMatchObject({ ok: false, code: "RATE_LIMITED" });
+    // A limiter that cannot answer refuses too.
+    allow = true;
+    throws = true;
+    expect(await admit({ kind: "task_continue", fromRunId: "run_0001" })).toMatchObject({ ok: false, code: "RATE_LIMITED" });
+    throws = false;
+    // Past the generation's rows written, it is refused before RL_RUN is asked at all.
+    const asked = c.runKeys.length;
+    world.rows = (m) => (m === "POST" ? { rowsRead: 10, rowsWritten: WORLD_BUDGET.leaseRowsWritten } : { rowsRead: 0, rowsWritten: 0 });
+    const post = async () => c.co.fetch(await req("/v1/agent/runs", { method: "POST", body: JSON.stringify({ text: "x", pageContext: null }), headers: { "content-type": "application/json" } }));
+    await post();
+    expect(await admit({ kind: "task_continue", fromRunId: "run_0001" })).toMatchObject({ ok: false, code: "DEMO_LIMIT" });
+    expect(c.runKeys.length).toBe(asked + 1);
+  });
+
+  it("is refused AGENT_PAUSED while the kill switch is on (agent.enabled=false), before RL_RUN is asked", async () => {
+    const c = company();
+    await c.ready();
+    const admit = world.input!.admitRun!;
+    world.config = { "agent.enabled": "false" };
+    // A decision's wake and the boot rescan never pass the door's check, so the admission checks the switch itself.
+    expect(await admit({ kind: "task_continue", fromRunId: "run_0001", proposalId: "prp_0001" })).toMatchObject({ ok: false, code: "AGENT_PAUSED" });
+    expect(await admit({ kind: "task_continue", fromRunId: "run_0001" })).toMatchObject({ ok: false, code: "AGENT_PAUSED" });
+    expect(await admit({ kind: "assist_handoff", fromRunId: "run_0002" })).toMatchObject({ ok: false, code: "AGENT_PAUSED" });
+    expect(c.runKeys).toEqual([]);
+    world.config = { "agent.enabled": "true" };
+    expect(await admit({ kind: "task_continue", fromRunId: "run_0001" })).toEqual({ ok: true });
+    expect(c.runKeys).toEqual([`run:${VISITOR}`]);
   });
 });
 

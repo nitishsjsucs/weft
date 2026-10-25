@@ -1,0 +1,18 @@
+{
+  "match": "^explain this( to me)?\\.?$",
+  "agents": {
+    "main": [
+      {
+        "output": [
+          {
+            "type": "function_call",
+            "name": "ui__say",
+            "arguments": {
+              "text": "This approval card is already decided, so there is nothing left for you to do on it."
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

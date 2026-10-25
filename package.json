@@ -33,6 +33,7 @@
     "eval:live": "tsx evals/live/run.ts",
     "eval:suite": "tsx evals/suite/run.ts",
     "eval:ci": "tsx evals/suite/run.ts --split all --variant both --provider scripted --gate --out evals/results/ci",
+    "eval:task": "tsx evals/task/run.ts",
     "mcp:config": "tsx scripts/mcp-config.ts",
     "phoenix:up": "tsx scripts/phoenix.ts up",
     "phoenix:down": "tsx scripts/phoenix.ts down",

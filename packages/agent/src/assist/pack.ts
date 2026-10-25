@@ -24,7 +24,17 @@ export interface AssistPackInput {
   nonce: string; now: string; actingFor: string; grants: Record<string, string>; request: string; assist: AssistInput;
   /** The thread's earlier turns (threads.ts earlierConversationBlock), when the exchange continues a conversation. */
   earlier?: string;
+  /**
+   * The record under the pointer, read by code before the first model step for an explain question (records.get
+   * through the executor, so scope, grants and taint applied): its outcome as the read returned it. Absent, the pack
+   * only says how to read it.
+   */
+  pointer?: { id: string; outcome: unknown };
 }
+
+/** The pack's hint for a question about what is under the pointer. */
+export const POINTER_HINT = "Read what is under the pointer with records__get, then answer with ui__say. Do not show what is already on the page.";
+const POINTER_READ_HINT = "This is the record under the pointer, already read for you: answer with ui__say from it. Do not show what is already on the page.";
 
 const typedRefs = (c: AssistInput["cursor"]) => [c.under, ...c.trail, c.focused, c.layer].filter((r) => r?.untrusted && r.label.trim());
 
@@ -106,7 +116,10 @@ export function assistPack(p: AssistPackInput): string {
   const screen = `<screen items="${s.items.length}"${table.dropped || s.truncated ? ` truncated="true"` : ""}>\n${table.lines.map(escapeTagText).join("\n")}\n</screen>`;
   const intents = `<intents>\n${intentsLine(s.intents)}\n</intents>`;
   const request = `<request>${escapeTagText(p.request)}</request>`;
-  const fixed = [head, screen, intents, `<cursor>\n${cursor}\n</cursor>`, `<derived>${jsonInTag(derived)}</derived>`].join("\n");
+  const pointer = p.pointer
+    ? `<pointer_record id="${escapeTagText(p.pointer.id)}">\n${POINTER_READ_HINT}\n${jsonInTag(p.pointer.outcome)}\n</pointer_record>`
+    : c.under ? `<pointer_hint>${POINTER_HINT}</pointer_hint>` : "";
+  const fixed = [head, screen, intents, `<cursor>\n${cursor}\n</cursor>`, `<derived>${jsonInTag(derived)}</derived>`, pointer].filter(Boolean).join("\n");
   // Records and the trail fill what is left of the budget; the request and the screen map are never cut here.
   const room = Math.max(400, (ASSIST_BUDGET_TOKENS - approxTokens(fixed) - approxTokens(request)) * 4);
   const records = a.records.length ? `<records>\n${recordsBlock(a.records, Math.floor(room * 0.75))}\n</records>` : "";

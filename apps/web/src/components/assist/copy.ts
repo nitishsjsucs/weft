@@ -42,3 +42,49 @@ export const ASSIST_COPY = {
   walkRefused: "This step names a control only you press, so it is not ringed.",
   error: "Something went wrong. Try again, or ask on the Agent page.",
 } as const;
+
+/**
+ * A narrated task's own words on its card (contracts ext/present.ts has the scene captions and the finale's lines).
+ * Plain and short, no dashes, no numbers but counts code read.
+ */
+export const TASK_COPY = {
+  label: "Weft task",
+  pause: "Pause",
+  resume: "Resume",
+  skip: "Skip",
+  stopTask: "Stop task",
+  stopping: "Stopping...",
+  stopFailed: "It did not stop. Press Stop task to try again.",
+  stopped: "Stopped. Any card it filed stays in the Inbox for you.",
+  quiet: "Watch quietly",
+  quietOn: "Captions only: the page stays where you are.",
+  moveAgain: "Show the pages again",
+  continueNow: "Continue now",
+  continuing: "Continuing...",
+  continueFailed: "It did not continue. Try again in a moment.",
+  takeover: "You have the screen. Nothing moves until you press Resume.",
+  openInbox: "These wait for your decision in the Inbox.",
+  onlyLooked: "I only looked; any change here is yours to make.",
+  settings: "Open Settings",
+  replay: "Show me what happened",
+  /** The composer opened over a task that ended on a question: what is typed answers it and the task goes on. */
+  reply: "Reply",
+  replying: "Your answer continues the task",
+  newQuestion: "Ask something new instead",
+  reducedMotion: "The page moves as I work. Prefer captions only?",
+  expand: "Show the whole card",
+  collapse: "Show less",
+  earlier: "Earlier",
+  decidesHere: "Approve or Deny on the card",
+  showFinale: "Show me",
+  started: "Starting the task",
+  outcomes: "What happened",
+  /** What a screen reader hears in place of a tainted task's answer (the card marks the answer itself untrusted). */
+  answerUntrusted: "Its answer is on the card, marked as untrusted.",
+  forWho: (name: string) => `For ${name}`,
+  moves: (money: string) => `Moves ${money}`,
+  expires: (when: string) => `Expires ${when}`,
+  asker: (name: string) => `Asked by ${name}`,
+  cardOf: (i: number, n: number) => `Card ${i} of ${n}`,
+  pill: (state: string) => `Task: ${state}`,
+} as const;

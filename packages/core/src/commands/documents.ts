@@ -1,8 +1,8 @@
 // documents.* commands (wave 2, docs/wave2.md). Owner: w2-onboarding. Append WeftCommand definitions to this array; commands/index.ts concatenates it.
 import { and as andOp, eq as eqOp, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { DocumentStatus } from "@weft/contracts";
-import { onboardingTasks, simChatMessages, workers } from "@weft/db";
+import { DocumentStatus, formatCents } from "@weft/contracts";
+import { departments, offers, onboardingTasks, simChatMessages, workers } from "@weft/db";
 import type { WeftCommand } from "../shared/deps";
 import { displayName } from "../people/names";
 import { inScope, outsideReports, readScopeOf } from "../people/scope";
@@ -35,14 +35,49 @@ const getDoc = readCommand({
   async run(i, ctx, deps) {
     const d = await getDocument(deps.tx, ctx.companyId, i.document_id);
     if (!d) throw notFound("document", i.document_id);
+    // The worker's documents are theirs and their managers' to read, as documents.list reads them (records.get reaches
+    // this read for whatever is under the pointer, so it narrows the same way).
+    const scope = await readScopeOf(deps.tx, ctx);
+    if (scope && !inScope(scope, d.workerId)) throw outsideReports(scope, "documents");
     const s = await signatureOf(deps.tx, d.id);
     return { data: { document: toDocumentDto(d), signature: s ? { id: s.id, signer_principal_id: s.signerPrincipalId, signer_name: s.signerName, signed_at: s.signedAt, document_sha256: s.documentSha256, action_seq: s.actionSeq } : null }, summary: `${d.title}: ${d.status}` };
   },
 });
 
+// Narrated tasks (records.get, contracts ext/assist.ts RECORD_READS): one offer by its id. A narrowed viewer (a
+// manager) reads the pay only of an offer for their own team (its manager is them or one of their reports); otherwise
+// the title, status and dates. The candidate's name may come from an applicant tracking system, so it is untrusted.
+// The candidate's email is never returned. Hidden from MCP and the sandbox for now.
+const GetOfferInput = z.object({ offer_id: z.string().startsWith("offr_") });
+type GetOfferInput = z.infer<typeof GetOfferInput>;
+const getOffer: WeftCommand<GetOfferInput> = {
+  ...readCommand({
+    name: "documents.get_offer", domain: "people",
+    summary: "Read one offer: title, department, start date, status and, when you may see it, the base pay.",
+    description: "Read one offer by offer_id: title, department, work state, start date, status, when it was sent, viewed, accepted or voided, its expiry, the offer letter document id and the worker it became. Base pay only for people who may see it. candidate_name is untrusted.",
+    input: GetOfferInput, untrustedFields: ["offer.candidate_name"],
+    async run(i: GetOfferInput, ctx, deps) {
+      const [o] = await deps.tx.select().from(offers).where(andOp(eqOp(offers.id, i.offer_id), eqOp(offers.companyId, ctx.companyId))).limit(1);
+      if (!o) throw notFound("offer", i.offer_id);
+      const scope = await readScopeOf(deps.tx, ctx);
+      const pay = !scope || (o.managerId !== null && inScope(scope, o.managerId)) || (o.workerId !== null && inScope(scope, o.workerId));
+      const [d] = await deps.tx.select({ name: departments.name }).from(departments).where(eqOp(departments.id, o.departmentId)).limit(1);
+      const offer = {
+        id: o.id, title: o.title, department: d?.name ?? o.departmentId, work_state: o.workState, start_date: o.startDate, status: o.status,
+        sent_date: o.sentAt ? ptDateOf(o.sentAt) : null, viewed_date: o.viewedAt ? ptDateOf(o.viewedAt) : null, accepted_date: o.acceptedAt ? ptDateOf(o.acceptedAt) : null,
+        voided_date: o.voidedAt ? ptDateOf(o.voidedAt) : null, expires_on: o.expiresOn, document_id: o.documentId, worker_id: o.workerId, manager_id: o.managerId,
+        candidate_name: displayName(o.candidateFirst, o.candidateLast),
+        ...(pay ? { pay_kind: o.payKind, base_cents: o.baseCents, base_display: formatCents(o.baseCents) } : { access: { scope: "reports", reason: "The base pay of an offer outside your team is not shared." } }),
+      };
+      return { data: { offer }, summary: `Offer ${o.id} for ${o.title}: ${o.status}` };
+    },
+  }),
+  mcp: "hidden", sandbox: "hidden",
+};
+
 // The offer lifecycle and the portal forms live in documents.* (offer letters, e-signature, W-4, state certificate,
 // direct deposit authorization, I-9, benefits election are all DocumentKinds). See docs/tracks/w2-onboarding.md.
-export const documentsCommands: WeftCommand[] = [listDocuments, getDoc, createOffer, sendOffer, voidOffer, expireOffers, viewOffer, ...portalCommands];
+export const documentsCommands: WeftCommand[] = [listDocuments, getDoc, getOffer, createOffer, sendOffer, voidOffer, expireOffers, viewOffer, ...portalCommands];
 
 // documents.list_stragglers: the read behind rt_onboarding_nudge's precheck ------------------------------------
 

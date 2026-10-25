@@ -259,7 +259,20 @@ const handoffOf = (steps: { stage: string; result: unknown }[]) => (steps.find((
 const fc = (name: string, args: unknown) => ({ type: "function_call" as const, name, arguments: args });
 const SCRIPTS: Record<string, Script> = {
   assist_point: { match: "^point at", agents: { main: [{ output: [fc("ui__point", { target: "@1", label: "Needs review" }), fc("ui__say", { text: "The flagged paychecks are here." })] }] } },
-  assist_go: { match: "flags", agents: { main: [{ output: [fc("ui__navigate", { route: "/app/payroll/pay_2026_10_30", target: "#payroll-needs-review", label: "Needs review" })] }] } },
+  assist_go: { match: "flags", agents: { main: [
+    { output: [fc("ui__navigate", { route: "/app/payroll/pay_2026_10_30", target: "#payroll-needs-review", label: "Needs review" })] },
+    { expect: { lastResults: [{ tool: "ui__navigate", ok: true }] }, output: [fc("ui__say", { text: "The flagged paychecks are in Needs review." })] },
+  ] } },
+  // A step that only moves the view, twice with no popover line: the answer is code's past-tense line for the move.
+  assist_go_silent: { match: "^take me to the review", agents: { main: [
+    { output: [fc("ui__navigate", { route: "/app/payroll/pay_2026_10_30", target: "#payroll-needs-review", label: "Needs review" })] },
+    { output: [fc("ui__navigate", { route: "/app/payroll/pay_2026_10_30", target: "#payroll-needs-review", label: "Needs review" })] },
+  ] } },
+  // A pointer label with a figure no result holds, and no popover line: withheld, so it is repaired, never narrated.
+  assist_point_figure: { match: "^ring the flagged", agents: { main: [
+    { output: [fc("ui__point", { target: "@1", label: "$12,345.67 flagged" })] },
+    { output: [fc("ui__point", { target: "@1", label: "Needs review" }), fc("ui__say", { text: "The flagged paychecks are in Needs review." })] },
+  ] } },
   assist_paycheck: { match: "paycheck", agents: { main: [{ output: [fc("ui__show", { intent: "payroll.openPaycheck", params: [{ name: "payrollId", value: "pay_2026_10_30" }, { name: "workerId", value: "wrk_0026" }] }), fc("ui__say", { text: "Here is the paycheck." })] }] } },
   assist_approve: { match: "^approve", agents: { main: [
     { output: [fc("ui__show", { target: "@2", action: "open" })] },
@@ -444,12 +457,30 @@ describe("assist runs", () => {
     await rt.idle();
   });
 
-  it("navigate and show: the effect is the answer, and the summary says what was shown when there is no popover line", async () => {
+  it("navigate and show: a step that only moved the view is asked once for its line, then the answer is code's past-tense words", async () => {
     const rt = runtime(executor(), SCRIPTS);
+    // No popover line while steps remain: one ANSWER_REQUIRED notice (no repair spent), and the line it then says.
     const go = await ask(rt, "show me the payroll flags");
-    expect(go.row).toMatchObject({ status: "done", stepsUsed: 1, summary: "Opened Payroll and pointed at Needs review." });
+    expect(go.row).toMatchObject({ status: "done", stepsUsed: 2, summary: "The flagged paychecks are in Needs review." });
+    const notices = go.steps.filter((x) => x.kind === "notice").map((x) => (x.result as { attrs: { code: string } }).attrs.code);
+    expect(notices).toEqual(["ANSWER_REQUIRED"]);
+    // A second miss ends with code's words for the move, never the executor's internal step summary.
+    const silent = await ask(rt, "take me to the review section");
+    expect(silent.row).toMatchObject({ status: "done", stepsUsed: 2, summary: "I opened the page." });
     const show = await ask(rt, "open Lena's paycheck");
     expect(show.row).toMatchObject({ status: "done", stepsUsed: 1, summary: "Here is the paycheck." });
+    await rt.idle();
+  });
+
+  it("a withheld view is never followed by a request to narrate it: the grounding repair names its figure instead", async () => {
+    const rt = runtime(executor(), SCRIPTS);
+    const r = await ask(rt, "ring the flagged section", input({ items: [item(1, { kind: "section", label: "Needs review" })] }));
+    expect(r.row).toMatchObject({ status: "done", stepsUsed: 2, summary: "The flagged paychecks are in Needs review." });
+    const marks = r.steps.filter((x) => x.kind === "verify" && (x.result as { presentation?: string } | null)?.presentation).map((x) => (x.result as { presentation: string }).presentation);
+    expect(marks).toEqual(["withheld", "grounded"]);
+    const notices = r.steps.filter((x) => x.kind === "notice").map((x) => x.result as { attrs: { code: string }; text: string });
+    expect(notices.map((n) => n.attrs.code)).toEqual(["UNGROUNDED"]);
+    expect(notices[0]!.text).toContain("12,345.67");
     await rt.idle();
   });
 
@@ -459,7 +490,9 @@ describe("assist runs", () => {
     const cursor = { ...EMPTY_CURSOR, under: { entity: "prp_0007", kind: "proposal", label: "Approve Ruth Okoro's vacation", n: 1 } };
     const { row, steps } = await ask(rt, "approve this", input({ route: "/app/inbox", items: [item(1, { kind: "card" }), item(2, { label: "Approve" })] }, cursor));
     expect(row).toMatchObject({ status: "done", stepsUsed: 2, summary: "Only you can approve it; its card is open here." });
-    expect(steps.filter((s) => s.kind === "tool_call").map((s) => s.outcome)).toEqual(["refused:NOT_PERMITTED", "ok", "ok"]);
+    // "this" reads as a question about what is under the pointer, so code read that record first (its own step).
+    expect(steps.filter((s) => s.kind === "tool_call").map((s) => s.outcome)).toEqual(["ok", "refused:NOT_PERMITTED", "ok", "ok"]);
+    expect(steps.find((s) => s.kind === "tool_call")).toMatchObject({ stage: "assemble", toolName: "records__get", toolArgs: { id: "prp_0007" } });
     expect(fake.calls.find((c) => c.command === "ui.show" && (c.args as { intent?: string }).intent === "approval.card")?.args).toMatchObject({ params: [{ name: "proposalId", value: "prp_0007" }] });
     expect(fake.proposals).toHaveLength(0);
     await rt.idle();

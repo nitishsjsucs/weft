@@ -32,6 +32,14 @@ describe("the closing show", () => {
     expect(closingShow(steps, "Nothing cited here.").chips).toEqual([]);
   });
 
+  it("offers no chip for what the person is already looking at: the record under the pointer or the page's record", () => {
+    const steps = [read("res_0001", RUNS, "payroll__list_runs"), read("res_0002", PEOPLE)];
+    const c = closingShow(steps, "Lena Brooks is on the open draft [res_0001] [res_0002].", { here: new Set(["pay_2026_10_30", "wrk_0031"]) });
+    expect(c.chips.map((x) => x.id)).not.toContain("pay_2026_10_30");
+    expect(c.chips.map((x) => x.id)).not.toContain("wrk_0031");
+    expect(c.chips.map((x) => x.id)).toContain("wrk_0026");
+  });
+
   it("the records the answer names come first, however far down the cited list they are", () => {
     const many = { people: Array.from({ length: 20 }, (_, i) => ({ id: `wrk_${String(i + 1).padStart(4, "0")}`, name: `Person ${i + 1}` })) };
     const steps = [read("res_0003", many)];
@@ -55,7 +63,14 @@ describe("the closing show", () => {
   });
 
   it("chips go through the same checks: an unknown kind of record has none, and hosted routes validate too", () => {
-    expect(chipFor("ntc_0001", "A notice")).toBeNull();
+    // Every kind with a page of its own opens through its intent (a notice, a time-off request, an offer, an audit
+    // entry); a kind with no page (a pay schedule) and a document (its page is its worker's) have none.
+    expect(chipFor("ntc_0001", "A notice")).toMatchObject({ intent: "compliance.openNotice", route: "/app/compliance?notice=ntc_0001" });
+    expect(chipFor("tor_0003", "A request")).toMatchObject({ intent: "timeOff.openRequest", route: "/app/time-off?request=tor_0003" });
+    expect(chipFor("offr_0001", "An offer")).toMatchObject({ intent: "people.openOffer", route: "/app/people?tab=offers&offer=offr_0001" });
+    expect(chipFor("act_0211", "An entry")).toMatchObject({ intent: "audit.openEntry", route: "/app/audit?entry=act_0211" });
+    expect(chipFor("ps_0001", "A pay schedule")).toBeNull();
+    expect(chipFor("doc_0001", "A document")).toBeNull();
     expect(chipFor("wrk_0026", "Lena Brooks", { hosted: true })).toMatchObject({ intent: "people.open", route: "/app/people/wrk_0026" });
     expect([...entitiesIn({ deep: { deeper: [{ worker_id: "wrk_0042", worker_name: "Hollis Grey" }] } })]).toEqual([["wrk_0042", "Hollis Grey"]]);
     // payroll.get_run's concise rows name the person as "Name (id)", and a flag's evidence carries only the id.

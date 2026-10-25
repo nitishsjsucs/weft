@@ -5,6 +5,7 @@ import { Badge, Button, Card, TBody, TD, TH, THead, TR, Table } from "@weft/ui/c
 import { cn } from "@weft/ui";
 import { TID, tid, type Action, type ToolOutcome } from "@weft/contracts";
 import { client, errorText, useGet, useMutation } from "@/lib/api/hooks";
+import { useLinkedRecord } from "../linked-record";
 import { AGENCY, fmtDateTime, humanTimes, notReversibleText } from "../format";
 import { PageHeader } from "../page";
 import { principalName } from "../refs";
@@ -88,6 +89,8 @@ export function AuditView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actions.data, hash]);
   const chain = useGet("/v1/actions/verify", { refreshMs: 10_000 });
+  // An entry the link names (?entry=act_...) is scrolled to and ringed once its row has loaded.
+  useLinkedRecord("entry", /^act_[0-9]{4,8}$/);
   const routineNames = useRoutineNames([...new Set(rows.map((a) => a.routineRunId).filter((x): x is string => !!x))]);
   const [result, setResult] = useState<ToolOutcome | null>(null);
   const undo = useMutation((seq: number) => client.post("/v1/actions/:seq/rollback", { params: { seq }, body: { reason: "Undo from the audit log" } }));
@@ -116,7 +119,7 @@ export function AuditView() {
               const who = actor(a, routineNames);
               const forWhom = a.onBehalfOf ? `for ${principalName(a.onBehalfOf)}` : null;
               return (
-              <TR key={a.seq} id={`audit-${a.seq}`} data-testid={tid.auditRow(a.seq)} data-tour="audit-row" data-seq={a.seq} data-reverses={a.reversesSeq ?? ""} data-reversible={a.reversible} className={cn(a.reversedBySeq !== null && "bg-gray-2", "@max-[40rem]:grid @max-[40rem]:grid-cols-[1fr_auto] @max-[40rem]:gap-x-3 @max-[40rem]:px-3 @max-[40rem]:py-2.5")}>
+              <TR key={a.seq} id={`audit-${a.seq}`} data-testid={tid.auditRow(a.seq)} data-entity-id={a.actionId} data-tour="audit-row" data-seq={a.seq} data-reverses={a.reversesSeq ?? ""} data-reversible={a.reversible} className={cn(a.reversedBySeq !== null && "bg-gray-2", "@max-[40rem]:grid @max-[40rem]:grid-cols-[1fr_auto] @max-[40rem]:gap-x-3 @max-[40rem]:px-3 @max-[40rem]:py-2.5")}>
                 <TD className="h-auto py-2.5 align-top whitespace-nowrap @max-[40rem]:col-span-2 @max-[40rem]:flex @max-[40rem]:h-auto @max-[40rem]:gap-2 @max-[40rem]:p-0">
                   <div className="tabular text-gray-10">#{a.seq}</div>
                   <div className="tabular text-1 text-gray-11 @max-[40rem]:text-[13px]">{fmtDateTime(a.ts)}</div>

@@ -68,8 +68,14 @@ function ProposedBy({ who }: { who: Proposer }) {
   }
 }
 
-/** One decision card (SPEC 11.3 /app/inbox). Free text renders only as text: React escapes it and nothing is truncated. */
-export function ProposalCard({ p }: { p: Proposal }) {
+/** The line a decided card shows when the narrated task that filed it goes on once its cards are decided. */
+export const TASK_CONTINUES = "The agent continues this task.";
+
+/**
+ * One decision card (SPEC 11.3 /app/inbox). Free text renders only as text: React escapes it and nothing is truncated.
+ * `continues`: the card was filed by a narrated task that goes on once its cards are decided (contracts ext/present.ts).
+ */
+export function ProposalCard({ p, continues = false }: { p: Proposal; continues?: boolean }) {
   const clock = useSimClock();
   const now = clock.data?.now ?? p.createdAt;
   const [mode, setMode] = useState<"idle" | "deny" | "approve-note">("idle");
@@ -95,7 +101,7 @@ export function ProposalCard({ p }: { p: Proposal }) {
     .filter((r) => r.before !== r.after);
 
   return (
-    <Card data-testid={tid.inboxCard(p.id)} data-tour="inbox-card" data-proposal-id={p.id} data-command={p.command ?? undefined} data-has-diff={p.diff.length ? "true" : "false"} data-status={p.status} data-tainted={p.taintedBy ? "true" : "false"} className="overflow-hidden">
+    <Card data-testid={tid.inboxCard(p.id)} data-tour="inbox-card" data-proposal-id={p.id} data-proposer-run={p.proposerRunId ?? undefined} data-command={p.command ?? undefined} data-has-diff={p.diff.length ? "true" : "false"} data-status={p.status} data-tainted={p.taintedBy ? "true" : "false"} className="overflow-hidden">
       {p.taintedBy ? (
         <div data-testid={TID.inboxTaintedBanner} role="alert" className="flex items-start gap-2 border-b border-amber-9/30 bg-amber-3 px-4 py-2 text-[13px] text-amber-11">
           <ShieldAlert className="mt-0.5 size-4 shrink-0" />
@@ -176,9 +182,10 @@ export function ProposalCard({ p }: { p: Proposal }) {
             {p.executedActionSeq !== null ? <> · <Link href="/app/audit" className="text-blue-11 hover:underline">{auditLabel(p.executedActionSeq)}</Link></> : null}
           </div>
         ) : null}
+        {!pending && continues ? <p data-testid="inbox-task-continues" className="text-1 text-gray-11">{TASK_CONTINUES}</p> : null}
       </div>
       {pending ? (
-        <div className="flex flex-col gap-2 border-t border-[var(--app-border)] bg-gray-2 px-4 py-3">
+        <div data-decide-area="" className="flex flex-col gap-2 border-t border-[var(--app-border)] bg-gray-2 px-4 py-3">
           {mode !== "idle" ? (
             <div className="grid gap-2 tablet:grid-cols-[200px_1fr]">
               <select aria-label="Reason code" value={reason} onChange={(e) => setReason(e.target.value)} className="h-8 rounded-lg border border-[var(--app-border)] bg-card px-2 text-[13px]">

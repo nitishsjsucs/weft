@@ -6,7 +6,8 @@ export type RunStatus = "queued" | "running" | "waiting" | "held" | "done" | "fa
 export type Stage = "admission" | "assemble" | "model" | "dispatch" | "post" | "terminal";
 export type TerminalReason = "DONE" | "WAITING_APPROVAL" | "REFUSED" | "MODEL_INCOMPLETE" | "BUDGET_EXCEEDED" | "REPEATED_ERRORS"
   | "NOT_DONE" | "CANCELLED" | "PROVIDER_DOWN" | "EXPIRED" | "HELD" | "PROCESS_RESTART"
-  | "HANDED_OFF";   // the cursor assistant handed the request to a chat run in the same thread (ext/assist.ts, additive)
+  | "HANDED_OFF"   // the cursor assistant handed the request to a chat run in the same thread (ext/assist.ts, additive)
+  | "ACCESS_CHANGED";   // a narrated task stopped before a wake: the person can no longer read what it reads (ext/present.ts, additive)
 
 export interface AgentRunRow {
   id: string; companyId: string; kind: AgentKind; parentRunId: string | null; threadId: string | null; routineRunId: string | null;
@@ -17,6 +18,8 @@ export interface AgentRunRow {
   budget: { steps: number; usd: number; minutes: number };
   stepsUsed: number; requeues: number; consecutiveErrors: number; costUsdMicros: number;
   tokens: Usage; createdAt: string; endedAt: string | null; summary: string | null;
+  /** Additive (ext/present.ts): "task" for a narrated task, a chat run that waits for the cards it filed; absent otherwise. */
+  mode?: "task";
 }
 
 export interface StepTimings { admissionMs: number; assembleMs: number; timeToLlmMs: number; modelMs: number; dispatchMs: number; tokensPerSecond: number | null }

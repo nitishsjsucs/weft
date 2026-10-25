@@ -135,11 +135,13 @@ export async function insertProposal(e: Engine, tx: DbTx, p: NewProposal): Promi
   const now = e.clock.now();
   let supersedes: string | null = null;
   if (p.command) {
-    const prior = await tx.select({ id: proposals.id }).from(proposals).where(and(eq(proposals.companyId, p.companyId), eq(proposals.command, p.command),
+    const prior = await tx.select({ id: proposals.id, proposerRunId: proposals.proposerRunId }).from(proposals).where(and(eq(proposals.companyId, p.companyId), eq(proposals.command, p.command),
       eq(proposals.subjectRef, p.preview.subjectRef), eq(proposals.status, "pending")));
     for (const old of prior) {
       await tx.update(proposals).set({ status: "superseded", decidedAt: now, decisionCode: "SUPERSEDED" }).where(and(eq(proposals.id, old.id), eq(proposals.status, "pending")));
       supersedes = old.id;
+      // After the commit the decided callbacks hear of it (afterCommit), so a task waiting on this card is woken.
+      (e.superseded ??= []).push(old);
     }
   }
   const id = await newId(tx, "prp_");

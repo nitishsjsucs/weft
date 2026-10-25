@@ -188,6 +188,8 @@ export const agentRuns = sqliteTable("agent_runs", {
   requeues: integer("requeues").notNull().default(0), consecutiveErrors: integer("consecutive_errors").notNull().default(0),
   costUsdMicros: integer("cost_usd_micros").notNull().default(0), tokensJson: json("tokens_json").notNull(), summary: text("summary"),
   createdAt: ts("created_at").notNull(), endedAt: ts("ended_at"),
+  // Narrated tasks (migration 0009, contracts ext/present.ts): "task" for a chat run that waits for its cards; null otherwise.
+  mode: text("mode"),
 }, (t) => [index("agent_runs_status").on(t.companyId, t.status)]);
 export const runSteps = sqliteTable("run_steps", {
   id: integer("id").primaryKey({ autoIncrement: true }), runId: text("run_id").notNull(), n: integer("n").notNull(), parentN: integer("parent_n"),

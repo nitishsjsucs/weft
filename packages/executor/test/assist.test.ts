@@ -64,6 +64,8 @@ const fakeTx = (w: World) => {
   };
 };
 const PAYCHECKS = ["pay_2026_10_30:wrk_0026"];
+/** The Inbox without prp_0007's card on it. */
+const OFF_CARD: ScreenMap = { ...screen, items: screen.items.filter((i) => i.entity !== "prp_0007") };
 const KNOWN = ["pay_2026_10_30", "wrk_0026", "wrk_0042", "prp_0007", "ofb_0001", "exp_0007", "run_0003", "thr_0123456789abcdef0123"];
 
 async function call(name: string, args: unknown, opts: { map?: ScreenMap | null; hosted?: boolean } & World = {}) {
@@ -188,9 +190,28 @@ describe("ui.show", () => {
   });
 
   it("shows an existing proposal's approval card, when it exists, with its Inbox card to ring", async () => {
-    expect(await call("ui.show", { intent: "approval.card", params: [{ name: "proposalId", value: "prp_0007" }] }, { proposals: ["prp_0007"] })).toMatchObject({
+    // From a page that does not show that card (here, the Inbox with only other rows).
+    expect(await call("ui.show", { intent: "approval.card", params: [{ name: "proposalId", value: "prp_0007" }] }, { proposals: ["prp_0007"], map: OFF_CARD })).toMatchObject({
       ok: true, data: { intent: "approval.card", params: { proposalId: "prp_0007" }, route: "/app/inbox?proposal=prp_0007", anchor: "inbox-proposal", selectors: ['[data-tour~="inbox-card"][data-proposal-id="prp_0007"]'] },
     });
+    // A card the screen map lists (the Inbox card under the pointer) is not shown again, by approval.card or by
+    // inbox.open: the refusal tells the model to point at it or answer in words, and the run goes on.
+    for (const intent of ["approval.card", "inbox.open"]) {
+      const again = await call("ui.show", { intent, params: [{ name: "proposalId", value: "prp_0007" }] }, { proposals: ["prp_0007"] });
+      expect(again, intent).toMatchObject({ ok: false, code: "ALREADY_ON_SCREEN" });
+    }
+    // The chat's own card on another page (the Agent page lists it by its test id): opening it in the Inbox is a real
+    // move the person asked for, so inbox.open goes ahead; a copy of it in the popover (approval.card) is still refused.
+    const agentPage: ScreenMap = { ...screen, route: "/app/agent", title: "Agent", tab: null, items: [{ n: 1, kind: "card", label: "Approve Ruth Okoro's vacation", entity: "prp_0007", entityKind: "proposal", testid: "agent-approval-card-prp_0007", box: [300, 120, 700, 260] }] };
+    expect(await call("ui.show", { intent: "inbox.open", params: [{ name: "proposalId", value: "prp_0007" }] }, { proposals: ["prp_0007"], map: agentPage })).toMatchObject({ ok: true, data: { intent: "inbox.open" } });
+    expect(await call("ui.show", { intent: "approval.card", params: [{ name: "proposalId", value: "prp_0007" }] }, { proposals: ["prp_0007"], map: agentPage })).toMatchObject({ ok: false, code: "ALREADY_ON_SCREEN" });
+    // A link to the very page the person is on, for a record its map lists, is refused the same way; another page is not.
+    const runPage: ScreenMap = { ...screen, route: "/app/payroll/pay_2026_10_30" };
+    expect(await call("ui.show", { intent: "payroll.open", params: [{ name: "payrollId", value: "pay_2026_10_30" }] }, { map: runPage })).toMatchObject({ ok: false, code: "ALREADY_ON_SCREEN" });
+    expect(await call("ui.show", { intent: "people.open", params: [{ name: "workerId", value: "wrk_0026" }] }, { map: runPage })).toMatchObject({ ok: true });
+    // The summary of a show is code's past-tense line (for progress lines), never the manifest's title.
+    const shown = await call("ui.show", { intent: "approval.card", params: [{ name: "proposalId", value: "prp_0007" }] }, { proposals: ["prp_0007"], map: OFF_CARD });
+    expect(shown).toMatchObject({ ok: true, summary: "Opened the approval card in the Inbox" });
     // That anchor needs the proposal's id, so it is never named on its own.
     expect(await call("ui.point", { target: "#inbox-proposal", label: "Here" })).toMatchObject({ ok: false, code: "UNKNOWN_REFERENCE" });
     expect(await call("ui.steps", { steps: [{ route: "/app/inbox", target: "#inbox-proposal", label: "Here", text: "Here." }] })).toMatchObject({ ok: false, code: "UNKNOWN_REFERENCE" });
@@ -307,7 +328,7 @@ describe("what the review of the cursor assistant found", () => {
 
   it("a proposal's card follows the Inbox's read scope: a manager gets none for a proposal outside their reports", async () => {
     const card = { intent: "approval.card", params: [{ name: "proposalId", value: "prp_0007" }] };
-    expect(await call("ui.show", card, { proposals: ["prp_0007"] })).toMatchObject({ ok: true });
+    expect(await call("ui.show", card, { proposals: ["prp_0007"], map: OFF_CARD })).toMatchObject({ ok: true });
     const manager = { role: "manager", selfWorkerId: "wrk_0004", grants: { company: "view", people: "view", payroll: "none" }, workers: [{ id: "wrk_0042", managerId: "wrk_0001" }] };
     expect(await call("ui.show", card, { proposals: ["prp_0007"], ...manager })).toMatchObject({ ok: false, code: "UNKNOWN_REFERENCE" });
   });

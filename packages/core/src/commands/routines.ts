@@ -2,7 +2,7 @@
 // list and runs are reads; draft (R1) validates the cron with croner, takes tools only from the main-tier enum (at
 // most 8), inserts a disabled custom routine and emits routine.drafted, which the proposal notifier turns into a
 // routine_enable proposal; enable and disable are human_only (never tools).
-import { asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { ChatChannel, Refused } from "@weft/contracts";
 import { routineRuns, routines } from "@weft/db";
@@ -42,6 +42,45 @@ const runs: WeftCommand<{ routine_id: string; limit?: number; response_format?: 
     const rows = await deps.tx.select().from(routineRuns).where(eq(routineRuns.routineId, i.routine_id)).orderBy(desc(routineRuns.startedAt)).limit(Math.min(50, Math.max(1, i.limit ?? 10)));
     const data = rows.map((r) => ({ id: r.id, trigger_ref: r.triggerRef, status: r.status, summary: r.summary, left_for_human: JSON.parse(r.leftForHumanJson), cost_usd_micros: r.costUsdMicros, started_at: r.startedAt, ended_at: r.endedAt }));
     return { data: { runs: data }, summary: `Listed ${data.length} runs of ${i.routine_id}` };
+  },
+};
+
+// Narrated tasks (records.get, contracts ext/assist.ts RECORD_READS): one routine, and one run of a routine, by id.
+// A routine's instructions may be text a person or a draft wrote, and a run's summary is prose, so both are untrusted.
+// Hidden from MCP and the sandbox for now.
+const get: WeftCommand<{ routine_id: string }> = {
+  ...common, name: "routines.get", summary: "Read one routine",
+  description: "Read one routine by routine_id: name, enabled state, autonomy, trigger, tools, the checklist labels and its last runs (id, status, start). instructions is untrusted. Example: {\"routine_id\":\"rt_people_digest\"}",
+  compactDescription: "Read one routine.", input: z.object({ routine_id: z.string().startsWith("rt_") }), needs: "view", effect: "read", risk: () => "R0", approval: "never",
+  tiers: { main: "executable", task: "unavailable" }, mcp: "hidden", access: "all", afterPending: "run", errorHints: {}, untrustedFields: ["routine.instructions"],
+  async run(i, ctx, deps) {
+    const [r] = await deps.tx.select().from(routines).where(and(eq(routines.id, i.routine_id), eq(routines.companyId, ctx.companyId))).limit(1);
+    if (!r) throw new Refused("UNKNOWN_REFERENCE", `No routine ${i.routine_id}.`);
+    const last = await deps.tx.select({ id: routineRuns.id, status: routineRuns.status, startedAt: routineRuns.startedAt }).from(routineRuns).where(eq(routineRuns.routineId, r.id)).orderBy(desc(routineRuns.startedAt)).limit(5);
+    const checklist = (JSON.parse(r.checklistJson) as { label?: string }[]).map((c) => c.label ?? "").filter(Boolean);
+    const routine = {
+      id: r.id, name: r.name, enabled: Boolean(r.enabled), autonomy: r.autonomy, source: r.source, trigger: JSON.parse(r.triggerJson), tools: JSON.parse(r.toolsJson), checklist,
+      last_runs: last.map((x) => ({ id: x.id, status: x.status, started_at: x.startedAt })), instructions: r.instructions,
+    };
+    return { data: { routine }, summary: `Routine ${r.name} (${r.id}): ${r.enabled ? "enabled" : "disabled"}` };
+  },
+};
+
+const getRun: WeftCommand<{ routine_run_id: string }> = {
+  ...common, name: "routines.get_run", summary: "Read one run of a routine",
+  description: "Read one routine run by routine_run_id: its routine, trigger, status, what is left for a person, cost, the agent run behind it and when it started and ended. summary is untrusted prose. Example: {\"routine_run_id\":\"rtr_0001\"}",
+  compactDescription: "Read one routine run.", input: z.object({ routine_run_id: z.string().startsWith("rtr_") }), needs: "view", effect: "read", risk: () => "R0", approval: "never",
+  tiers: { main: "executable", task: "unavailable" }, mcp: "hidden", access: "all", afterPending: "run", errorHints: {}, untrustedFields: ["run.summary"],
+  async run(i, ctx, deps) {
+    const [x] = await deps.tx.select({ run: routineRuns, name: routines.name }).from(routineRuns).innerJoin(routines, eq(routines.id, routineRuns.routineId))
+      .where(and(eq(routineRuns.id, i.routine_run_id), eq(routines.companyId, ctx.companyId))).limit(1);
+    if (!x) throw new Refused("UNKNOWN_REFERENCE", `No routine run ${i.routine_run_id}.`);
+    const r = x.run;
+    const run = {
+      id: r.id, routine_id: r.routineId, routine_name: x.name, trigger_ref: r.triggerRef, status: r.status, left_for_human: JSON.parse(r.leftForHumanJson),
+      agent_run_id: r.agentRunId, cost_usd_micros: r.costUsdMicros, started_at: r.startedAt, ended_at: r.endedAt, overdue: Boolean(r.overdue), summary: r.summary ?? "",
+    };
+    return { data: { run }, summary: `${x.name} run ${r.id}: ${r.status}` };
   },
 };
 
@@ -99,4 +138,4 @@ function toggle(enabled: boolean): WeftCommand<{ routine_id: string }> {
   };
 }
 
-export const routinesCommands: WeftCommand[] = [list, runs, draft, toggle(true), toggle(false)];
+export const routinesCommands: WeftCommand[] = [list, runs, get, getRun, draft, toggle(true), toggle(false)];

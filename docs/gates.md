@@ -5,6 +5,62 @@ The screenshots they describe were retaken at the final wave 3 gate (README "Scr
 [screenshots/](screenshots) now match the README captions, not the ones below. The wave 3 round 2 and final wave 2
 reports moved here on 2026-10-16 with the final wave 3 gate.
 
+## Narrated tasks gate (2026-10-25, branch `cf/assist-explain`)
+
+The cursor assistant's task lane and its explain fix (SPEC 9.13), on the working tree of `cf/assist-explain` from
+`b6f91af`. Scripted provider for every suite; the live gate below is the only model spend. Two client bugs the new
+browser spec found were fixed on the way: Resume after the person took the screen dropped the Inbox finale the
+take-over had left as a chip (it now plays from where the person is), and the focus a pointer's press left on
+Resume, Skip or Show me what happened held the scene's dwell, so the press that asked the task to go on stopped it
+(only a control reached from the keyboard holds it now). Under reduced motion, the offer to watch quietly now shows
+on the first scene while it plays, not only while the run still works.
+
+| Command | Outcome |
+|---|---|
+| `pnpm typecheck` | 18 of 18 tasks; `tsc -p e2e` and `tsc -p e2e/cf` clean |
+| `npx vitest run` (every project, run in three groups) | 343 files passed, 1 skipped; 2,692 tests passed, 8 skipped |
+| `pnpm eval:ci` | 72 of 128 trials, $0, gate passed; `pnpm eval:suite digests --split all`: 110 of 110 worlds reproduce their digest |
+| `pnpm eval:task` | 7 of 7 scenarios pass, $0 (TK-01 to TK-04, QK-01 to QK-03; outside `--split all`) |
+| `lockf /private/tmp/claude-501/weft-e2e.lock pnpm cf:test` | 19 of 19 files, 166 tests passed, 1 skipped |
+| `lockf /private/tmp/claude-501/weft-e2e.lock pnpm e2e` | 76 passed, 1 skipped, 6.2 min (`e2e/gp28-task-presenter.spec.ts`: 8 of 8) |
+| `pnpm lint:prose`, `pnpm lint:brand`, `pnpm brand:overlap` | ok |
+
+### Live gate L7 (`evals/live/l7-assist-task.ts`, gpt-5.6-luna)
+
+A fresh seed and a frozen clock per case, the spend ledger on, the gate capped at $0.25 and each task run at $0.10
+across its segments. Final run on 2026-10-25: every case passes for $0.0038. With the two partial runs before it
+(L7a and L7c for $0.0032, then L7b for $0.0028), the whole gate spent $0.0098 of its $0.25.
+
+| Case | What is checked | Model steps | USD | Time |
+|---|---|---|---|---|
+| L7a explain | "Explain this to me." on a decided time-off card: code reads the card before the first step, one step answers in words from it (who decided, the dates, the balance, the coverage check), no card is shown and no copy is offered | 1 | $0.0004 | answer at 3.5 s |
+| L7b task | With Chat can propose on, "Sort out Lena Brooks's Gristmill Diner meal expense so it is paid with the October 30 payroll": it lists Lena's expenses and the draft pay runs, then files one `expenses.decide` card for exp_0002 and executes nothing; the segment waits with a per-card line and a Next line; a person approves; the task wakes once, reads the expense and the draft pay run again, and ends done with the expense approved and on the October 30 draft | 3, then 2 | $0.0020 | first scene at 4.6 s, waiting at 9.9 s, done 4.5 s after the approval |
+| L7c read-only | The same request with proposing off: it reads (a people search, the expense list, the pay runs), files nothing, ends done, and the answer names the person's own step in Expenses | 3 | $0.0014 | first scene at 3.3 s, done at 8.4 s |
+| L7d where | "Where is the audit log?": the instant resolver | 0 (resolver) | $0 | 10 ms |
+
+Against the estimates in the spec: an explain answer cost $0.0004 and $0.0012 in the two runs (estimate $0.001 to
+$0.002); a whole task of two segments (3 steps, then 2) $0.0020 and $0.0028 (estimate $0.004 to $0.012 for two
+rounds); the read-only task $0.0014 and $0.0020; the first scene came 3.3 to 4.6 s after asking (estimate 2 to 4 s).
+
+What the live runs showed:
+
+- Luna wrote a short why line beside every tool batch, as the task prompt asks, and the first one was grounded. In
+  the first L7b run it then read the expense list in the detailed format, whose business purpose is untrusted text,
+  so the run was tainted (`expenses:needs_review`): no narration was shown for the whole run (a tainted run shows
+  captions only, including lines written before the taint), and its card carried the taint (Approve hidden on
+  copies, the warning on the Inbox card). The final run showed no narration either. That is the rule working as
+  designed, but it means a task that reads expense details plays with captions only. Reading expenses concisely
+  first would keep the why lines; that is a prompt or tool-format choice left for Nitish.
+- The model never asked for approval in words and never said the change happened before reading it: each done
+  answer came after a read of the expense in the woken segment (and, in the first run, an `actions.list` of the
+  decision).
+
+Rows (workerd meter, `apps/cf/test/workerd/engine-real.test.ts`, the scripted provider on the real engine, proposing
+off): one presented task (a change asked at the pointer, one scene, done), with the trace, the step stream and the
+page its scene opens read the way the presenter reads them, cost the slot 664 rows read and 68 written. That is
+inside the spec's estimate for reads (about 1k to 2k a segment) and above it for writes (15 to 40), since the 68
+include the run, its steps and the thread a first question mints; the test fails past 20,000 read or 400 written.
+
 ## Wave 3 round 2 gate (integration tree, before the fixer round)
 
 Fresh clone of the round 2 integration tree on 2026-10-16, ports 4740, 4741 and 4744, scripted provider (the live

@@ -48,3 +48,17 @@ export function routineIdOf(row: Pick<FollowRow, "cacheKey">): string | null {
   const id = row.cacheKey?.split(":")[2] ?? null;
   return id && id.startsWith("rt_") ? id : null;
 }
+
+/** A conversation run as GET /v1/agent/runs?trigger=chat lists it: the viewer's own, with the question asked. */
+export interface TaskRow { id: string; mode?: string; status: string; question: string | null; createdAt: string }
+
+/** Which conversation runs the follower adds: the person's own narrated tasks that still go on, oldest first. */
+export function activeTasks(rows: readonly TaskRow[]): TaskRow[] {
+  return rows.filter((r) => r.mode === "task" && (r.status === "queued" || r.status === "running" || r.status === "waiting")).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+/** The person's own narrated tasks still going on (the conversation list keeps only runs that acted for the viewer). */
+export async function ownActiveTasks(limit = 10): Promise<TaskRow[]> {
+  const page = (await client.get("/v1/agent/runs", { query: { trigger: "chat", limit } })) as { data?: TaskRow[] };
+  return activeTasks(page.data ?? []);
+}

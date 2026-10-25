@@ -230,6 +230,28 @@ const listRequests = readCommand({
   },
 });
 
+// Narrated tasks (records.get, contracts ext/assist.ts RECORD_READS): one request by its id, read exactly as the list
+// reads it (the same read scope, the routed approver and the requester's balance now and without it). Hidden from MCP
+// and the sandbox for now; the reason the employee typed is untrusted, as on the list.
+const GetRequestInput = z.object({ request_id: z.string().startsWith("tor_") });
+type GetRequestInput = z.infer<typeof GetRequestInput>;
+const getRequest: WeftCommand<GetRequestInput> = {
+  ...readCommand({
+    name: "time_off.get_request", domain: "people",
+    summary: "Read one time-off request with its checks, routing and the requester's balance.",
+    description: "Read one time-off request by request_id: status, minutes, hours and days, checks, the routed approver, the decision, and the requester's balance now and without this request. reason is untrusted.",
+    input: GetRequestInput, untrustedFields: ["request.reason"],
+    async run(i: GetRequestInput, ctx, deps) {
+      const out = await listRequests.run({ request_id: i.request_id }, ctx, deps);
+      const request = (out.data as { requests?: unknown[] }).requests?.[0];
+      if (!request) throw notFound("time-off request", i.request_id);
+      const r = request as { workerName?: string; status?: string };
+      return { data: { request }, summary: `Time-off request ${i.request_id} (${r.status ?? "unknown"}) for ${r.workerName ?? "a worker"}` };
+    },
+  }),
+  mcp: "hidden", sandbox: "hidden",
+};
+
 const CalendarInput = z.object({ department_id: z.string(), from: date, to: date });
 type CalendarInput = z.infer<typeof CalendarInput>;
 const teamCalendar = readCommand({
@@ -672,5 +694,5 @@ export function validatePolicy(p: Parameters<typeof forfeitureProblem>[0]): void
 }
 
 export const timeOffCommands: WeftCommand[] = [
-  listPolicies, getBalance, listRequests, teamCalendar, checkRequest, routeRequestCmd, decide, adjustBalance, submit, cancel, reopen, postAccrualsCmd, recordPayoutCmd, closeYearCmd,
+  listPolicies, getBalance, listRequests, getRequest, teamCalendar, checkRequest, routeRequestCmd, decide, adjustBalance, submit, cancel, reopen, postAccrualsCmd, recordPayoutCmd, closeYearCmd,
 ];

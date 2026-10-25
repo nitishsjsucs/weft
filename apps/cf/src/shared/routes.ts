@@ -6,6 +6,8 @@
 // notice, an accepted offer) use the scripted provider while the agent is paused, with the reason in the banner.
 export const MODEL_ADMISSION_ROUTES: readonly RegExp[] = [
   /^\/v1\/agent\/runs$/,
+  // A narrated task's Continue now: it starts the task's next segment (a model step) for the same person.
+  /^\/v1\/agent\/runs\/[^/]+\/continue$/,
   /^\/v1\/portal\/agent\/runs$/,
   /^\/v1\/routines\/draft$/,
   /^\/v1\/routines\/[^/]+\/trigger$/,

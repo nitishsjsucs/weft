@@ -1,6 +1,6 @@
 // The run store (SPEC 6.5): agent_runs and run_steps only. agent_runs.id equals exec_runs.id (the RunAuthority mints
 // the id first and the brain reuses it). Brain writes are single statements under the process write lock.
-import { and, asc, eq, inArray, ne, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
 import { agentRuns, runSteps, routineRuns, type Db } from "@weft/db";
 import { lockedWrite } from "./busy";
 import type { AgentRunRow, RunStepRow, RunStatus, TerminalReason, Usage } from "@weft/contracts";
@@ -23,6 +23,7 @@ function toRow(r: AgentRunSelect): AgentRunRow {
     tainted: Boolean(r.tainted), taintedBy: r.taintedBy, checklist: parse(r.checklistJson, null), budget: parse(r.budgetJson, { steps: 0, usd: 0, minutes: 0 }),
     stepsUsed: r.stepsUsed, requeues: r.requeues, consecutiveErrors: r.consecutiveErrors, costUsdMicros: r.costUsdMicros,
     tokens: parse<Usage>(r.tokensJson, { input: 0, cached: 0, cacheWrite: 0, output: 0, reasoning: 0 }), createdAt: r.createdAt, endedAt: r.endedAt, summary: r.summary,
+    ...(r.mode === "task" ? { mode: "task" as const } : {}),
   };
 }
 
@@ -32,7 +33,7 @@ function toInsert(r: AgentRunRow, onBehalfOf: string | null): AgentRunInsert {
     trigger: r.trigger, attended: r.attended, provider: r.provider, model: r.model, effort: r.effort, cacheKey: r.cacheKey, status: r.status,
     terminalReason: r.terminalReason, tainted: r.tainted, taintedBy: r.taintedBy, checklistJson: str(r.checklist), budgetJson: JSON.stringify(r.budget),
     stepsUsed: r.stepsUsed, requeues: r.requeues, consecutiveErrors: r.consecutiveErrors, costUsdMicros: r.costUsdMicros, tokensJson: JSON.stringify(r.tokens),
-    summary: r.summary, createdAt: r.createdAt, endedAt: r.endedAt,
+    summary: r.summary, createdAt: r.createdAt, endedAt: r.endedAt, mode: r.mode ?? null,
   };
 }
 
@@ -54,6 +55,11 @@ export interface RunStore {
   appendStep(runId: string, step: NewStep): Promise<RunStepRow>;
   steps(runId: string): Promise<RunStepRow[]>;
   runsWithStatus(statuses: RunStatus[]): Promise<AgentRunRow[]>;
+  /**
+   * A narrated task's wake, exactly once (contracts ext/present.ts): queued with requeues `from + 1` only when the run
+   * is still waiting with `from` requeues. A second callback, or one after a restart, finds nothing to change.
+   */
+  casRequeue(id: string, from: number): Promise<boolean>;
   /** Newest first. `threadId` keeps one conversation thread; `trigger` keeps chat runs or everything else (routine and
    * notice runs). Without them the list is every run of the company, as before. */
   listRuns(filter: { companyId?: string; limit?: number; threadId?: string; trigger?: "chat" | "background" }): Promise<AgentRunRow[]>;
@@ -118,6 +124,10 @@ export function createRunStore(db: Db, opts: { wallNow?: () => string; onStep?: 
     async steps(runId) {
       const rows = await db.select().from(runSteps).where(eq(runSteps.runId, runId)).orderBy(asc(runSteps.n));
       return rows.map(toStep);
+    },
+    async casRequeue(id, from) {
+      const res = await lockedWrite(() => db.run(sql`UPDATE agent_runs SET status = 'queued', requeues = ${from + 1} WHERE id = ${id} AND status = 'waiting' AND requeues = ${from}`));
+      return (res as { rowsAffected?: number }).rowsAffected === 1;
     },
     async runsWithStatus(statuses) {
       const rows = await db.select().from(agentRuns).where(inArray(agentRuns.status, statuses));

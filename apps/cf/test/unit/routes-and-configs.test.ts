@@ -16,6 +16,9 @@ describe("route classes", () => {
     for (const p of ["/v1/agent/runs", "/v1/portal/agent/runs", "/v1/routines/draft", "/v1/routines/rt_x/trigger", "/v1/sim/chat/inbound", "/v1/sim/email/inbound"]) expect(isModelAdmission("POST", p)).toBe(true);
     expect(isModelAdmission("GET", "/v1/agent/runs")).toBe(false);
     expect(isModelAdmission("POST", "/v1/agent/runs/run_1/cancel")).toBe(false);
+    // A narrated task's Continue now starts a model step, so it is admitted like a new run.
+    expect(isModelAdmission("POST", "/v1/agent/runs/run_1/continue")).toBe(true);
+    expect(isModelAdmission("POST", "/v1/agent/runs/run_1/continue/x")).toBe(false);
     expect(isModelAdmission("POST", "/v1/sim/notices/deliver")).toBe(false);
   });
 

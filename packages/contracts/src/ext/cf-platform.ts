@@ -163,10 +163,13 @@ export interface WeftPlatform<TDb = unknown> {
 
 /**
  * Admits a run the API starts on its own, with no HTTP request of its own to pass the host's gates: the cursor
- * assistant's handoff to a chat run. The hosted slot supplies it (RL_RUN for the lease's visitor and the rows budget,
- * as at the door for POST /v1/agent/runs); without one (Node) every such run is admitted.
+ * assistant's handoff to a chat run, and a narrated task's next segment after a person decided its cards
+ * (`task_continue`, ext/present.ts; `proposalId` is the decision that woke it, absent for Continue now and the boot
+ * rescan). The hosted slot supplies it (the rows budget, then RL_RUN for the lease's visitor, as at the door for POST
+ * /v1/agent/runs, failing closed); without one (Node) every such run is admitted.
  */
-export type RunAdmission = (input: { kind: "assist_handoff"; fromRunId: string }) => Promise<{ ok: true } | { ok: false; code: string; message: string }>;
+export type RunAdmissionInput = { kind: "assist_handoff"; fromRunId: string } | { kind: "task_continue"; fromRunId: string; proposalId?: string };
+export type RunAdmission = (input: RunAdmissionInput) => Promise<{ ok: true } | { ok: false; code: string; message: string }>;
 
 /** The durable platform supplies every part. */
 export type DurableWeftPlatform<TDb = unknown> = Required<WeftPlatform<TDb>> & { readonly kind: "durable" };

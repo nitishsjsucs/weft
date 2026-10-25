@@ -5,16 +5,18 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { and, desc, eq, inArray } from "drizzle-orm";
-import { CHAT_TOOLS, Forbidden, idInMessage, NotFound, ReportResult, Unauthorized, ValidationError, type ApprovalCardW3, type ExecutorBundle, type HumanSession, type Proposal, type RunStepRow } from "@weft/contracts";
-import { agentRuns, execRuns, notices, offboardingCases, payrollRuns, principals, proposals, routines, runArtifacts, withWriteLock, workers, type Db } from "@weft/db";
-import { assistUntrustedSource, closingShow, createRunStore, summarize, type ChatContextSource, type WeftAgentRuntime } from "@weft/agent";
+import { CHAT_TASK_READ_TOOLS, CHAT_TOOLS, Forbidden, idInMessage, NotFound, ReportResult, TASK_CODE_READS, Unauthorized, ValidationError, type ApprovalCardW3, type ExecutorBundle, type HumanSession, type Proposal, type RunStepRow } from "@weft/contracts";
+import { agentRuns, execRuns, filings, notices, offboardingCases, payrollRuns, principals, proposals, routineRuns, routines, runArtifacts, taxAccounts, withWriteLock, workers, type Db } from "@weft/db";
+import { assistUntrustedSource, closingShow, createRunStore, handoffPageLine, resolveAssist, summarize, type ChatContextSource, type WeftAgentRuntime } from "@weft/agent";
 import { proposalVisible, readScopeFor } from "@weft/core";
 import { approvalCardOf, assistScreenKey, executorInternals, fileRunFiles } from "@weft/executor";
-import { ASSIST_TOOLS, AssistInput, assistKnownRecords, assistRecordIds, cleanAssistInput, SCREEN_LIMITS, type AssistHandoffLink, type AssistRunAccepted, type AssistTraceExtras } from "../../../../packages/contracts/src/ext/assist";
+import { ASSIST_TOOLS, AssistInput, assistKnownRecords, assistRecordIds, checkRoute, cleanAssistInput, SCREEN_LIMITS, type AssistHandoffLink, type AssistRunAccepted, type AssistTraceExtras } from "../../../../packages/contracts/src/ext/assist";
 import { RUN_LONG_POLL_MAX_S } from "../../../../packages/contracts/src/ext/cf-agent";
 import type { RunAdmission } from "../../../../packages/contracts/src/ext/cf-platform";
 import type { Weft, WeftEnv } from "../http/context";
-import { chooseChatTools } from "../agent/chat-allowlist";
+import { chooseChatTools, chooseTaskTools, readsTaskLane } from "../agent/chat-allowlist";
+import { checkScene, filedProposals, needsReplyRun, taskCouldPropose, taskFinale, taskInfo, taskScenes, waitingTaskLine } from "../agent/tasks";
+import { sceneFor, type SceneStep } from "../../../../packages/contracts/src/ext/present";
 import { sse } from "../http/sse";
 import { stubRoutes } from "../http/stub";
 import { createMemoryRecall } from "../memory/recall";
@@ -81,7 +83,10 @@ export function createChatContextSource(db: Db, deps: ChatContextDeps = {}): Cha
       const byState = new Map<string, number>();
       for (const w of active) byState.set(w.state ?? "none", (byState.get(w.state ?? "none") ?? 0) + 1);
       const drafts = await db.select().from(payrollRuns).where(and(eq(payrollRuns.companyId, companyId), eq(payrollRuns.status, "draft")));
-      const open = await db.select().from(proposals).where(and(eq(proposals.companyId, companyId), eq(proposals.status, "pending"))).orderBy(desc(proposals.createdAt));
+      // The open-loops board reads only what this person's own Inbox shows them (proposalVisible, as GET /v1/proposals).
+      const viewerScope = await readScopeFor(db, companyId, run?.onBehalfOf ?? null);
+      const open = (await db.select().from(proposals).where(and(eq(proposals.companyId, companyId), eq(proposals.status, "pending"))).orderBy(desc(proposals.createdAt)))
+        .filter((p) => proposalVisible(viewerScope, p));
       const openNotices = await db.select({ id: notices.id, kind: notices.kind, respondBy: notices.respondBy }).from(notices).where(and(eq(notices.companyId, companyId), inArray(notices.status, ["new", "in_review", "proposed"])));
       const summary = [
         `active headcount ${active.length} (${[...byState.entries()].sort().map(([k, v]) => `${k} ${v}`).join(", ")})`,
@@ -94,15 +99,17 @@ export function createChatContextSource(db: Db, deps: ChatContextDeps = {}): Cha
         grants: who ? (JSON.parse(who.grantsJson) as Record<string, string>) : {},
         companySummary: summary,
         openLoops: open.slice(0, 20).map((p) => ({ id: p.id, title: p.headline, owner: p.onBehalfOf ?? "people ops", due: p.expiresAt })),
+        waitingTask: await waitingTaskLine(db, { companyId, runId }).catch(() => null),
       };
     },
     async channels() { return ["#general", "#new-hires", "#payroll", "#people-ops"]; },
     recall: createMemoryRecall(db),   // wave 2 (w2-memory); "" until that track lands recall
     earlier: (input) => earlierTurns(db, input),   // the Agent page's conversation threads (agent/threads.ts)
     lastRequest: (input) => lastRequest(db, input),   // a cursor assistant choice continues the request before it
-    // The cursor assistant's handoff: an ordinary chat run for the person the assist run acted for, with the chat
-    // tools code picks for the question (proposals only when Chat can propose is on), the same caps, in the same
-    // thread, tainted when the assist run was. It gains no power the person's own chat question would not have.
+    // The cursor assistant's handoff: a narrated task (a chat run in mode task) for the person the assist run acted
+    // for, with the task tools code picks for the question (proposals only when Chat can propose is on), the same
+    // caps, in the same thread, tainted when the assist run was. It gains no power the person's own chat question would
+    // not have; the executor's allowlist adds only the reads code dispatches itself (the brief, the cards it filed).
     ...(deps.executor ? { handoff: async (input, start) => {
       const [er] = await db.select({ onBehalfOf: execRuns.onBehalfOf, companyId: execRuns.companyId, surface: execRuns.surface }).from(execRuns).where(eq(execRuns.id, input.fromRunId)).limit(1);
       if (!er?.onBehalfOf) return null;
@@ -112,14 +119,25 @@ export function createChatContextSource(db: Db, deps: ChatContextDeps = {}): Cha
       // a second guard) stays an MCP run, which never gets the act list, as the same key's own chat question would not.
       const mcp = er.surface === "mcp";
       const session: HumanSession = { principalId: er.onBehalfOf, companyId: er.companyId, via: mcp ? "api_key" : "ui", keyScope: mcp ? "mcp" : null };
-      const choice = await chooseChatTools({ db, registry: deps.executor!.registry, liveProvider: deps.liveProvider?.() === true }, session, input.question);
-      const allowlist = choice.allowlist ?? [...CHAT_TOOLS];
-      const handle = await deps.executor!.runs.openChatRun(session, { threadId: input.threadId, surface: mcp ? "mcp" : "human_ui", allowlist });
+      // Act mode comes from code only: the person's words (chooseTaskTools reads them) or the resolver's change words
+      // (a forced handoff with reason change). A model's ui.handoff reason never widens the task's power.
+      const choice = await chooseTaskTools({ db, registry: deps.executor!.registry, liveProvider: deps.liveProvider?.() === true }, session, input.question, { change: input.forced === true && input.reason === "change" });
+      const allowlist = choice.allowlist ?? [...CHAT_TASK_READ_TOOLS];
+      const handle = await deps.executor!.runs.openChatRun(session, { threadId: input.threadId, surface: mcp ? "mcp" : "human_ui", allowlist: withCodeReads(deps.executor!.registry, allowlist) });
       if (input.taintedBy) await executorInternals(deps.executor as ExecutorBundle)?.taintRun(handle.runId, `run:${input.fromRunId}`);
-      await start(handle, choice.allowlist ?? null);
+      await start(handle, choice.allowlist ?? null, { canPropose: choice.mode === "act" });
       return handle.runId;
     } } satisfies Pick<ChatContextSource, "handoff"> : {}),
   };
+}
+
+/**
+ * A task run's executor allowlist: the tools the model is offered plus the reads code dispatches itself (the decision
+ * brief, the cards a batch filed; contracts wave3.ts TASK_CODE_READS), each only when registered. The model is never
+ * offered them (the loop dispatches only offered names), and the run's tool cap applies to what it is offered.
+ */
+function withCodeReads(registry: { get?: (n: string) => unknown } | undefined, allowlist: readonly string[]): string[] {
+  return [...allowlist, ...TASK_CODE_READS.filter((n) => !allowlist.includes(n) && (!registry?.get || registry.get(n)))];
 }
 
 /** The shape both thread minters give (newThreadId here and on the Agent page): hex only, so it spells no words. */
@@ -142,6 +160,10 @@ async function knownAssistRecords(db: Db, companyId: string, principalId: string
   await look("run_", (xs) => db.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.companyId, companyId), inArray(agentRuns.id, xs))));
   await look("rt_", (xs) => db.select({ id: routines.id }).from(routines).where(and(eq(routines.companyId, companyId), inArray(routines.id, xs))));
   await look("ofb_", (xs) => db.select({ id: offboardingCases.id }).from(offboardingCases).where(and(eq(offboardingCases.companyId, companyId), inArray(offboardingCases.id, xs))));
+  // The narrated task's record links whose ids take letters (a routine run, a filing, a tax account).
+  await look("rtr_", (xs) => db.select({ id: routineRuns.id }).from(routineRuns).innerJoin(routines, eq(routines.id, routineRuns.routineId)).where(and(eq(routines.companyId, companyId), inArray(routineRuns.id, xs))));
+  await look("fil_", (xs) => db.select({ id: filings.id }).from(filings).innerJoin(taxAccounts, eq(taxAccounts.id, filings.taxAccountId)).where(and(eq(taxAccounts.companyId, companyId), inArray(filings.id, xs))));
+  await look("txa_", (xs) => db.select({ id: taxAccounts.id }).from(taxAccounts).where(and(eq(taxAccounts.companyId, companyId), inArray(taxAccounts.id, xs))));
   await look("thr_", async (xs) => {
     const minted = xs.filter((x) => MINTED_THREAD_RE.test(x));
     if (!minted.length) return [];
@@ -208,6 +230,34 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
       // Every exchange is a conversation (Open in Agent shows it; a handoff and a choice continue it): one is minted
       // when the client sends none, exactly as the Agent page mints them.
       const threadId = body.threadId ?? newThreadId();
+      // The lane, chosen by code (contracts ext/present.ts): the instant resolver first (no model, no cost); then a
+      // whole job, or a change the resolver reads that is also an action request, opens a narrated task directly (one
+      // admission, no assist step), never a where, how or decision question (readsTaskLane); a reply to a task that
+      // ended on a question continues it unless the resolver answers the reply itself; anything else is an assist run.
+      const instant = resolveAssist(body.text, input, hosted);
+      const resolverFree = !instant || instant.via === "handoff";
+      const continues = body.threadId && resolverFree ? await needsReplyRun(weft.db, { companyId: session.companyId, threadId: body.threadId, principalId: session.principalId }) : null;
+      if (continues || (resolverFree && readsTaskLane(body.text, instant?.via === "handoff"))) {
+        // A reply continues a task with the power that task had (proposing only when it could propose, or when the
+        // reply's own words ask for a change), however short the answer to its question is.
+        const earlierCouldPropose = continues ? await taskCouldPropose(weft.db, continues) : false;
+        const choice = await chooseTaskTools({ db: weft.db, registry: weft.executor.registry, liveProvider: weft.provider?.live === true }, session, body.text, { change: instant?.via === "handoff" || earlierCouldPropose });
+        const tools = choice.allowlist ?? [...CHAT_TASK_READ_TOOLS];
+        const handle = await weft.executor.runs.openChatRun(session, { threadId, surface: "human_ui", allowlist: withCodeReads(registry, tools) });
+        // The page's untrusted text taints the task exactly as it would the assist run (screen:*).
+        const untrusted = assistUntrustedSource(input);
+        if (untrusted) await executorInternals(weft.executor)?.taintRun(handle.runId, untrusted);
+        const page = handoffPageLine({
+          route: input.screen.route, under: input.cursor.under ? { entity: input.cursor.under.entity, kind: input.cursor.under.kind } : null,
+          recordIds: [...new Set(input.records.flatMap((r) => r.rows.map((x) => x.id)))].slice(0, 20),
+        });
+        await weft.agent.startChat(handle, {
+          text: body.text, recipe: "chat", pageContext: page, ...(choice.allowlist ? { allowlist: tools } : {}), threadId,
+          task: { canPropose: choice.mode === "act", ...(continues ? { continuesRunId: continues } : {}) },
+        });
+        const accepted: AssistRunAccepted = { runId: handle.runId, chatMode: "assist", threadId, lane: "task" };
+        return c.json(accepted, 202);
+      }
       const handle = await weft.executor.runs.openChatRun(session, { threadId, surface: "human_ui", allowlist });
       const files = weft.runFiles ?? fileRunFiles(weft.dataDir);
       const screenKey = assistScreenKey(session.companyId, handle.runId);
@@ -222,8 +272,20 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
         await withWriteLock(() => files.removePrefix(screenKey)).catch(() => undefined);
         throw err;
       }
-      const accepted: AssistRunAccepted = { runId: handle.runId, chatMode: "assist", threadId };
+      const accepted: AssistRunAccepted = { runId: handle.runId, chatMode: "assist", threadId, lane: "assist" };
       return c.json(accepted, 202);
+    }
+    // A reply in a thread whose last turn was a task that ended on a question continues that task (spec 8.6): a
+    // narrated task whose first step is the earlier task's brief. The Agent page's own lane; no other chat run changes.
+    const continues = body.threadId ? await needsReplyRun(weft.db, { companyId: session.companyId, threadId: body.threadId, principalId: session.principalId }) : null;
+    if (continues && session.via === "ui" && session.keyScope === null) {
+      const registry = weft.executor.registry as { get?: (n: string) => unknown } | undefined;
+      // The continued task keeps the power it had: proposing only when it could, or when the reply asks for a change.
+      const choice = await chooseTaskTools({ db: weft.db, registry: weft.executor.registry, liveProvider: weft.provider?.live === true }, session, body.text, { change: await taskCouldPropose(weft.db, continues) });
+      const tools = choice.allowlist ?? [...CHAT_TASK_READ_TOOLS];
+      const handle = await weft.executor.runs.openChatRun(session, { threadId: body.threadId!, surface: "human_ui", allowlist: withCodeReads(registry, tools) });
+      await weft.agent.startChat(handle, { text: body.text, recipe: "chat", pageContext: body.pageContext ?? null, ...(choice.allowlist ? { allowlist: tools } : {}), threadId: body.threadId!, task: { canPropose: choice.mode === "act", continuesRunId: continues } });
+      return c.json({ runId: handle.runId, chatMode: choice.mode, threadId: body.threadId, lane: "task" }, 202);
     }
     // Harness 5.3 wave 3 amendment: code picks the chat tools (reads, or proposals when the setting is on and the
     // request reads as an action). With no registry wired (route tests), the wave 1 list stays.
@@ -291,12 +353,16 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
     const run = await getRun(id, c);
     const steps = await store.steps(id);
     const filed = await weft.db.select().from(proposals).where(eq(proposals.proposerRunId, id)).orderBy(desc(proposals.createdAt));
+    const setup = steps.find((s) => s.kind === "context" && (s.result as { pack?: boolean } | null)?.pack)?.result as { promptKind?: string; mode?: string; brief?: { onScreen?: string[] } } | undefined;
+    // A card the request's screen map already had on the page is never offered again as a copy (the popover rings the
+    // card on the page instead).
+    const onScreen = new Set(setup?.brief?.onScreen ?? []);
     // An assist run that showed an existing proposal's approval card (ui.show approval.card) gets that card too, built
     // from the stored preview like every card, so the person can decide it from the popover.
     const shown = [...new Set(steps.flatMap((s) => {
       const d = (s.result as { outcome?: { ok?: boolean; data?: { intent?: string; params?: { proposalId?: string } } } } | null)?.outcome;
       return s.kind === "tool_call" && s.toolName === "ui__show" && d?.ok && d.data?.intent === "approval.card" && d.data.params?.proposalId ? [d.data.params.proposalId] : [];
-    }))].filter((p) => !filed.some((f) => f.id === p));
+    }))].filter((p) => !filed.some((f) => f.id === p) && !onScreen.has(p));
     // Only those the viewer could read in their own Inbox (the proposals routes' rule): the executor refuses the card
     // for a proposal outside a narrowed person's scope, and a run recorded before that, or a proposal whose subject
     // moved out of their reports since, is narrowed here as well.
@@ -318,19 +384,66 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
     const handoff: AssistHandoffLink | null = handedTo || from ? { to: handedTo?.to ?? null, from: from?.runId ?? null, reason: (handedTo?.reason ?? from?.reason ?? null) as AssistHandoffLink["reason"], forced: handedTo?.forced ?? null } : null;
     // The closing show is for the cursor assistant only: a finished assist run (not one that handed off) and the chat
     // run a handoff started. The side panel and the Agent page get none.
-    const assistRun = (steps.find((s) => s.kind === "context" && (s.result as { pack?: boolean } | null)?.pack)?.result as { promptKind?: string } | undefined)?.promptKind === "assist";
-    const closing = run.trigger === "chat" && (assistRun || from) && TERMINAL.has(run.status) && run.terminalReason !== "HANDED_OFF" ? closingShow(steps, run.summary, { hosted: !!weft.platform?.world }) : null;
-    const extras: AssistTraceExtras = { handoff, closing };
+    const assistRun = setup?.promptKind === "assist";
+    const taskRun = run.mode === "task" || setup?.mode === "task";
+    const hosted = !!weft.platform?.world;
+    // A narrated task (contracts ext/present.ts): its scenes, checked for this viewer, its Inbox finale while it waits,
+    // and its state words. Its cards are the finale's, so the closing show offers no proposal chip of its own.
+    let taskExtras: Pick<AssistTraceExtras, "scenes" | "finale" | "task"> = {};
+    let finaleAnswer: string | null = null;
+    let needsReply = false;
+    if (taskRun) {
+      const filedAsc = await filedProposals(weft.db, id);
+      const viewerId = c.var.session?.principalId ?? null;
+      const scenes = await taskScenes({ db: weft.db, executor: weft.executor, runId: id, companyId: run.companyId, viewerId, steps: redactSafe(weft, steps), tainted: run.tainted, hosted, filed: filedAsc });
+      const finale = await taskFinale(weft.db, { run, steps, filed: filedAsc, viewerId });
+      const task = taskInfo(run, steps, filedAsc);
+      taskExtras = { scenes, finale, task };
+      finaleAnswer = finale?.answer ?? null;
+      needsReply = task.state === "needs_reply";
+    }
+    const closingOf = () => {
+      // No "Show me" chip for what the person is already looking at: the record under the pointer, the page's record.
+      const brief = (setup as { brief?: { route?: string; under?: { entity: string } | null } } | undefined)?.brief;
+      const page = brief?.route ? checkRoute(brief.route, { hosted }) : null;
+      const here = new Set<string>([...(brief?.under?.entity ? [brief.under.entity] : []), ...(page?.ok ? page.ids : [])]);
+      const cl = closingShow(steps, finaleAnswer ?? run.summary, { hosted, here });
+      return taskRun ? { ...cl, proposals: [], ...(needsReply ? { needsReply: true } : {}) } : cl;
+    };
+    const closing = run.trigger === "chat" && (assistRun || from || taskRun) && TERMINAL.has(run.status) && run.terminalReason !== "HANDED_OFF" ? closingOf() : null;
+    const extras: AssistTraceExtras = { handoff, closing, cardsFiled: filed.map((f) => f.id), cardsShown: extra.map((p) => p.id), ...taskExtras };
     return c.json(redactSafe(weft, { run, steps, proposals: props, cards, actions, children: [], summary: summarize(steps), queuePosition: runtime.queue?.position(id) ?? null, ...extras }));
   });
 
   r.get("/v1/agent/runs/:id/events", async (c) => {
     const id = c.req.param("id");
-    await getRun(id, c);
-    return sse<RunStepRow | { status: string }>(c, (send, close) => {
+    const first = await getRun(id, c);
+    const viewerId = c.var.session?.principalId ?? null;
+    const hosted = !!weft.platform?.world;
+    // A narrated task's step frames carry their scene (contracts ext/present.ts), derived after the redactor and
+    // checked for this viewer. Every other run's frames are the step rows exactly as before.
+    let taskRun = first.mode === "task";
+    const seenSteps: RunStepRow[] = [];
+    const sceneOf = async (s: RunStepRow) => {
+      if (!taskRun || s.kind !== "tool_call") return null;
+      const segment = seenSteps.filter((x) => x.stage === "terminal").length;
+      const narrations = new Map<number, number>();
+      if (!(await store.getRun(id))?.tainted) {
+        for (const x of seenSteps) {
+          const r = x.result as { narration?: unknown; grounded?: unknown } | null;
+          if (x.kind === "verify" && x.parentN != null && typeof r?.narration === "string" && r.grounded === true) narrations.set(x.parentN, x.n);
+        }
+      }
+      const pid = s.outcome?.startsWith("pending:") ? s.outcome.slice("pending:".length) : null;
+      const [p] = pid ? await weft.db.select({ subjectRef: proposals.subjectRef, headline: proposals.headline }).from(proposals).where(eq(proposals.id, pid)).limit(1) : [];
+      const scene = sceneFor(s as SceneStep, { runId: id, hosted, segment, narrations, ...(pid && p ? { proposals: { [pid]: p } } : {}) });
+      return scene ? checkScene(weft.executor, first.companyId, viewerId, scene) : null;
+    };
+    return sse<RunStepRow | (RunStepRow & { scene?: unknown }) | { status: string }>(c, (send, close) => {
       let live = true;
       let finished = false;
       const seen = new Set<number>();
+      let chain: Promise<void> = Promise.resolve();
       // The status event is written before the stream closes; closing on the next tick lets the write flush.
       const finish = (status: string) => {
         if (finished) return;
@@ -342,12 +455,26 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
         if (!live || seen.has(s.n)) return;
         seen.add(s.n);
         // Model call args are stored raw by the loop, so every streamed step goes through the redactor (harness 9).
-        send("step", redactSafe(weft, s));
-        if (s.stage === "terminal") void store.getRun(id).then((row) => { if (row && TERMINAL.has(row.status)) finish(row.status); }).catch(() => undefined);
+        const red = redactSafe(weft, s);
+        if (s.kind === "context" && (s.result as { mode?: string } | null)?.mode === "task") taskRun = true;
+        if (!taskRun) {
+          send("step", red);
+          if (s.stage === "terminal") void store.getRun(id).then((row) => { if (row && TERMINAL.has(row.status)) finish(row.status); }).catch(() => undefined);
+          return;
+        }
+        // A task's frames go out in step order, each with its scene once it is derived.
+        chain = chain.then(async () => {
+          const scene = await sceneOf(red).catch(() => null);
+          seenSteps.push(red);
+          if (!live) return;
+          send("step", scene ? { ...red, scene } : red);
+          if (s.stage === "terminal") { const row = await store.getRun(id); if (row && TERMINAL.has(row.status)) finish(row.status); }
+        }).catch(() => undefined);
       };
       const stop = weft.agent.subscribe(id, forward);
       void (async () => {
         for (const s of await store.steps(id)) forward(s);
+        await chain;
         const row = await store.getRun(id);
         if (row && TERMINAL.has(row.status) && (runtime.queue?.position(id) ?? null) === null) finish(row.status);
       })().catch(() => undefined);
@@ -360,6 +487,25 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
     await getRun(id);
     await weft.agent.cancel(id);
     return c.json(await getRun(id));
+  });
+
+  // A narrated task's Continue now (contracts ext/present.ts): the same person only (anyone else gets NotFound, as for
+  // a run that is not theirs), from the app only (the route is ui_only). It wakes a waiting task even with cards still
+  // pending, through the same checks and admission as a decision wake, and never decides a card.
+  r.post("/v1/agent/runs/:id/continue", async (c) => {
+    const s = c.get("session");
+    if (!s) throw new Unauthorized();
+    if (s.via !== "ui" || s.keyScope !== null) throw new Forbidden("UI_SESSION_REQUIRED", { code: "UI_SESSION_REQUIRED" });
+    const id = c.req.param("id");
+    const run = await getRun(id);
+    const [er] = await weft.db.select({ onBehalfOf: execRuns.onBehalfOf }).from(execRuns).where(eq(execRuns.id, id)).limit(1);
+    if (!er || er.onBehalfOf !== s.principalId || run.companyId !== s.companyId) throw new NotFound(`No agent run ${idInMessage(id)}`);
+    const steps = await store.steps(id);
+    const task = run.mode === "task" || (steps.find((x) => x.kind === "context" && (x.result as { pack?: boolean } | null)?.pack)?.result as { mode?: string } | undefined)?.mode === "task";
+    if (!task) throw new ValidationError("Only a task continues; this run is not one");
+    if (run.status !== "waiting") throw new ValidationError(`${id} is ${run.status}, not waiting`);
+    const outcome = weft.tasks ? await weft.tasks.continueNow(id) : "ignored";
+    return c.json({ outcome, run: await getRun(id) });
   });
 
   r.get("/v1/agent/costs", async (c) => {
@@ -398,6 +544,6 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
 
   return stubRoutes(r, "agent", [
     "POST /v1/agent/runs", "GET /v1/agent/runs", "GET /v1/agent/runs/:id", "GET /v1/agent/runs/:id/trace", "GET /v1/agent/runs/:id/events",
-    "POST /v1/agent/runs/:id/cancel", "GET /v1/agent/costs", "GET /v1/agent/runs/:id/artifacts/:ref",
+    "POST /v1/agent/runs/:id/cancel", "GET /v1/agent/costs", "GET /v1/agent/runs/:id/artifacts/:ref", "POST /v1/agent/runs/:id/continue",
   ]);
 }

@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { oneOf, useUrlState } from "@/lib/url-state";
+import { useLinkedRecord } from "../linked-record";
 import { PAGE_TABS } from "../../../../../../packages/contracts/src/ext/assist";
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { CircleCheck, CircleDashed, CircleSlash } from "lucide-react";
@@ -48,7 +49,7 @@ function PeopleTable({ data }: { data: Worker[] }) {
           {table.getRowModel().rows.map((r) => {
             const w = r.original;
             return (
-              <TR key={r.id} data-testid={`people-row-${w.id}`} data-entity={w.id} data-entity-kind="worker" className="hover:bg-gray-2">
+              <TR key={r.id} data-testid={`people-row-${w.id}`} data-entity={w.id} data-entity-id={w.id} data-entity-kind="worker" className="hover:bg-gray-2">
                 {r.getAllCells().map((cell) =>
                   cell.column.id === "displayName" ? (
                     <TD key={cell.id}>
@@ -89,7 +90,7 @@ function OfferCard({ o }: { o: Offer }) {
     if (runId) agent.watch(runId, `New hire readiness: ${o.candidateFirst} ${o.candidateLast}`);
   };
   return (
-    <Card data-entity={o.id} data-entity-kind="offer" className="flex flex-col gap-3 p-4 tablet:flex-row tablet:items-center">
+    <Card data-entity={o.id} data-entity-id={o.id} data-entity-kind="offer" className="flex flex-col gap-3 p-4 tablet:flex-row tablet:items-center">
       <div className="min-w-0 flex-1">
         <div className="text-3 font-medium"><CandidateName first={o.candidateFirst} last={o.candidateLast} /></div>
         <div className="text-[13px] text-gray-11">{o.title} · {deptName(o.departmentId)} · work state {o.workState}{base ? ` · ${base} a year` : ""} · starts {fmtDate(o.startDate, { month: "short", day: "numeric", year: "numeric" })}</div>
@@ -116,6 +117,8 @@ export function PeopleView() {
   const data = useMemo(() => (workers.data?.data ?? []).filter((w) => !q || `${w.displayName} ${w.title} ${w.workState}`.toLowerCase().includes(q.toLowerCase())), [workers.data, q]);
   const err = workers.error ?? offers.error;
   const [tabParam, setTabParam] = useUrlState("tab", oneOf(PAGE_TABS.people));
+  // An offer the link names (?tab=offers&offer=offr_...) is scrolled to and ringed once its card renders.
+  useLinkedRecord("offer", /^offr_[0-9]{4,6}$/);
   return (
     <div className="mx-auto w-full max-w-[1100px] px-4 py-6 tablet:px-8 tablet:py-8">
       <PageHeader title="People" subtitle="Everyone at Larkspur Robotics." />
@@ -324,7 +327,7 @@ export function PersonView({ id }: { id: string }) {
   );
   return (
     <div className="mx-auto w-full max-w-[1000px] px-4 py-6 tablet:px-8 tablet:py-8">
-      <PageHeader title={p.displayName} subtitle={`${p.title} · ${d.department ?? deptName(p.departmentId)}${d.workplace ? ` · ${d.workplace}` : ""}`} meta={<span className="flex items-center gap-3"><span className={`text-2 font-medium capitalize ${STATUS_CLASS[p.status]}`}>{p.status}</span><PersonActions workerId={p.id} status={p.status} /></span>} />
+      <PageHeader entityId={p.id} title={p.displayName} subtitle={`${p.title} · ${d.department ?? deptName(p.departmentId)}${d.workplace ? ` · ${d.workplace}` : ""}`} meta={<span className="flex items-center gap-3"><span className={`text-2 font-medium capitalize ${STATUS_CLASS[p.status]}`}>{p.status}</span><PersonActions workerId={p.id} status={p.status} /></span>} />
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="mb-4 overflow-x-auto [&>button]:px-2" data-tour="person-tabs">
           <TabsTrigger value="profile">Profile</TabsTrigger>

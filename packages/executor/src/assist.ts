@@ -7,10 +7,10 @@
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { ID_SHAPE, idPrefixOf, Refused } from "@weft/contracts";
-import { expenses, inScope, proposalVisible, readScopeOf, viewerIdOf, type ReadScope, type WeftCommand } from "@weft/core";
+import { auditRowVisible, commandDomain, expenses, inScope, proposalVisible, readScopeOf, viewerIdOf, type ReadScope, type WeftCommand } from "@weft/core";
 import { principals, proposals, type DbTx } from "@weft/db";
 import {
-  anchorOn, ASSIST_ANCHORS, ASSIST_NAV, ASSIST_RECORD_ROUTES, ASSIST_SCREEN_FILE, ASSIST_SHOW_ACTIONS, checkIntent, checkRoute, fillSelectors, HandoffArgs, NavigateArgs, parseTarget, PointArgs, readsMutating,
+  anchorOn, ASSIST_ANCHORS, ASSIST_COPY, ASSIST_NAV, ASSIST_RECORD_ROUTES, ASSIST_SCREEN_FILE, ASSIST_SHOW_ACTIONS, checkIntent, checkRoute, fillSelectors, HandoffArgs, NavigateArgs, parseTarget, PointArgs, readsMutating,
   hintName, patternDomain, queryNeedProblem, routeDomains, routePattern, SayArgs, ScreenMap, shortLabel, ShowArgs, showRefusal, splitRoute, stepRefusal, StepsArgs, viewParamProblem, type AssistAnchor, type AssistEffect, type AssistShowAction, type AssistTarget, type ScreenItem, type WalkStepEffect,
 } from "../../contracts/src/ext/assist";
 import { NODE_HOSTED, type Engine } from "./engine";
@@ -129,6 +129,36 @@ const ROUTE_REFS: Readonly<Record<string, { domain: keyof Grants | null; exists:
       return runs.length > 0 && (!v.id || runs.every((r) => r.who === v.id));
     },
   },
+  // The narrated task's record links (contracts ext/present.ts recordRoute), each as its own read narrows it: a
+  // time-off request for the requester's managers and its routed approver, a document for its worker's managers, an
+  // audit entry when its row is one the person may read in words, a filing on the Taxes page.
+  tor_: {
+    domain: "people",
+    exists: async (tx, c, id, v, scope) => {
+      const row = await one<{ workerId: string; approver: string | null }>(tx, sql`SELECT worker_id AS workerId, approver_principal_id AS approver FROM time_off_requests WHERE id = ${id} AND company_id = ${c} LIMIT 1`);
+      const sc = await scope();
+      return !!row && (!sc || inScope(sc, row.workerId) || (!!v.id && row.approver === v.id));
+    },
+  },
+  doc_: {
+    domain: "people",
+    exists: async (tx, c, id, _v, scope) => {
+      const row = await one<{ workerId: string | null }>(tx, sql`SELECT worker_id AS workerId FROM documents WHERE id = ${id} AND company_id = ${c} LIMIT 1`);
+      return !!row && inScope(await scope(), row.workerId);
+    },
+  },
+  act_: {
+    domain: "company",
+    exists: async (tx, _c, id, _v, scope) => {
+      const row = await one<{ command: string; argsJson: string; summary: string }>(tx, sql`SELECT command, args_json AS argsJson, summary FROM actions WHERE action_id = ${id} LIMIT 1`);
+      const sc = await scope();
+      return !!row && (!sc || auditRowVisible(sc, commandDomain, { command: row.command, argsJson: row.argsJson, text: row.summary }));
+    },
+  },
+  fil_: {
+    domain: "tax",
+    exists: async (tx, c, id) => !!(await one<{ id: string }>(tx, sql`SELECT f.id AS id FROM filings f JOIN tax_accounts t ON t.id = f.tax_account_id WHERE f.id = ${id} AND t.company_id = ${c} LIMIT 1`)),
+  },
 };
 
 /**
@@ -224,12 +254,66 @@ function anyRouteAnchor(token: string, hosted: boolean): AssistAnchor | null {
   return a && a.routes.some((r) => anchorOn(token, r, { hosted })) ? a : null;
 }
 
+/** The records the request's screen map shows (its items' entities, a composite paycheck id as both of its parts). */
+export function screenEntities(screen: ScreenMap): Set<string> {
+  const out = new Set<string>();
+  for (const i of screen.items) for (const part of (i.entity ?? "").split(":")) if (part) out.add(part);
+  return out;
+}
+
+/**
+ * Why a show intent would copy what is already on the page, or null: the approval card of a proposal the screen map
+ * lists (on any page: it would copy the card into the popover), the Inbox link to one while the person is on the
+ * Inbox already (elsewhere, the chat's own card on the Agent page or in the panel, opening the Inbox is a real move),
+ * or a link to the very page the person is on whose record the map lists.
+ */
+export function onScreen(screen: ScreenMap, intent: string, params: Readonly<Record<string, string>>, route: string | null, hosted: boolean): string | null {
+  const visible = screenEntities(screen);
+  const onInbox = (screen.route.split(/[?#]/)[0] ?? "").replace(/\/+$/, "") === "/app/inbox";
+  if (params.proposalId && visible.has(params.proposalId) && (intent === "approval.card" || (intent === "inbox.open" && onInbox))) return `The card of ${params.proposalId}`;
+  if (!route) return null;
+  const here = checkRoute(screen.route, { hosted });
+  const there = checkRoute(route, { hosted });
+  if (!here.ok || !there.ok || here.route !== there.route) return null;
+  const id = Object.values(params).find((v) => visible.has(v));
+  return id ? `The record ${id}` : null;
+}
+
+/** What a show intent did, in the past tense: for progress lines and traces only. */
+function intentShownLine(intent: string, route: string | null): string {
+  if (intent === "approval.card") return "Opened the approval card in the Inbox";
+  if (intent === "inbox.open") return "Opened the proposal in the Inbox";
+  if (intent === "tab.select") return "Switched the tab";
+  if (intent === "section.expand") return "Expanded the section";
+  if (intent === "section.collapse") return "Collapsed the section";
+  if (intent === "list.filter") return "Filtered the list";
+  if (intent === "scroll.to") return "Scrolled to it";
+  return route ? `Opened ${navLabel(route)}` : "Showed it on the page";
+}
+
+/**
+ * Whether a narrated task's scene may open `route` for `viewerId` (contracts ext/present.ts; the SSE route and the
+ * trace call it): the route is in the nav registry, the viewer's grants open its page, and every record it names
+ * exists and is theirs to read (the checks ui.navigate runs, with proposalVisible for a proposal).
+ */
+export async function checkSceneRoute(e: Engine, input: { companyId: string; viewerId: string | null; route: string }): Promise<boolean> {
+  const hosted = hostedOf(e);
+  const r = checkRoute(input.route, { hosted });
+  if (!r.ok || !input.viewerId) return false;
+  const ctx = { companyId: input.companyId, principal: { id: input.viewerId, kind: "human" as const, role: null }, onBehalfOf: input.viewerId } as unknown as Ctx;
+  try {
+    await routeClosed(e.db as unknown as DbTx, ctx, r.route, hosted, navLabel(r.route));
+    await routeRecordsExist(e.db as unknown as DbTx, ctx, r, r.route);
+    return true;
+  } catch { return false; }
+}
+
 export function assistCommands(e: Engine): WeftCommand[] {
   const point: WeftCommand<z.infer<typeof PointArgs>> = {
     ...base, name: "ui.point", summary: "Point at an element on the person's screen",
-    description: "Glide the assistant's pointer to an element and ring it with a two to four word label. target is @<n> from the screen map or #<anchor> of this page. Writes nothing. Example: { \"target\": \"@12\", \"label\": \"Approve here\" }",
+    description: "Glide the assistant's pointer to an element and ring it with a two to four word label. target is @<n> from the screen map or #<anchor> of this page. hint is optional, at most 40 characters. Writes nothing. Example: { \"target\": \"@12\", \"label\": \"Approve here\" }",
     input: PointArgs,
-    errorHints: { INVALID_INPUT: { hint: "target is @<n> from the screen map; label is two to four words", example: { target: "@1", label: "Right here" } } },
+    errorHints: { INVALID_INPUT: { hint: "target is @<n> from the screen map; label is two to four words; hint is at most 40 characters", example: { target: "@1", label: "Right here" } } },
     async run(i, ctx, deps) {
       const screen = await screenOf(e, ctx);
       const { target, item, selectors } = await onPage(e, deps.tx, ctx, screen, i.target);
@@ -315,6 +399,11 @@ export function assistCommands(e: Engine): WeftCommand[] {
           const [p] = await deps.tx.select().from(proposals).where(and(eq(proposals.id, c.params.proposalId!), eq(proposals.companyId, ctx.companyId))).limit(1);
           if (!p || !proposalVisible(await readScopeOf(deps.tx, ctx), p)) throw new Refused("UNKNOWN_REFERENCE", `No proposal ${c.params.proposalId}`);
         }
+        // A card or record the person is already looking at is never shown again (the popover would copy it): the model
+        // points at it or answers in words instead, and the run goes on. Checked once the record is known to be theirs
+        // to see, so a hidden one still reads as unknown.
+        const already = onScreen(screen, c.def.id, c.params, c.route, hostedOf(e));
+        if (already) throw new Refused("ALREADY_ON_SCREEN", `${already} is already on the page`, { hint: ASSIST_COPY.alreadyOnScreen, example: { text: "It is the card under your pointer: ..." } });
         if (c.def.id === "scroll.to" && !anchorOn(c.params.anchor!, screen.route, { hosted: hostedOf(e) })) {
           throw new Refused("UNKNOWN_REFERENCE", `#${c.params.anchor} is not a known anchor of this page`);
         }
@@ -325,7 +414,8 @@ export function assistCommands(e: Engine): WeftCommand[] {
         if (anchorDef && await hiddenFor(deps.tx, ctx, anchorDef)) throw new Refused("UNKNOWN_REFERENCE", `#${anchor} is not in this person's sidebar: their access does not open ${anchorDef.label}`, { hint: "Say plainly that this person cannot open it.", example: { target: "@1", label: "Here" } });
         // An anchor such as the Inbox card of one proposal names the intent's params in its selectors.
         const data: AssistEffect = { effect: "show", via: "intent", intent: c.def.id, params: c.params, route: c.route, anchor, selectors: anchorDef ? fillSelectors(anchorDef.selectors, c.params) : [], label: i.label ? shortLabel(i.label) : anchorDef?.label ?? null };
-        return { data, summary: c.def.title };
+        // A past-tense code line for progress lines and traces, never the manifest's title (a run never answers with it).
+        return { data, summary: intentShownLine(c.def.id, c.route) };
       }
       if (!i.target || !i.action) throw new Refused("INVALID_INPUT", "ui.show takes an intent with params, or a target with an action", { hint: "Prefer an intent from the screen map.", example: { intent: "tab.select", params: [{ name: "tab", value: "pay" }] } });
       if (!(ASSIST_SHOW_ACTIONS as readonly string[]).includes(i.action)) throw new Refused("NOT_PERMITTED", `${i.action} is not a show action (open, tab, scroll, expand, collapse). ${NOT_A_CHANGE}`);

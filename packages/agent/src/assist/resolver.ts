@@ -9,8 +9,12 @@ import {
 } from "../../../contracts/src/ext/assist";
 
 export interface AssistCall { name: "ui__point" | "ui__navigate" | "ui__show" | "ui__say" | "ui__handoff" | "ui__steps"; args: Record<string, unknown> }
-/** help, screen, nav: an instant answer; choice: a pick from an earlier question's options; handoff: a change request, which code hands to the full agent. */
-export interface AssistResolution { via: "help" | "screen" | "nav" | "choice" | "handoff"; id: string; calls: AssistCall[] }
+/**
+ * help, screen, nav: an instant answer; choice: a pick from an earlier question's options; handoff: a change request,
+ * which code hands to the full agent; pointer: an explain question about a record the person's access does not open
+ * (the pointer read was refused), answered in code words with no model call.
+ */
+export interface AssistResolution { via: "help" | "screen" | "nav" | "choice" | "handoff" | "pointer"; id: string; calls: AssistCall[] }
 
 /** A request to change something (not a where or how question): the full agent takes it, with proposals a person approves. */
 const CHANGE = /^(?:(?:please|can you|could you|would you|i want to|i need to|help me)\s+)?(?:give|raise|pay|fix|change|update|set|add|remove|delete|terminate|fire|hire|enroll|cancel|submit|run|process|correct|adjust|book|request|schedule|send|email|file|create|reimburse|issue|increase|decrease|transfer|offboard|onboard|correct|rehire)\b/;
@@ -33,6 +37,8 @@ const CHOICE_INTENT: Record<string, { intent: string; param: string }> = { wrk_:
 
 /** Questions about where something is or how to do something, in the person's words. */
 const WHERE_HOW = /^(?:where(?:'s| is| are| do| can| would| should)?|how (?:do|can|would|should) (?:i|we|you)|how to|take me|go to|bring me|show me where|find)\b/;
+/** A polite opener before a where or how question ("Can you show me where...", "Could you tell me how to..."). */
+const POLITE_OPENER = /^(?:(?:please|kindly|can you|could you|would you|will you|tell me|show me)\s+)+(?=(?:where|how|show me where|take me|go to|bring me|find)\b)/;
 /** Questions that need data (a figure, a reason, a time) go to the model, which reads before it answers. */
 const NEEDS_DATA = /\b(?:how (?:many|much|long|often)|why|total|sum|average|count|balance|cost|owe|when (?:is|was|does|did|are|were))\b/;
 
@@ -144,7 +150,7 @@ export function resolveAssist(question: string, input: AssistInput, opts: { host
     const c = CHOICE_INTENT[id.slice(0, 4)]!;
     return { via: "choice", id, calls: [{ name: "ui__show", args: { intent: c.intent, params: [{ name: c.param, value: id }], target: null, action: null, label: label.slice(0, 40) } }, { name: "ui__say", args: { text: `Here is ${label.slice(0, 80)}.` } }] };
   }
-  const where = WHERE_HOW.test(t) && !NEEDS_DATA.test(t);
+  const where = WHERE_HOW.test(t.replace(POLITE_OPENER, "")) && !NEEDS_DATA.test(t);
   // A walkthrough question ("walk me through payroll", "how do I run payroll end to end") is a how question too.
   const walk = ASSIST_HELP.find((h) => h.steps && h.phrases.some((p) => new RegExp(p).test(t)));
   if (walk) {

@@ -25,7 +25,9 @@ describe("a link to the page the person is on", () => {
 
   it("leaves keys outside the manifest alone (the tour's own), and a page with no view state untouched", () => {
     expect(patchedSearch("?tour=3&paycheck=wrk_0016", viewPatch("/app/payroll/pay_2026_10_30"))).toBe("?tour=3");
-    expect(viewPatch("/app/audit")).toEqual({});
+    expect(viewPatch("/app/hiring")).toEqual({});
+    // The audit log keeps one record key in its link now (a narrated task's audit entry, ext/present.ts).
+    expect(viewPatch("/app/audit")).toEqual({ entry: null });
   });
 });
 
