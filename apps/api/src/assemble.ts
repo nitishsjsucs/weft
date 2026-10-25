@@ -22,6 +22,7 @@ import {
 } from "@weft/agent";
 import { createRoutines, PREBUILT_HASH_KEY, type WeftRoutinesEngine } from "@weft/routines";
 import { createChatContextSource, type RunAdmission } from "./routes/agent";
+import { createTaskWaker, taskCapScale, type TaskWaker } from "./agent/tasks";
 import { createRoutinesEventSource } from "./routes/routines";
 import type { Weft, WeftPlatformInfo } from "./http/context";
 import { hostedApp } from "./http/hosted";
@@ -277,7 +278,17 @@ export async function assembleWeft(platform: WeftPlatform<Db>, opts: CreateWeftO
 
   // Wiring (SPEC 9.0): decisions wake routines; agent boot rule PROCESS_RESTART.
   await tolerate("wiring.onProposalDecided", () => executor.human.onProposalDecided((p) => routines.onProposalDecided(p)), () => undefined);
+  // Narrated tasks (agent/tasks.ts): a second listener wakes a waiting task once none of its cards is pending (the
+  // routines' listener is unchanged and leaves task runs alone), and the boot rescan wakes the ones a restart left.
+  const tasks: TaskWaker | undefined = await tolerate("wiring.tasks", () => {
+    const w = createTaskWaker({ db, agent: agent as never, ledger, capScale: taskCapScale, ...(opts.admitRun ? { admitRun: opts.admitRun } : {}), ...(testMode ? { debounceMs: Number(env.WEFT_TASK_WAKE_MS ?? 50) } : {}) });
+    executor.human.onProposalDecided((p) => w.onProposalDecided(p));
+    // A segment that settles waiting with nothing pending (a card decided while it worked) is woken too.
+    (agent as { onTaskWaiting?: (cb: (runId: string) => void) => () => void }).onTaskWaiting?.((runId) => { void w.onTaskWaiting(runId).catch(() => undefined); });
+    return w;
+  }, () => undefined);
   if (!opts.seeding) await tolerate("wiring.agent.boot", () => agent.boot(), () => undefined);
+  if (!opts.seeding && tasks) await tasks.rescan().catch(() => 0);
 
   const proxySecret = hostedProxySecret ?? readOrCreateProxySecret(dataDir);
   const ports = {
@@ -293,7 +304,7 @@ export async function assembleWeft(platform: WeftPlatform<Db>, opts: CreateWeftO
   let closed = false;
   const weft: Weft = {
     app: undefined as never, db, dataDir, executor, sims, agent, routines, scheduler, clock, ledger, provider, proxySecret, testMode, ports, stubs,
-    blobs, runFiles, platform: info,
+    blobs, runFiles, platform: info, ...(tasks ? { tasks } : {}),
     async close() {
       if (closed) return;
       closed = true;
@@ -301,6 +312,7 @@ export async function assembleWeft(platform: WeftPlatform<Db>, opts: CreateWeftO
       // world's fence (closableStorage), so a scheduler stop or an executor close that throws must not leave it open
       // for the late writes of a world a reset is replacing.
       try {
+        tasks?.close();
         await scheduler.stop();
         // Drain (gate report item 1): let in-flight agent runs settle, then let the routine finalizations their
         // terminal steps started write, each within a bound, before the database closes. A run still going after the

@@ -29,6 +29,8 @@ export interface Weft {
   runFiles: RunFileStore;
   /** The platform this world runs on (docs/cloudflare/design.md 3.3). */
   platform: WeftPlatformInfo;
+  /** Narrated tasks (agent/tasks.ts): the decision wake and Continue now. Absent in route tests that build their own Weft. */
+  tasks?: import("../agent/tasks").TaskWaker;
   close(): Promise<void>;
 }
 

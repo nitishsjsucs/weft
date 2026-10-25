@@ -13,7 +13,7 @@ import {
   HOSTED_SETTINGS, LIVE_PING, LIVE_PONG, MAX_FETCHES_PER_ALARM, MCP_AGENT_ASK_PER_KEY_DAY, QUEUES, queueFor, TRUST_HEADERS,
   DO_NAMES, WORLD_MODEL_SETTING, type DurableStorageLike, type HostedProviderId, type LiveMessage, type ModelSwitchBody, type WeftCtx, type WorkersAiBindingLike, type WorldMode,
 } from "../../shared/contracts";
-import { CF4_CONFIG_KEYS, configNumber, envConfig } from "../../shared/config";
+import { agentEnabled, CF4_CONFIG_KEYS, configNumber, envConfig } from "../../shared/config";
 import { mcpKeyId, readCtx } from "../../shared/tokens";
 import { sameSecret } from "../../shared/crypto";
 import { stringEnv, type CoreEnv } from "../../shared/env";
@@ -373,9 +373,12 @@ export class CompanyDO extends DurableObject<CoreEnv> {
 
   /**
    * The gates for a run the world starts on its own for a visitor's request (the cursor assistant's handoff to a
-   * chat run): the rows budget, and RL_RUN under the lease visitor's key, the one POST /v1/agent/runs takes at the door
-   * (a showcase, which has no lease visitor, shares one key per slot). Fails closed: the assist run then ends with its
-   * own answer.
+   * chat run, and a narrated task's next segment after a person decided its cards, RunAdmission kind task_continue):
+   * the rows budget, the kill switch (agent.enabled=false refuses AGENT_PAUSED, as the door does for a model-calling
+   * route; a decision or the boot rescan never passes the door, and a task's run row pins the provider it started on),
+   * and RL_RUN under the lease visitor's key, the one POST /v1/agent/runs takes at the door (a showcase, which has no
+   * lease visitor, shares one key per slot). Fails closed: the assist run then ends with its own answer, and a task
+   * stays waiting with the reason in code words.
    */
   private async admitWorldRun(): Promise<{ ok: true } | { ok: false; code: string; message: string }> {
     const stamp = this.stamp;
@@ -383,6 +386,8 @@ export class CompanyDO extends DurableObject<CoreEnv> {
     if (this.budgetRefusal(stamp, "POST")) return { ok: false, code: stamp.mode === "showcase" ? "SHOWCASE_LIMIT" : "DEMO_LIMIT", message: "This workspace has used today's activity limit" };
     // A cross-object call inside a transaction would hold the slot's input gate (IO_IN_TX, design 4.2).
     this.engine?.guard.assertNotInTx("RL_RUN.limit");
+    this.config = await envConfig(this.env);
+    if (!agentEnabled(this.config)) return { ok: false, code: "AGENT_PAUSED", message: "The agent is paused right now" };
     try {
       const rl = await this.env.RL_RUN.limit({ key: stamp.visitor ? `run:${stamp.visitor}` : `run:slot:${stamp.slot}` });
       return rl.success ? { ok: true } : { ok: false, code: "RATE_LIMITED", message: "Too many agent runs in a minute" };
