@@ -64,6 +64,13 @@
       "when": 1792600000000,
       "tag": "0008_hosted",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1792700000000,
+      "tag": "0009_task_mode",
+      "breakpoints": true
     }
   ]
 }

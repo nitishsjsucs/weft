@@ -8,7 +8,8 @@ export type Namespace = "people" | "payroll" | "tax" | "notices" | "benefits" | 
   | "documents" | "offboarding" | "contractors"   // wave 2
   | "expenses" | "time_off" | "reports" | "integrations" | "ats" | "hris" | "screening"   // wave 3
   | "compliance" | "handoffs" | "training" | "portal" | "settings"   // wave 4
-  | "ui";   // the cursor assistant's presentation tools (ext/assist.ts, additive): R0, they write nothing
+  | "ui"   // the cursor assistant's presentation tools (ext/assist.ts, additive): R0, they write nothing
+  | "proposals" | "records" | "tasks";   // narrated tasks (ext/present.ts, additive): code-built reads of proposals, any record by id, a task's decision brief
 export type Domain = "people" | "payroll" | "tax" | "benefits" | "it" | "comms" | "company";
 export type Grant = "none" | "view" | "edit" | "approve";
 export type Effect = "read" | "draft" | "write" | "external";
@@ -55,6 +56,7 @@ export type RefusalCode =
   | "SKIPPED_AFTER_BLOCK" | "SKIPPED_AFTER_PENDING" | "TAINTED_WRITE" | "BLOCKED_LINES" | "UNGROUNDED"
   | "SANDBOX_NOT_ALLOWED" | "SANDBOX_TIMEOUT" | "SANDBOX_OOM" | "CALL_BUDGET"
   | "BUDGET_EXCEEDED" | "PII_IN_MEMORY" | "SECRET_IN_MEMORY" | "MISSING_SOURCE" | "STALE_SUBJECT" | "INTERNAL"
+  | "ALREADY_ON_SCREEN"                // the cursor assistant (ext/assist.ts): a card or record already on the person's page is not shown again
   | `DOMAIN_${string}`;                // track-owned domain refusals
 
 export interface CommandDef<I = unknown, O = unknown, D = unknown> {

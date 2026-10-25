@@ -65,6 +65,8 @@ export const ROUTES = [
   r("GET", "/v1/agent/runs/:id/trace", "agent", "t4-agent", "RunTrace"),
   r("GET", "/v1/agent/runs/:id/artifacts/:ref", "agent", "t4-agent", "Artifact"),
   r("POST", "/v1/agent/runs/:id/cancel", "agent", "t4-agent", "AgentRunRow", { auth: "not_mcp" }),
+  // Narrated tasks (ext/present.ts, additive): Continue now wakes a waiting task for the same person; it decides nothing.
+  r("POST", "/v1/agent/runs/:id/continue", "agent", "t4-agent", "{ outcome, run: AgentRunRow }", { auth: "ui_only" }),
   r("GET", "/v1/agent/costs", "agent", "t4-agent", "CostRollup", { query: ["day"] }),
   r("GET", "/v1/routines", "routines", "t4-agent", "RoutineDef[]"),
   r("POST", "/v1/routines/draft", "routines", "t4-agent", "ToolOutcome", { body: "{ prompt }" }),

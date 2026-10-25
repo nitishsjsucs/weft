@@ -23,6 +23,12 @@ export const DIGEST_EXCLUDE: Record<string, readonly string[] | "*"> = {
   mem_refs: "*",
   mem_log: "*",
 };
+/**
+ * Columns added after the base digest was pinned that are null on every seeded row: left out of a row while null, so
+ * the base digest and every pinned eval digest are unchanged, and counted as soon as a row sets one. agent_runs.mode
+ * (migration 0009) is "task" only for a narrated task the app started.
+ */
+const DROP_WHEN_NULL: Record<string, readonly string[]> = { agent_runs: ["mode"] };
 /** Settings rows whose values are wall clock. */
 const SETTINGS_EXCLUDE = new Set(["clock.base_wall"]);
 /** The hosted tables (migration 0008_hosted.sql) count only once they hold a row: empty, as on Node by default, they
@@ -52,6 +58,7 @@ export async function dumpDb(db: Db): Promise<Record<string, unknown[]>> {
     if (name === "settings") rows = rows.filter((r) => !SETTINGS_EXCLUDE.has(String(r.key)));
     out[name] = rows.map((r) => {
       const o: Record<string, unknown> = { ...r };
+      for (const k of DROP_WHEN_NULL[name] ?? []) if (o[k] === null || o[k] === undefined) delete o[k];
       for (const k of Object.keys(o)) o[k] = cell(o[k]);
       return o;
     });

@@ -1,8 +1,8 @@
 // After commit: one raw timeline bullet per action with the Weft-Chain-Head trailer (best-effort; verify tolerates
 // git lagging one action and reports gitLag). Built from structured fields only.
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { ToolOutcome } from "@weft/contracts";
-import { actions, withWriteLock } from "@weft/db";
+import { actions, proposals, withWriteLock } from "@weft/db";
 import type { Engine } from "./engine";
 
 export function importanceOf(command: string): 0 | 1 | 2 | 3 {
@@ -51,8 +51,30 @@ function flushSoon(e: Engine): void {
   retries.set(e, t);
 }
 
+/**
+ * Tells the decided callbacks (agent wake, routine finalize) about each pending proposal a new one superseded, after
+ * the commit, as a system decision: a task whose card was replaced is woken (or stopped) instead of left waiting on
+ * nothing. Only rows still superseded are told; one a rolled back transaction queued reads pending and is dropped.
+ */
+async function fireSuperseded(e: Engine): Promise<void> {
+  const queued = e.superseded?.splice(0) ?? [];
+  if (queued.length === 0) return;
+  const ids = [...new Set(queued.map((q) => q.id))];
+  const rows = await e.db.select({ id: proposals.id, proposerRunId: proposals.proposerRunId }).from(proposals).where(and(inArray(proposals.id, ids), eq(proposals.status, "superseded")));
+  for (const r of rows) {
+    for (const cb of e.decided) {
+      try {
+        await cb({ proposalId: r.id, runId: r.proposerRunId, status: "superseded", actionSeq: null, deciderRole: "system", reasonCode: "SUPERSEDED" });
+      } catch (err) {
+        e.log(`onProposalDecided failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+}
+
 export async function afterCommit(e: Engine, outcome: ToolOutcome | null): Promise<void> {
   await flushOutbox(e);
+  await fireSuperseded(e);
   if (!outcome || !(outcome.ok && outcome.status === "done") || outcome.actionSeq === null) return;
   const [a] = await e.db.select().from(actions).where(eq(actions.seq, outcome.actionSeq)).limit(1);
   if (!a) return;

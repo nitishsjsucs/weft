@@ -5,7 +5,7 @@
 import { and, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import type { Preview, ToolOutcome } from "@weft/contracts";
 import { emitEvent, idMinter, newId, type CommandDeps, type WeftCommand } from "@weft/core";
-import { execCalls, leases, proposals, type DbTx } from "@weft/db";
+import { agentRuns, execCalls, leases, proposals, type DbTx } from "@weft/db";
 import { appendAction } from "./chain";
 import { digestOf } from "./digest";
 import type { Engine } from "./engine";
@@ -23,6 +23,9 @@ import { applyUntrusted } from "./untrusted";
 import { offloadIfLarge } from "./workspace";
 import { appendOutbox, jobsFor } from "./hosted/outbox";
 import { ephemeralReadId } from "./hosted/read-ids";
+import { NODE_HOSTED } from "./engine";
+import { recordReadOf } from "../../contracts/src/ext/assist";
+import { recordRoute } from "../../contracts/src/ext/present";
 
 export const LEASE_MS = 10 * 60_000;
 export const MAX_ISSUES = 5;
@@ -58,10 +61,20 @@ export interface CallOptions {
   /** decide(): the proposal row, already CAS-approved in this transaction. Only the approval step is skipped. */
   approved?: ProposalRow | null;
   reversesSeq?: number | null;
+  /**
+   * records.get rewrote this call to the record's own read: the run's allowlist names the alias, and every other check
+   * (tier, Zod, references, grants, policy, read scope inside the read, untrusted fields and taint, redaction) is the
+   * read's own.
+   */
+  aliasOf?: "records.get";
 }
 
+/** The outcome of a records.get call the pipeline rewrote: the read it resolved to rides along for the step row. */
+export type AliasOutcome = ToolOutcome & { resolvedTool?: string };
+
 const NOUN: Record<string, string> = { ntc_: "notice", wrk_: "worker", offr_: "offer", art_: "artifact", run_: "run", prp_: "proposal" };
-function sourceOf(def: WeftCommand, data: unknown, input: unknown): string {
+/** The taint source a read with untrusted fields records (exported for the test that every one reads in words). */
+export function sourceOf(def: Pick<WeftCommand, "name" | "namespace">, data: unknown, input: unknown): string {
   const pick = (o: unknown) => (o && typeof o === "object" && typeof (o as { id?: unknown }).id === "string" ? (o as { id: string }).id : null);
   // The result's own id, or the id of a single wrapped record ({ notice: { id } }), or the first id-shaped arg.
   const nested = data && typeof data === "object" && !Array.isArray(data) ? Object.values(data).map(pick).filter((x): x is string => x !== null) : [];
@@ -142,7 +155,10 @@ async function runCall(e: Engine, tx: DbTx, scope: CallScope, command: string, r
   if (scope.caller === "agent") {
     // Harness 5.3: the run's allowlist is frozen at open time; a name the model was never shown is refused.
     const allow = scope.run ? runAllowlist(scope.run) : null;
-    if (allow && !allow.includes(def.name)) return refuse("UNAVAILABLE", `${def.name} is not on this run's allowlist`);
+    // A records.get alias reaches the read it resolves to only when no per-action override denies that read
+    // (a deny is enforced by narrowing the allowlist, scope.ts narrowedRun, so the alias must not get around it).
+    const aliased = opts.aliasOf != null && allow != null && allow.includes(opts.aliasOf) && actionOverrideOf(scope, def.name) !== "deny";
+    if (allow && !allow.includes(def.name) && !aliased) return refuse("UNAVAILABLE", `${def.name} is not on this run's allowlist`);
     const tier = tierFor(def, ctx.agentKind ?? "main");
     if (tier === "unavailable") return refuse("UNAVAILABLE", `${def.name} is not available to this agent`);
     if (tier === "delegated") return refuse("DELEGATED_ONLY", `${def.name} is only available to task agents`);
@@ -164,6 +180,21 @@ async function runCall(e: Engine, tx: DbTx, scope: CallScope, command: string, r
     return refuse("INVALID_INPUT", `Invalid input for ${def.name}: ${issues.join("; ")}`);
   }
   let input = parsed.data;
+  // records.get (contracts ext/assist.ts RECORD_READS): rewritten to the record's own read before anything else runs.
+  if (def.name === "records.get" && !opts.aliasOf) {
+    const id = String((input as { id?: unknown }).id ?? "");
+    const r = recordReadOf(id);
+    if (r && e.registry.def(r.command)) {
+      const inner = await runCall(e, tx, scope, r.command, { [r.argName]: r.list ? [id] : id }, { ...opts, aliasOf: "records.get" });
+      const o = inner.outcome;
+      if (o.ok && o.status === "done") {
+        const data = o.data && typeof o.data === "object" && !Array.isArray(o.data) ? o.data as Record<string, unknown> : { value: o.data };
+        const out: AliasOutcome = { ...o, data: { ...data, kind: r.prefix, id, route: recordRoute(id, data, { hosted: e.hosted !== NODE_HOSTED }), read: r.command }, resolvedTool: r.command };
+        return { outcome: out, def: inner.def };
+      }
+      return { outcome: { ...o, resolvedTool: r.command } as AliasOutcome, def: inner.def };
+    }
+  }
   // Model-originated args never legitimately carry a secret: redact them before hashing, storing or running.
   if (scope.caller === "agent" || scope.caller === "mcp") {
     const red = e.redactor.value(input);
@@ -243,6 +274,23 @@ async function runCall(e: Engine, tx: DbTx, scope: CallScope, command: string, r
     const kind = decision.suggest ? "suggestion" : def.name === "vault.request" ? "secret_request" : "action";
     const same = await findEquivalentProposal(tx, { companyId: ctx.companyId, kind, command: def.name, input, preview: preview ?? genericPreview(def, input, amount), tainted: ctx.tainted, now: ctx.now });
     if (same) return done(equivalentOutcome(same, ctx.tainted));
+    // A narrated task (agent_runs.mode task) never files a proposal on a subject whose pending card of the same
+    // command it did not file (a decision, an off-cycle run for the same people and period, any change): that card is
+    // the person's, a routine's or another run's to decide, and a new one would supersede it with no human decision.
+    const subjectRef = (preview ?? genericPreview(def, input, amount)).subjectRef;
+    if (scope.caller === "agent" && scope.run && subjectRef) {
+      const open = await tx.select({ id: proposals.id, proposerRunId: proposals.proposerRunId }).from(proposals)
+        .where(and(eq(proposals.companyId, ctx.companyId), eq(proposals.command, def.name), eq(proposals.subjectRef, subjectRef), eq(proposals.status, "pending")));
+      const others = open.filter((r) => r.proposerRunId !== scope.run!.id);
+      if (others.length) {
+        const [mine] = await tx.select({ mode: agentRuns.mode }).from(agentRuns).where(eq(agentRuns.id, scope.run.id)).limit(1);
+        if (mine?.mode === "task") {
+          const out = refusal("DOMAIN_ALREADY_PENDING", `${others[0]!.id} already asks a person to decide ${subjectRef}; nothing new was filed`, t(), def);
+          if (out.ok === false) { out.refusal.hint = `Point the person at ${others[0]!.id} in the Inbox instead of proposing the decision again.`; out.refusal.example = { proposal_id: others[0]!.id }; }
+          return done(out);
+        }
+      }
+    }
   }
   if (decision.decision === "propose" && decision.suggest) {
     // Recommend autonomy: an Inbox suggestion a person starts or dismisses; it never executes.

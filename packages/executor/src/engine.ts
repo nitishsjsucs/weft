@@ -23,6 +23,11 @@ export interface Engine {
   simulators: SimulatorsFactory;
   memory: MemoryStore;
   decided: ((p: ProposalDecided) => Promise<void>)[];
+  /**
+   * Pending proposals a new one superseded inside the current transaction (insertProposal): afterCommit drains it and
+   * tells the decided callbacks, checking each row is still superseded (a rolled back transaction left it pending).
+   */
+  superseded: { id: string; proposerRunId: string | null }[];
   /** Batch rule state per run and batch key (harness 4.6). */
   batches: Map<string, BatchState>;
   /** Latest batch key seen per run, so a new key resets the run's batch state. */

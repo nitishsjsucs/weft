@@ -14,6 +14,7 @@ import type { WeftCommand } from "@weft/core";
 import { createAgentExecutor } from "./agent";
 import { builtinCommands } from "./builtins";
 import { assistCommands } from "./assist";
+import { taskCommands } from "./tasks";
 import { verifyActions } from "./chain";
 import type { Engine, SimulatorsFactory } from "./engine";
 import { createHumanExecutor } from "./human";
@@ -44,7 +45,8 @@ export { writeLocked, isBusy } from "./write";
 export { escapeUntrusted, wrapUntrusted, nonceFromToken, LT_ESCAPE } from "./untrusted";
 export { actionHash, GENESIS_HASH } from "./chain";
 export { toProposal, approvalCardOf } from "./proposals";
-export { assistCommands, assistScreenKey } from "./assist";
+export { assistCommands, assistScreenKey, checkSceneRoute } from "./assist";
+export { taskCommands, type ProposalReadRow } from "./tasks";
 export { toCsv } from "./workspace";
 export type { WeftRunHandle } from "./runs";
 export type { BatchedAgentCall } from "./agent";
@@ -118,7 +120,7 @@ export async function createExecutor(opts: CreateExecutorOptions): Promise<Execu
   } : NODE_HOSTED;
   const engine: Engine = {
     db: opts.db, clock: opts.clock, dataDir: opts.dataDir, testMode: opts.testMode, registry: undefined as never, redactor, vault,
-    simulators: opts.simulators, memory: undefined as never, decided: [], batches: new Map(), lastBatch: new Map(),
+    simulators: opts.simulators, memory: undefined as never, decided: [], superseded: [], batches: new Map(), lastBatch: new Map(),
     log: opts.log ?? ((line) => { if (!opts.testMode) console.error(redactor.redact(line)); }), gitHeadSeq: null,
     runFiles: opts.runFiles ?? fileRunFiles(opts.dataDir), env, hosted,
   };
@@ -135,7 +137,8 @@ export async function createExecutor(opts: CreateExecutorOptions): Promise<Execu
   const memory = createMemoryStore(memoryOptions);
   engine.memory = memory;
   // The cursor assistant's presentation tools (ui.*) are on the assist recipe's allowlist only and hidden from MCP.
-  const mine = [...builtinCommands(engine), ...memoryCommands(engine), ...assistCommands(engine)];
+  // Narrated tasks (tasks.ts): the proposal reads, records.get, the decision brief and one audit entry; hidden from MCP.
+  const mine = [...builtinCommands(engine), ...memoryCommands(engine), ...assistCommands(engine), ...taskCommands(engine)];
   const own = new Set(mine.map((c) => c.name));
   // Wave 4 round 2 (R3): a command that cites a memory note (notices.escalate procedure_ref) is checked against memory.
   // Platform-only commands (the hidden OCR write-backs) join last; Node passes none, so its registry is unchanged.

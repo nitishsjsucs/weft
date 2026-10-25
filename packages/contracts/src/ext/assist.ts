@@ -16,10 +16,13 @@ export const ASSIST_RECIPE = "assist" as const;
 /**
  * The assist run's reads: CHAT_TOOLS without the run-feed post (never offered to chat), actions.get_run (which left
  * chat in wave 3), and agent.read_artifact and tax.list_registrations, which made room for ui.handoff and ui.steps
- * under the cap of 16. A request that needs more is handed to the full agent, which has them all.
+ * under the cap of 16. notices.get gave its slot to records.get, which reads any record by its id (a notice through
+ * notices.get, a proposal through proposals.get, an expense, a time-off request, an offer and the rest through their
+ * own reads, RECORD_READS), so "explain this" reads what is under the pointer whatever its kind. notices.list stays.
+ * A request that needs more is handed to the full agent, which has them all.
  */
 export const ASSIST_READS = [
-  "people.search", "people.get", "payroll.list_runs", "payroll.get_run", "tax.get_rates", "notices.list", "notices.get",
+  "people.search", "people.get", "payroll.list_runs", "payroll.get_run", "tax.get_rates", "notices.list", "records.get",
   "actions.list", "memory.search", "memory.read",
 ] as const;
 /** The presentation tools: R0, they write nothing, and the executor validates each against this manifest and the request's screen map. */
@@ -192,6 +195,37 @@ export const ASSIST_NAV: readonly AssistNavItem[] = [
   { slug: "permissions", label: "Permissions", href: "/app/settings/permissions", words: ["permissions", "access", "roles", "who can"] },
 ];
 
+/**
+ * records.get (the executor's alias): one read for a record of any kind, by its id. The executor rewrites the call to
+ * the kind's own read before the pipeline (`argName` takes the id), so policy, grants, read scope, taint on untrusted
+ * fields and redaction are exactly that read's, and the step records both names. A prefix with no read answers
+ * { known: false } in code words. Longest prefix first is the rule (idPrefixOf), so "offr_" is never read as "of".
+ * `list`: the read takes a list of ids (proposals.get), so the one id goes in as a list of one.
+ */
+export const RECORD_READS: Readonly<Record<string, { command: string; argName: string; list?: true }>> = table({
+  wrk_: { command: "people.get", argName: "worker_id" },
+  pay_: { command: "payroll.get_run", argName: "run_id" },
+  exp_: { command: "expenses.get", argName: "expense_id" },
+  ntc_: { command: "notices.get", argName: "notice_id" },
+  doc_: { command: "documents.get", argName: "document_id" },
+  ofb_: { command: "offboarding.get_case", argName: "case_id" },
+  prp_: { command: "proposals.get", argName: "proposal_ids", list: true },
+  fil_: { command: "tax.get_filing", argName: "filing_id" },
+  tor_: { command: "time_off.get_request", argName: "request_id" },
+  offr_: { command: "documents.get_offer", argName: "offer_id" },
+  rt_: { command: "routines.get", argName: "routine_id" },
+  rtr_: { command: "routines.get_run", argName: "routine_run_id" },
+  act_: { command: "actions.get_entry", argName: "action_id" },
+});
+/** The read records.get resolves an id to, longest prefix first, or null for a kind with no read yet. */
+export function recordReadOf(id: string): { prefix: string; command: string; argName: string; list?: true } | null {
+  const m = /^([a-z]{2,5}_)/.exec(id);
+  if (!m) return null;
+  let best: string | null = null;
+  for (const p of Object.keys(RECORD_READS)) if (id.startsWith(p) && (!best || p.length > best.length)) best = p;
+  return best ? { prefix: best, ...RECORD_READS[best]! } : null;
+}
+
 /** Record pages the assistant may open, by the id they take. */
 export const ASSIST_RECORD_ROUTES = [
   { pattern: "/app/people/:id", prefix: "wrk_", label: "Person" },
@@ -238,17 +272,34 @@ export const TRAINING_FILTERS = ["open", "overdue", "completed", "all"] as const
  * paycheck's drawer is open, which tab, which list filter, which section is expanded. A navigation may carry exactly
  * these keys for its route pattern, each value of its shape; anything else is refused by checkRoute.
  */
+/**
+ * A list of up to six ids of one kind, comma separated (the Inbox's ?proposals=prp_a,prp_b): one id key whose value
+ * names several records; checkRoute looks each one up like a single id.
+ */
+export const ID_LIST_MAX = 6;
+const idList = (prefix: string, one: RegExp): QueryShape => idShape(prefix, new RegExp(`^${one.source.slice(1, -1)}(?:,${one.source.slice(1, -1)}){0,${ID_LIST_MAX - 1}}$`));
+const PRP_ID = /^prp_[0-9]{4,6}$/;
+/**
+ * The record keys the narrated task's scenes open (ext/present.ts), beside each page's own: a time-off request, an
+ * offer, a person's document, an audit entry, a routine's run, a filing and a tax account. Their values are digits,
+ * or a slug of letters and digits that is looked up before it is passed on (ASSIST_LOOKED_UP).
+ */
 export const ASSIST_QUERY_KEYS: Readonly<Record<string, Readonly<Record<string, QueryShape>>>> = table({
-  "/app/inbox": table({ proposal: idShape("prp_", /^prp_[0-9]{4,6}$/), tab: oneOf(...PAGE_TABS.inbox) }),
+  "/app/inbox": table({ proposal: idShape("prp_", PRP_ID), tab: oneOf(...PAGE_TABS.inbox), run: idShape("run_", /^run_[0-9]{1,8}$/), proposals: idList("prp_", PRP_ID) }),
   "/app/agent": table({ thread: idShape("thr_", THREAD_ID_RE), run: idShape("run_", /^run_[0-9]{1,8}$/), tab: oneOf(...PAGE_TABS.agent) }),
   "/app/payroll/:id": table({ paycheck: idShape("wrk_", /^wrk_[0-9]{4}$/), section: oneOf("needs-review", "ready") }),
-  "/app/people/:id": table({ tab: oneOf(...PAGE_TABS.person), "filter.documents": oneOf(...DOCUMENT_TABS) }),
-  "/app/people": table({ tab: oneOf(...PAGE_TABS.people) }),
+  "/app/people/:id": table({ tab: oneOf(...PAGE_TABS.person), "filter.documents": oneOf(...DOCUMENT_TABS), doc: idShape("doc_", /^doc_[0-9]{4,6}$/) }),
+  "/app/people": table({ tab: oneOf(...PAGE_TABS.people), offer: idShape("offr_", /^offr_[0-9]{4,6}$/) }),
   // The calendar's "all" is its first button: the page reads it as no kind filter.
-  "/app/compliance": table({ tab: oneOf(...PAGE_TABS.compliance), notice: idShape("ntc_", /^ntc_[0-9]{4}$/), "filter.kind": oneOf(...CALENDAR_KINDS, "all"), "filter.training": oneOf(...TRAINING_FILTERS) }),
-  "/app/time-off": table({ tab: oneOf(...PAGE_TABS.timeOff), "filter.dept": oneOf(...DEPARTMENT_IDS), "filter.month": month }),
+  "/app/compliance": table({
+    tab: oneOf(...PAGE_TABS.compliance), notice: idShape("ntc_", /^ntc_[0-9]{4}$/), "filter.kind": oneOf(...CALENDAR_KINDS, "all"), "filter.training": oneOf(...TRAINING_FILTERS),
+    filing: idShape("fil_", /^fil_[a-z0-9_]{1,40}$/), account: idShape("txa_", /^txa_[a-z0-9_]{1,40}$/),
+  }),
+  "/app/time-off": table({ tab: oneOf(...PAGE_TABS.timeOff), "filter.dept": oneOf(...DEPARTMENT_IDS), "filter.month": month, request: idShape("tor_", /^tor_[0-9]{4,6}$/) }),
   "/app/benefits": table({ tab: oneOf(...PAGE_TABS.benefits) }),
   "/app/expenses": table({ expense: idShape("exp_", /^exp_[0-9]{4}$/), "filter.band": oneOf(...EXPENSE_BANDS), "filter.category": oneOf(...EXPENSE_CATEGORIES) }),
+  "/app/audit": table({ entry: idShape("act_", /^act_[0-9]{4,8}$/) }),
+  "/app/routines/:id": table({ run: idShape("rtr_", /^rtr_[a-z0-9]{4,24}$/) }),
 });
 
 /**
@@ -258,9 +309,13 @@ export const ASSIST_QUERY_KEYS: Readonly<Record<string, Readonly<Record<string, 
  * department and month and a person's document list.
  */
 export const ASSIST_QUERY_NEEDS: Readonly<Record<string, Readonly<Record<string, { key: string; value: string }>>>> = table({
-  "/app/compliance": table({ "filter.kind": { key: "tab", value: "calendar" }, "filter.training": { key: "tab", value: "training" } }),
+  "/app/compliance": table({
+    "filter.kind": { key: "tab", value: "calendar" }, "filter.training": { key: "tab", value: "training" },
+    filing: { key: "tab", value: "filings" }, account: { key: "tab", value: "registrations" },
+  }),
   "/app/time-off": table({ "filter.dept": { key: "tab", value: "calendar" }, "filter.month": { key: "tab", value: "calendar" } }),
-  "/app/people/:id": table({ "filter.documents": { key: "tab", value: "documents" } }),
+  "/app/people/:id": table({ "filter.documents": { key: "tab", value: "documents" }, doc: { key: "tab", value: "documents" } }),
+  "/app/people": table({ offer: { key: "tab", value: "offers" } }),
 });
 
 /** What a query key needs beside it on a page (ASSIST_QUERY_NEEDS), when `has` does not give it; else null. */
@@ -336,7 +391,7 @@ export function checkRoute(route: string, opts: { hosted?: boolean } = {}): { ok
       seen.add(k);
       const bad = queryProblem(shape, v);
       if (bad) return { ok: false, reason: `${k} on ${pattern} is ${bad}` };
-      if (shape.kind === "id") ids.push(v);
+      if (shape.kind === "id") ids.push(...v.split(","));
     }
     const params = new URLSearchParams(query);
     for (const k of seen) {
@@ -469,10 +524,11 @@ export function cleanAssistInput(a: AssistInput, opts: { hosted?: boolean } = {}
 
 /**
  * Ids whose shape alone lets text through (a record page's path id, up to 40 letters, digits and _ after its prefix,
- * and a conversation thread, which takes - too): a link someone sent may spell words with them. Every other id a
- * route keeps is digits only (ASSIST_QUERY_KEYS), so it carries no words.
+ * a conversation thread, which takes - too, and a routine run, a filing and a tax account, whose link keys take
+ * letters): a link someone sent may spell words with them. Every other id a route keeps is digits only
+ * (ASSIST_QUERY_KEYS), so it carries no words.
  */
-export const ASSIST_LOOKED_UP = ["wrk_", "pay_", "run_", "rt_", "ofb_", "thr_"] as const;
+export const ASSIST_LOOKED_UP = ["wrk_", "pay_", "run_", "rt_", "ofb_", "thr_", "rtr_", "fil_", "txa_"] as const;
 const lookedUp = (v: string) => ASSIST_LOOKED_UP.some((p) => v.startsWith(p));
 /** The looked-up ids a trail label spells ("Opened conversation thr_...", an alert's "No worker wrk_..."). */
 const LABEL_ID_RE = new RegExp(`\\b(?:${ASSIST_LOOKED_UP.join("|")})[A-Za-z0-9_-]*`, "g");
@@ -564,6 +620,8 @@ export const ASSIST_ANCHORS: Readonly<Record<string, AssistAnchor>> = table({
     selectors: ['[data-tour~="inbox-card"][data-command="time_off.decide"][data-status="pending"] [data-tour~="proposal-approve"]'],
   },
   "inbox-proposal": { label: "The proposal", routes: ["/app/inbox"], params: ["proposalId"], selectors: ['[data-tour~="inbox-card"][data-proposal-id="{proposalId}"]'] },
+  // A narrated task's cards (ext/present.ts): every card one run filed. Reached only with its run id (never named alone).
+  "inbox-run-cards": { label: "Approvals", routes: ["/app/inbox"], params: ["runId"], selectors: ['[data-tour~="inbox-card"][data-proposer-run="{runId}"]'] },
   "inbox-rate-change": { label: "Rate change", routes: ["/app/inbox"], selectors: ['[data-tour~="inbox-card"][data-command="tax.update_rate"][data-status="pending"]'] },
   "payroll-needs-review": { label: "Needs review", routes: ["/app/payroll/:id"], selectors: ['[data-tour~="payroll-needs-review"]'] },
   "payroll-flag": { label: "Flag", routes: ["/app/payroll/:id"], selectors: ['[data-tour~="payroll-flag"][data-severity="block"]', '[data-tour~="payroll-flag"]'] },
@@ -656,6 +714,15 @@ export const ASSIST_INTENTS: readonly AssistIntentDef[] = [
   { id: "approval.card", title: "Show a proposal's approval card", hint: "approval.card(proposalId)", params: { proposalId: { kind: "id", prefix: "prp_" } }, scope: "global", route: "/app/inbox?proposal={proposalId}", anchor: "inbox-proposal" },
   { id: "agent.open", title: "Open a conversation on the Agent page", hint: "agent.open(threadId)", params: { threadId: { kind: "id", prefix: "thr_", re: THREAD_ID_RE } }, scope: "global", route: "/app/agent?thread={threadId}" },
   { id: "agentPage.tab", title: "Open a list on the Agent page", hint: `agentPage.tab(tab: ${PAGE_TABS.agent.join("|")})`, params: { tab: { kind: "enum", values: PAGE_TABS.agent } }, scope: "global", route: "/app/agent?tab={tab}", anchor: "agent-conversations" },
+  // The narrated task's record pages (ext/present.ts recordRoute): each opens the record through its page's link key.
+  { id: "compliance.openNotice", title: "Open an agency notice", hint: "compliance.openNotice(noticeId)", params: { noticeId: { kind: "id", prefix: "ntc_" } }, scope: "global", route: "/app/compliance?notice={noticeId}" },
+  { id: "compliance.openFiling", title: "Open a filing", hint: "compliance.openFiling(filingId)", params: { filingId: { kind: "id", prefix: "fil_" } }, scope: "global", route: "/app/compliance?tab=filings&filing={filingId}" },
+  { id: "compliance.openAccount", title: "Open a tax account", hint: "compliance.openAccount(accountId)", params: { accountId: { kind: "id", prefix: "txa_" } }, scope: "global", route: "/app/compliance?tab=registrations&account={accountId}" },
+  { id: "timeOff.openRequest", title: "Open a time-off request", hint: "timeOff.openRequest(requestId)", params: { requestId: { kind: "id", prefix: "tor_" } }, scope: "global", route: "/app/time-off?request={requestId}" },
+  { id: "people.openOffer", title: "Open an offer", hint: "people.openOffer(offerId)", params: { offerId: { kind: "id", prefix: "offr_" } }, scope: "global", route: "/app/people?tab=offers&offer={offerId}" },
+  { id: "audit.openEntry", title: "Open an audit log entry", hint: "audit.openEntry(entryId)", params: { entryId: { kind: "id", prefix: "act_" } }, scope: "global", route: "/app/audit?entry={entryId}" },
+  { id: "routines.open", title: "Open a routine", hint: "routines.open(routineId)", params: { routineId: { kind: "id", prefix: "rt_" } }, scope: "global", route: "/app/routines/{routineId}" },
+  { id: "offboarding.open", title: "Open an offboarding case", hint: "offboarding.open(caseId)", params: { caseId: { kind: "id", prefix: "ofb_" } }, scope: "global", route: "/app/offboarding/{caseId}" },
   { id: "benefits.openTab", title: "Open a tab of Benefits", hint: `benefits.openTab(tab: ${PAGE_TABS.benefits.join("|")})`, params: { tab: { kind: "enum", values: PAGE_TABS.benefits } }, scope: "global", route: "/app/benefits?tab={tab}", anchor: "benefits-tabs" },
   { id: "timeOff.calendar", title: "Open a department's time-off calendar", hint: `timeOff.calendar(dept: ${DEPARTMENT_IDS.join("|")})`, params: { dept: { kind: "enum", values: DEPARTMENT_IDS } }, scope: "global", route: "/app/time-off?tab=calendar&filter.dept={dept}", anchor: "time-off-calendar" },
   { id: "tab.select", title: "Switch to a tab", hint: "tab.select(tab)", params: { tab: { kind: "slug" } }, scope: "page" },
@@ -967,6 +1034,27 @@ export const ASSIST_TID = {
   walk: "assist-walk",
   walkNext: "assist-walk-next",
   walkBack: "assist-walk-back",
+  /**
+   * A narrated task's card (ext/present.ts): the scene's caption and grounded narration, its controls (Pause and
+   * Resume, Skip, Stop task, Watch quietly, Continue now), the "You have the screen" line, a finale beat, the replay,
+   * the phone's collapsed strip, and the task's pill on the icon.
+   */
+  task: "assist-task",
+  taskCaption: "assist-task-caption",
+  taskNarration: "assist-task-narration",
+  taskPause: "assist-task-pause",
+  taskSkip: "assist-task-skip",
+  taskStop: "assist-task-stop",
+  taskQuiet: "assist-task-quiet",
+  taskContinue: "assist-task-continue",
+  taskTakeover: "assist-task-takeover",
+  taskBeat: "assist-task-beat",
+  taskReplay: "assist-task-replay",
+  taskExpand: "assist-task-expand",
+  taskPill: "assist-task-pill",
+  /** A task that ended on a question: its Reply button, and the composer's line when what is typed answers it. */
+  taskReplyOpen: "assist-task-reply-open",
+  taskReply: "assist-task-reply",
 } as const;
 
 // ---- the run, as the client starts it and reads it back -----------------------------------------------------
@@ -977,7 +1065,11 @@ export const ASSIST_TID = {
  * handoff continues. The whole body is at most SCREEN_LIMITS.bodyBytes (413 past it).
  */
 export interface AssistRunRequest { text: string; pageContext: string | null; threadId?: string | null; recipe: typeof ASSIST_RECIPE; assist: AssistInput }
-export interface AssistRunAccepted { runId: string; chatMode: typeof ASSIST_RECIPE; threadId: string }
+/**
+ * `lane` (additive, ext/present.ts): "task" when code read a task or a change in the request and opened a narrated
+ * task (a chat run in mode task) instead of an assist run; "assist" otherwise.
+ */
+export interface AssistRunAccepted { runId: string; chatMode: typeof ASSIST_RECIPE; threadId: string; lane?: "assist" | "task" }
 
 /** A closing "Show me" chip or an ambiguity option: a validated intent (and its route and ring) for one record. */
 export interface ClosingChip {
@@ -995,7 +1087,8 @@ export interface ClosingChip {
  * proposals it filed (each an approval.card chip, the card itself in the trace's cards), up to CLOSING_CHIPS records
  * the answer cites, or, when the answer is a question over a few candidates, those candidates to choose from.
  */
-export interface AssistClosing { chips: ClosingChip[]; choose: { question: string; options: ClosingChip[] } | null; proposals: string[] }
+/** `needsReply` (additive, ext/present.ts): a narrated task that ended on a question; the next message continues it. */
+export interface AssistClosing { chips: ClosingChip[]; choose: { question: string; options: ClosingChip[] } | null; proposals: string[]; needsReply?: boolean }
 export const CLOSING_CHIPS = 4;
 /**
  * The link between an assist run and the chat run it handed to, on both runs' traces: `to` on the assist run, `from`
@@ -1007,8 +1100,57 @@ export interface AssistHandoffLink { to: string | null; from: string | null; rea
  * What GET /v1/agent/runs/:id/trace adds to RunTrace for the cursor assistant. `cards` (wave 3) holds one approval
  * card per proposal the run filed or showed through approval.card. `closing` is set on a finished assist run (not one
  * that handed off) and on a handoff's chat run; null elsewhere.
+ * Narrated tasks (ext/present.ts): `cardsFiled` names the cards of the run's own proposals and `cardsShown` the ones it
+ * only showed; a shown card the request's screen map already had on the page is left out of both and of `cards`, so
+ * the popover never shows a copy of a card the person is looking at. `scenes` holds a task run's scenes (code-derived
+ * from its settled tool steps and checked for the viewer) and `finale` the Inbox finale of a task that is waiting.
  */
-export interface AssistTraceExtras { handoff: AssistHandoffLink | null; closing: AssistClosing | null }
+export interface AssistTraceExtras {
+  handoff: AssistHandoffLink | null; closing: AssistClosing | null;
+  cardsFiled?: string[]; cardsShown?: string[];
+  scenes?: import("./present").Scene[];
+  finale?: import("./present").TaskFinale | null;
+  task?: import("./present").TaskInfo | null;
+}
+
+/**
+ * The words code says for the cursor assistant where the model wrote none: never a manifest title or an executor's
+ * internal step summary (a unit test pins that no run summary equals one).
+ * - `shown`: what an answer that only moved the view did, in the past tense, one line per kind of move.
+ * - `answerRequired`: the notice a presentation-only step with no ui__say gets while steps remain (no repair spent).
+ * - `alreadyOnScreen`: the hint a show or point at a card or record already on the page gets (ALREADY_ON_SCREEN).
+ * - `notVisible`: what a record the person's access does not open reads as.
+ */
+export const ASSIST_COPY = {
+  shown: {
+    point: "I pointed at it on the page.",
+    navigate: "I opened the page.",
+    show: "I showed it on the page.",
+    steps: "I set up a walkthrough; use Next and Back.",
+  },
+  shownFallback: "I showed it on the page.",
+  answerRequired: "Say in one line, with ui__say, what you showed and why, from the results above.",
+  alreadyOnScreen: "It is on the page. Point at it or answer with ui__say.",
+  notVisible: "I cannot see that record from your access.",
+  noReadYet: "No read for this kind of record yet.",
+} as const;
+export type ShownEffect = keyof typeof ASSIST_COPY.shown;
+/** The code line for a step that only moved the view: its moves in order, each kind once. */
+export function shownLine(effects: readonly string[]): string {
+  const lines = [...new Set(effects.filter((e): e is ShownEffect => Object.hasOwn(ASSIST_COPY.shown, e)))].map((e) => ASSIST_COPY.shown[e]);
+  return lines.length ? lines.join(" ") : ASSIST_COPY.shownFallback;
+}
+
+/**
+ * An explain question about what is under the pointer, read by code: a deictic word (this, that, here, these, it), or
+ * "explain", "what is", "what does this mean", "tell me about", or the right-click Explain chip's own text. A request
+ * that reads as a change or a task is not one (the caller checks that first).
+ */
+const EXPLAIN_RE = /\b(?:explain|what(?:'s| is| are| was| does)|what do(?:es)? (?:this|that|it) mean|tell me about|walk me through this|why is (?:this|that|it)|describe)\b|\b(?:this|that|these|those|here)\b/i;
+export function readsExplain(text: string): boolean {
+  const t = text.trim();
+  return t.length > 0 && t.length <= 400 && EXPLAIN_RE.test(t);
+}
 
 /** How a choice continues the thread: the client posts this text (recipe assist, same threadId) for the option picked. */
 export const choiceText = (o: Pick<ClosingChip, "label" | "id">): string =>

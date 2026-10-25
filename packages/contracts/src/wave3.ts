@@ -129,6 +129,26 @@ export const CHAT_ACT_TOOLS = [
   "payroll.propose_off_cycle", "expenses.decide", "time_off.decide",
 ] as const;
 /**
+ * Narrated tasks (ext/present.ts, the cursor assistant's task lane): a chat run in mode "task" gets chat's power
+ * exactly, with two reads swapped so it can read any record by id and the proposals it filed. The act list is
+ * CHAT_ACT_TOOLS with expenses.get folded into records.get (exp_ resolves to it) and agent.read_artifact giving its
+ * slot to proposals.list; the read list is CHAT_TOOLS_W3 with notices.get folded into records.get (ntc_ resolves to
+ * it) and agent.read_artifact giving its slot to proposals.list. Both stay exactly 16, and the three chat lists above
+ * are unchanged. comms.post_update keeps its slot (never offered; domain routing swaps a read into it).
+ */
+export const CHAT_TASK_ACT_TOOLS = [
+  "people.search", "people.get", "payroll.list_runs", "payroll.get_run", "actions.list", "memory.search", "proposals.list", "comms.post_update",
+  "reports.query", "expenses.list", "records.get", "time_off.list_requests", "time_off.get_balance",
+  "payroll.propose_off_cycle", "expenses.decide", "time_off.decide",
+] as const;
+export const CHAT_TASK_READ_TOOLS = [
+  "people.search", "people.get", "payroll.list_runs", "payroll.get_run", "tax.get_rates", "tax.list_registrations", "notices.list", "records.get",
+  "actions.list", "memory.search", "memory.read", "proposals.list", "comms.post_update", "reports.query", "expenses.list", "time_off.list_requests",
+] as const;
+/** Reads code dispatches into a task run itself (never offered to the model): the decision brief and the read of the cards it filed. */
+export const TASK_CODE_READS = ["tasks.brief", "proposals.get"] as const;
+
+/**
  * Wave 4 chat domain routing (docs/evals/error-analysis.md FM2). Both chat lists hold comms.post_update, which the loop
  * never offers to chat, so that slot can carry one domain read without breaking the cap of 16. Code (never the model)
  * picks it from the person's words when the run opens, and it is frozen in the run's allowlist like every other name.
