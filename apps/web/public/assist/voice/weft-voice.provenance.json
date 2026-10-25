@@ -3,7 +3,7 @@
   "file": {
     "path": "apps/web/public/assist/voice/weft-voice.bin",
     "bytes": 1318231,
-    "sha256": "34350b2ba632c90872cd0f9f5d21ac0069dc0147e865cceac559bee25b3e91e2"
+    "sha256": "ce8eb1c0a839f1ea6c14faba1a54f4a58bdf56c9b2c115807620c846fc8831f4"
   },
   "tensors": [
     {
@@ -13,7 +13,8 @@
         1,
         376,
         768
-      ]
+      ],
+      "sha256": "222dc33867cfac5bfba6172d2757bb9737bc4c42d412f0b4f99c54bd2f6a340c"
     },
     {
       "name": "audio_tokens",
@@ -21,7 +22,8 @@
       "dims": [
         1,
         250
-      ]
+      ],
+      "sha256": "d6ff529ba2bcd7122ad699484c9fb3473f1d565c7f7a309e14532b9b71bb1ba7"
     },
     {
       "name": "speaker_embeddings",
@@ -29,7 +31,8 @@
       "dims": [
         1,
         192
-      ]
+      ],
+      "sha256": "9c6712f9ce143311ce0ac5bcbf7ecebade236260b810a4c40a15a4afa4567724"
     },
     {
       "name": "speaker_features",
@@ -38,8 +41,16 @@
         1,
         500,
         80
-      ]
+      ],
+      "sha256": "aea50bd27dff39e6ae2d26d6729e1fec2d2defd0d107cec89773b19f01377241"
     }
+  ],
+  "condsLayouts": [
+    "speaker_emb: size (1,256) stride (256,1) contiguous",
+    "cond_prompt_speech_tokens: size (1,375) stride (375,1) contiguous",
+    "prompt_token: size (1,250) stride (250,1) contiguous",
+    "prompt_feat: size (1,500,80) stride (40000,1,500) permuted to contiguous",
+    "embedding: size (1,192) stride (192,1) contiguous"
   ],
   "sources": [
     {
@@ -77,6 +88,10 @@
     "sha256": "72b110185087d945dbdf54dee4e333848e1811bdd5fd6cb16ceb8da50006f0c9",
     "speakerRowMaxDiff": 0.00042945745064359997,
     "speechRowsMaxDiff": 0.0009658336639404297
+  },
+  "speakerFeaturesSteps": {
+    "frameStep": 0.5428264906502532,
+    "binStep": 0.5870286458851416
   },
   "builtBy": "scripts/assist/build-voice.ts"
 }

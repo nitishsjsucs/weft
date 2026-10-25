@@ -163,7 +163,8 @@ Voice:
   Cache Storage; the speech encoder (177 MB) is never fetched. The voice is a 1.3 MB file Weft serves itself
   (`apps/web/public/assist/voice/weft-voice.bin`, made by `pnpm voice:build` from `conds.pt` in
   `ResembleAI/chatterbox-nano` and two byte ranges of the pinned ONNX files, with its sources in
-  `weft-voice.provenance.json`), and ONNX Runtime Web's JSPI WebAssembly (about 17 MB) is served from Weft too. An
+  `weft-voice.provenance.json`; conds.pt stores the voice's mel prompt bin by bin, so the build reads each tensor by
+  the stride its pickle gives and checks the prompt reads as a spectrogram), and ONNX Runtime Web's JSPI WebAssembly (about 17 MB) is served from Weft too. An
   answer longer than about 120 characters is said in sentence-sized utterances, the next made while one plays. Where
   the browser cannot run it, or a download fails, spoken answers use Deepgram Aura-2 on the hosted app
   (`POST /api/_hosted/speak`, Workers AI, inside a 500-neuron share and RL_RUN) and the browser's own speech synthesis
