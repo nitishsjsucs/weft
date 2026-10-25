@@ -6,7 +6,8 @@ import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { fingerprint } from "../../../../packages/executor/src/vault/vault";
 import { CfApiError, type CfApi } from "../../../../scripts/cf/lib/cf-api";
-import { deployConfigs, PLACEHOLDER_IDS, readResources, usesMcpPlaceholder, writeLocalConfigs } from "../../../../scripts/cf/lib/configs";
+import { deployConfigs, observabilityProblems, PLACEHOLDER_IDS, readResources, readWranglerConfig, usesMcpPlaceholder, writeDeployConfigs, writeLocalConfigs } from "../../../../scripts/cf/lib/configs";
+import { LOG_SECRET_SHAPES, scanEvents } from "../../../../scripts/cf/lib/log-scan";
 import { MCP_ENTRY, MCP_PLACEHOLDER, mcpAlias, mergedTracks, TRACK_FILES } from "../../../../scripts/cf/lib/tracks";
 import { readEnvValue } from "../../../../scripts/cf/lib/env-file";
 import { scanImports } from "../../../../scripts/cf/lib/import-scan";
@@ -14,7 +15,7 @@ import { SNAPSHOT_STAND_INS, withSnapshotStandIns } from "../../../../scripts/cf
 import { ensureResources, NAMES } from "../../../../scripts/cf/resources";
 import { buildDeployable, DEPLOY_ORIGIN, filesWithTestSitekey, parseUploadSize, sizeProblems, TURNSTILE_TEST_SITEKEY, webBuildEnv, type BuildRecord } from "../../../../scripts/cf/build";
 import { TURNSTILE_TEST_SITEKEY as WEB_TEST_SITEKEY } from "../../../web/src/lib/hosted/flags";
-import { deployRefusals } from "../../../../scripts/cf/deploy";
+import { deployConfigRefusals, deployRefusals } from "../../../../scripts/cf/deploy";
 import { summarize, type BudgetData } from "../../../../scripts/cf/budget";
 import { snapshotId, snapshotMemoryProblem, unrevokedSeedKeys, vaultFingerprint } from "../../../../scripts/cf/snapshot";
 import { deferredWorlds, devVars, poolRestoreProblem, portInUse, turnstileVerifyUrl } from "../../../../scripts/cf/dev";
@@ -60,6 +61,47 @@ describe("config rendering", () => {
     expect((front.vars as Record<string, string>).TURNSTILE_SITEKEY).toBe("1x00000000000000000000AA");
     const real = writeLocalConfigs({ dir: join(dir, "local2"), engine: "real", origin: "http://x", assetsDir: "/tmp/a" });
     expect((JSON.parse(readFileSync(real.core, "utf8")) as { main: string }).main).toMatch(/src\/core\/index\.ts$/);
+  });
+
+  it("keeps invocation logs (and so request headers) out of Workers Logs, with console logs and core traces on (design 10)", () => {
+    type Obs = { enabled?: boolean; head_sampling_rate?: number; redact_query_string?: boolean; logs?: { enabled?: boolean; head_sampling_rate?: number; invocation_logs?: boolean }; traces?: { enabled?: boolean; head_sampling_rate?: number } };
+    const rendered = deployConfigs({ resources: null });
+    for (const name of ["core", "front"] as const) {
+      const o = readWranglerConfig(name).observability as Obs;
+      expect(o.enabled).toBe(true);
+      expect(o.redact_query_string).toBe(true);
+      expect(o.logs).toMatchObject({ enabled: true, invocation_logs: false });
+      // wrangler samples a logs block without its own rate at 1, and the most specific setting wins.
+      expect(o.logs!.head_sampling_rate).toBe(o.head_sampling_rate);
+      expect(rendered[name].observability).toEqual(o);
+      expect(observabilityProblems(name, rendered[name])).toEqual([]);
+    }
+    expect((readWranglerConfig("core").observability as Obs).traces).toEqual({ enabled: true, head_sampling_rate: 0.05 });
+    expect(observabilityProblems("front", { observability: { enabled: true, head_sampling_rate: 0.2 } })).toEqual(["front: observability.logs.invocation_logs is not false, so Workers Logs would store every request's headers"]);
+    expect(observabilityProblems("core", { observability: { enabled: true, head_sampling_rate: 0.5, logs: { enabled: true, invocation_logs: false } } })).toEqual(["core: observability.logs.head_sampling_rate differs from observability.head_sampling_rate"]);
+    expect(observabilityProblems("core", { observability: { enabled: false } })).toEqual([]);
+    // cf:deploy reads the build's rendered configs and refuses invocation logs.
+    const appsCf = join(dir, "deploy-cfg");
+    mkdirSync(appsCf, { recursive: true });
+    expect(deployConfigRefusals(appsCf)).toHaveLength(2);
+    writeDeployConfigs(rendered, "deploy", appsCf);
+    expect(deployConfigRefusals(appsCf)).toEqual([]);
+    writeDeployConfigs({ ...rendered, front: { ...rendered.front, observability: { enabled: true, head_sampling_rate: 0.2 } } }, "deploy", appsCf);
+    expect(deployConfigRefusals(appsCf)).toEqual(["front: observability.logs.invocation_logs is not false, so Workers Logs would store every request's headers"]);
+  });
+
+  it("counts the credential shapes in Workers Logs events, a v1. session, grant or ctx token among them", () => {
+    const tok = `v1.${"a".repeat(24)}.${"b".repeat(43)}`;
+    const c = scanEvents([
+      { $workers: { event: { request: { headers: { "x-weft-ctx": tok, cookie: `weft_session=${tok}` } } } } },
+      { message: "{\"evt\":\"front.request\",\"path\":\"/api/v1/health\"}" },
+      { message: "x-weft-proxy: [redacted]" },
+    ]);
+    expect(c.events).toBe(3);
+    expect(Object.keys(c.shapes)).toEqual(LOG_SECRET_SHAPES.map((s) => s.name));
+    expect(c.shapes["session, grant or ctx token (v1.)"]).toEqual({ events: 1, matches: 2 });
+    expect(c.shapes["x-weft-* credential header with a value"]).toEqual({ events: 1, matches: 1 });
+    expect(c.shapes["sk- provider key"]).toEqual({ events: 0, matches: 0 });
   });
 
   it("stands the @weft/mcp placeholder in only while cf3-agent's entry is absent", () => {

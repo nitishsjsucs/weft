@@ -13,6 +13,9 @@ export const LOG_SECRET_SHAPES: readonly { name: string; re: RegExp }[] = [
   // A credential-bearing trust header with a value, as a header map ("x-weft-ctx":"v1...") or a header line
   // (x-weft-proxy: ...). A redacted value ("[redacted]") does not count.
   { name: "x-weft-* credential header with a value", re: /\bx-weft-(?:proxy|ctx|smoke|admin)["']?\s*[:=]\s*["']?[A-Za-z0-9._~+/=-]{8,}/gi },
+  // A session, grant or ctx token (v1.<claims>.<signature>, the shape apps/cf/src/shared/log.ts scrubs), wherever it
+  // sits: a cookie value counts as well as a header.
+  { name: "session, grant or ctx token (v1.)", re: /\bv1\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{20,}/g },
 ];
 
 export interface LogScanCounts {

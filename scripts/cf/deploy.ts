@@ -8,8 +8,8 @@
 //                                         KV snapshot.version; it refuses a build with placeholders, without
 //                                         resources, with the test sitekey in its web export, with uncommitted
 //                                         changes, with node:fs, node:child_process or node:net reachable from
-//                                         weft-core, with a snapshot that has no company memory, or sealed with
-//                                         another vault key
+//                                         weft-core, with a snapshot that has no company memory, sealed with
+//                                         another vault key, or with Workers Logs invocation logs on (design 10)
 //   with-cf.sh pnpm cf:deploy rollback <core version> <front version>
 //
 // After a deploy the first step is the transaction conformance run (POST /api/_admin/conformance); any failure means
@@ -19,7 +19,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOSTED_CONFIG_KEYS } from "../../packages/contracts/src/ext/cf-hosted";
 import type { BuildRecord } from "./build";
+import { observabilityProblems, type WorkerName } from "./lib/configs";
 import { CF_SECRETS_FILE, CF_DIR, ensureEnvValue, readEnvValue, REPO_ROOT, WEFT_SECRETS_FILE, WORKER_SECRETS } from "./lib/env-file";
+import { parseJsonc } from "./lib/jsonc";
 import { vaultFingerprint } from "./snapshot";
 
 const LAST_BUILD = join(REPO_ROOT, ".scratch/cf-build/last.json");
@@ -38,6 +40,17 @@ export function deployRefusals(b: BuildRecord, deployVaultKey: string | null): s
   if (!deployVaultKey) out.push("WEFT_VAULT_KEY is not in the cf secrets file (pnpm cf:deploy secrets)");
   else if (b.snapshot.vaultKeyFingerprint !== vaultFingerprint(deployVaultKey)) out.push("the snapshot was sealed with another vault key (pnpm cf:build --deploy-snapshot)");
   if (b.sizes.front.uploadKiB >= 1024 || b.sizes.core.uploadKiB >= 16 * 1024) out.push("a bundle is over its size limit");
+  return out;
+}
+
+/** Why the build's rendered wrangler configs may not be deployed (empty when they may): today, invocation logs. */
+export function deployConfigRefusals(appsCf: string): string[] {
+  const out: string[] = [];
+  for (const name of ["core", "front"] as WorkerName[]) {
+    const f = join(appsCf, `wrangler.${name}.deploy.json`);
+    if (!existsSync(f)) { out.push(`the build has no ${f}`); continue; }
+    out.push(...observabilityProblems(name, parseJsonc(readFileSync(f, "utf8"))));
+  }
   return out;
 }
 
@@ -74,9 +87,9 @@ function deploy(argv: string[]): void {
   const recordFile = i >= 0 ? join(argv[i + 1]!, "apps/cf/dist/build.json") : LAST_BUILD;
   if (!existsSync(recordFile)) { console.error("cf:deploy: no build record; run pnpm cf:build first"); process.exit(1); }
   const b = JSON.parse(readFileSync(recordFile, "utf8")) as BuildRecord;
-  const refusals = deployRefusals(b, readEnvValue(CF_SECRETS_FILE, "WEFT_VAULT_KEY"));
-  if (refusals.length) { console.error(`cf:deploy: refusing build ${b.sha.slice(0, 12)}:\n  ${refusals.join("\n  ")}`); process.exit(1); }
   const cf = join(b.dir, "apps/cf");
+  const refusals = [...deployRefusals(b, readEnvValue(CF_SECRETS_FILE, "WEFT_VAULT_KEY")), ...deployConfigRefusals(cf)];
+  if (refusals.length) { console.error(`cf:deploy: refusing build ${b.sha.slice(0, 12)}:\n  ${refusals.join("\n  ")}`); process.exit(1); }
   if (existsSync(join(cf, "d1"))) run("pnpm", ["exec", "wrangler", "d1", "migrations", "apply", "weft-ops", "--remote", "-c", "wrangler.core.deploy.json"], cf);
   run("pnpm", ["exec", "wrangler", "deploy", "-c", "wrangler.core.deploy.json"], cf);
   run("pnpm", ["exec", "wrangler", "deploy", "-c", "wrangler.front.deploy.json"], cf);

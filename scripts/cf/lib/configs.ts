@@ -59,6 +59,20 @@ export function deployConfigs(o: { resources: CfResources | null; accountId?: st
   return { core, front };
 }
 
+interface Observability { enabled?: boolean; head_sampling_rate?: number; logs?: { enabled?: boolean; head_sampling_rate?: number; invocation_logs?: boolean } }
+
+/** Why a rendered config would store request headers in Workers Logs (empty when it would not, design 10). An
+ * invocation log keeps the whole incoming request, headers included, and wrangler turns it on unless
+ * observability.logs.invocation_logs is false; a logs block without its own sampling rate samples at 1. */
+export function observabilityProblems(name: WorkerName, cfg: Record<string, unknown>): string[] {
+  const o = cfg.observability as Observability | undefined;
+  if (!o?.enabled) return [];
+  const out: string[] = [];
+  if (o.logs?.invocation_logs !== false) out.push(`${name}: observability.logs.invocation_logs is not false, so Workers Logs would store every request's headers`);
+  if (o.logs && o.logs.head_sampling_rate !== o.head_sampling_rate) out.push(`${name}: observability.logs.head_sampling_rate differs from observability.head_sampling_rate`);
+  return out;
+}
+
 /** True when the core config stands @weft/mcp in for its placeholder (cf3-agent not merged): never deployable. */
 export const usesMcpPlaceholder = (core: Record<string, unknown>): boolean => !!(core.alias as Record<string, string> | undefined)?.["@weft/mcp"];
 

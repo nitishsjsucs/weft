@@ -3,6 +3,9 @@
 // are off, and the front Worker reaches it through Durable Object bindings and the CORE service binding.
 // Resource ids are placeholders: scripts/cf/config.ts renders the deploy config from apps/cf/resources.json
 // (written by pnpm cf:resources). Secrets (design 9.3) are installed with scripts/cf/put-secret.sh, never here.
+// Invocation logs are off because they store each request's headers (the trust headers, cookies, Authorization); Workers
+// Logs keeps Weft's redacted console lines, and CPU comes from GraphQL and these traces (design 10). The logs block repeats
+// the sampling rate because the most specific setting wins and wrangler's own default for it is 1.
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "weft-core",
@@ -64,5 +67,11 @@
     "WEFT_POOL_SIZE": "2",
     "WEFT_PUBLIC_ORIGIN": "https://weft.nitish-ratakonda.workers.dev"
   },
-  "observability": { "enabled": true, "head_sampling_rate": 0.5, "traces": { "enabled": true, "head_sampling_rate": 0.05 } }
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.5,
+    "redact_query_string": true,
+    "logs": { "enabled": true, "head_sampling_rate": 0.5, "invocation_logs": false },
+    "traces": { "enabled": true, "head_sampling_rate": 0.05 }
+  }
 }

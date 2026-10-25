@@ -56,7 +56,7 @@ Left for the Deploy stage, listed by `pnpm cf:resources` as manual steps:
 | Rate Limiting namespace | `4103` | `RL_RUN` (6 per 60 s) | live run admission per visitor | per location, eventually consistent |
 | Cron Trigger | `*/15 * * * *` | weft-core `scheduled()` | the Lobby sweep (lease ends, resets, restores within the budget), orphaned reservations, bookmarks, parked jobs | 5 per account (this makes 2) |
 | Service entrypoint | `HostedExtras` | `CORE` service binding in weft | help search, dictation, the Platform and model comparison readouts, exports | not billed as separate requests |
-| Workers Logs and traces | `observability` on, head sampling 0.5, traces 0.05 | | structured, redacted events; CPU per invocation | 200,000 events a day, 3-day retention |
+| Workers Logs and traces | `observability` on, head sampling 0.5, invocation logs off, traces 0.05, query strings redacted | | console events; CPU from GraphQL and traces | 200,000 events a day, 3-day retention |
 
 Plus the KV `CONFIG`, D1 `OPS`, R2 `FILES`, Vectorize `MEMVEC` and the `JOBS` and `RENDER` producers from the table above.
 
@@ -67,7 +67,7 @@ Plus the KV `CONFIG`, D1 `OPS`, R2 `FILES`, Vectorize `MEMVEC` and the `JOBS` an
 | Rate Limiting namespace | `4101` | `RL_API` (600 per 60 s per IP hash) | `/api` GETs; a signed smoke visit skips it (design 6.3) | per location, eventually consistent |
 | Rate Limiting namespace | `4102` | `RL_MUTATE` (30 per 60 s per IP hash) | every mutation, the smoke's included | as above |
 | Rate Limiting namespace | `4104` | `RL_MCP` (60 per 60 s per key) | remote MCP requests | as above |
-| Workers Logs | `observability` on, head sampling 0.2 | | front events | shares the allowance above |
+| Workers Logs | `observability` on, head sampling 0.2, invocation logs off, query strings redacted | | front console events | shares the allowance above |
 
 Plus `COMPANY`, `LOBBY` and `SPEND` (with `script_name: "weft-core"`), the `CORE` service binding, KV `CONFIG` and `ASSETS`.
 

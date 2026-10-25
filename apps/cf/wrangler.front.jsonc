@@ -2,6 +2,9 @@
 // the Next static export served as assets with no Worker invocation; the Worker runs first only for /api/* and /mcp.
 // Resource ids and the Turnstile sitekey are placeholders that scripts/cf/config.ts renders from
 // apps/cf/resources.json (pnpm cf:resources). Secrets (design 9.3) go in with scripts/cf/put-secret.sh, never here.
+// Invocation logs are off because they store each request's headers (the smoke and admin signatures, cookies,
+// Authorization) and the client IP; Workers Logs keeps Weft's redacted console lines and CPU comes from GraphQL (design
+// 10). The logs block repeats the sampling rate because the most specific setting wins and wrangler's default for it is 1.
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "weft",
@@ -36,5 +39,10 @@
     "WEFT_PUBLIC_ORIGIN": "https://weft.nitish-ratakonda.workers.dev",
     "WEFT_POOL_SIZE": "2"
   },
-  "observability": { "enabled": true, "head_sampling_rate": 0.2 }
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.2,
+    "redact_query_string": true,
+    "logs": { "enabled": true, "head_sampling_rate": 0.2, "invocation_logs": false }
+  }
 }

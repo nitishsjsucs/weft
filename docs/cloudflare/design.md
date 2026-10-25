@@ -362,7 +362,7 @@ The Rate Limiting binding is per location and eventually consistent (measured: 2
 - **Module state.** `WorldScope` keys the write-lock tail, the auth `Window` limiters (`usr_dana` exists in every world), otel `learned`, `recallNotes` and the trace redactor, and the integrations webhook receivers. A test runs two slots in one isolate and checks they share nothing. An import scan fails if `node:fs`, `node:child_process` or `node:net` is reachable from the weft-core entry.
 - **"Viewing as".** `WEFT_DEV_AUTH=1` keeps the persona switch inside the visitor's own world; on the showcase it only changes what is read.
 - **Cross-world data.** D1 and the Platform page hold cross-world rows, but visitors see aggregates only (provider, model, steps, cost, outcome), never content.
-- **IPs.** Hashed with a daily salt derived from `WEFT_SESSION_SECRET`, never stored raw. Every per-IP key (the per-IP-hash lease count, the rate limits, the IP-hash spend cap) hashes an IPv4 address as it is, an IPv6 address by its /56 prefix (ISPs commonly delegate a whole /56 to one subscriber, so its 256 /64s count once) and an IPv4-mapped IPv6 address as its IPv4 address. Workers Logs events carry the client IP as platform metadata (measured), so head sampling stays low and log dumps stay out of the repo.
+- **IPs.** Hashed with a daily salt derived from `WEFT_SESSION_SECRET`, never stored raw. Every per-IP key (the per-IP-hash lease count, the rate limits, the IP-hash spend cap) hashes an IPv4 address as it is, an IPv6 address by its /56 prefix (ISPs commonly delegate a whole /56 to one subscriber, so its 256 /64s count once) and an IPv4-mapped IPv6 address as its IPv4 address. Workers Logs invocation logs carried the client IP as platform metadata (measured); they are off since 2026-10-24 (section 10), and whether console events still carry it is to verify with the first `pnpm cf:budget --logs` after that deploy. Until then head sampling stays low and log dumps stay out of the repo.
 - **PDF rendering.** HTML comes from Weft templates with escaped text and is loaded with `page.setContent`; JavaScript is off and every network request is intercepted and aborted, so Browser Run cannot be used for SSRF.
 
 ### 6.5 Degradation ladder
@@ -401,8 +401,8 @@ The Lobby computes a level from its daily counters against Weft's shares (8.2):
 | Rate Limiting binding | use | coarse per-IP-hash and per-key throttles; per-visitor run admission | per location, eventually consistent; period 10 or 60 s | probe: Rate Limiting binding; developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/ |
 | Turnstile | use | human check at lease start and before mutation windows | 20 widgets, unlimited challenges, 10 hostnames per widget; the workers.dev hostname was accepted at widget creation | probe: Turnstile; developers.cloudflare.com/turnstile/plans/ |
 | Cron Triggers | use (1) | `*/15` Lobby sweep, orphan settle, bookmark refresh, daily budget row | 5 per account (1 used, this makes 2); 10 ms CPU; about 5m40s to propagate | probe: Cron Triggers; developers.cloudflare.com/workers/platform/limits/ |
-| Workers Logs | use | structured, redacted logs; the per-invocation CPU source | 200,000 events a day, 3-day retention; 0.5 GB a day shared from 2026-12-01 | probe: Workers Logs; developers.cloudflare.com/workers/observability/logs/workers-logs/ |
-| Workers traces | use at 5% | gateway, DO RPC and queue latency | shares the Observability allowance | developers.cloudflare.com/workers/observability/traces/ |
+| Workers Logs | use | Weft's structured, redacted console lines only; invocation logs off (they stored request headers: `x-weft-proxy`, `x-weft-ctx`, cookies, Authorization, the client IP) | 200,000 events a day, 3-day retention; 0.5 GB a day shared from 2026-12-01 | probe: Workers Logs; developers.cloudflare.com/workers/observability/logs/workers-logs/ |
+| Workers traces | use at 5% (weft-core) | gateway, DO RPC and queue latency; root spans carry `cloudflare.cpu_time_ms` and `cloudflare.outcome`, the per-invocation CPU sample for weft-core; of the request headers traces record only accept, accept-encoding and accept-language | shares the Observability allowance | developers.cloudflare.com/workers/observability/traces/ |
 | GraphQL Analytics API | use (ops script) | CPU p50 and p99, DO rows per slot name, gateway cost | needs Account Analytics Read | probe: GraphQL Analytics API |
 | Secrets Store | use in phase 2 | holds the OpenAI key for AI Gateway BYOK | 1 store per account (exists, empty) | probe: Secrets Store |
 | Remote MCP on Workers | use | `/mcp` Streamable HTTP for external agents, inside the slot DO | counts as Worker and DO requests | developers.cloudflare.com/agents/model-context-protocol/protocol/transport/ |
@@ -437,7 +437,7 @@ The deploy track updates these with the measured numbers:
 - Durable Object CPU on Free is 30 s per invocation in practice (measured), not 10 ms.
 - R2 is already active on this account, so no card is needed.
 - Free Worker size is 64 MiB uncompressed; the 3 MB compressed limit was removed on 2026-09-04.
-- `wrangler tail` is not relied on; CPU comes from Workers Logs and GraphQL.
+- `wrangler tail` is not relied on; CPU comes from GraphQL, with core traces as the per-invocation sample.
 
 ## 8. CPU and cap budgets
 
@@ -457,7 +457,7 @@ The deploy track updates these with the measured numbers:
 | Queue consumer | Workers limit | | I/O bound; `@cloudflare/puppeteer` imported lazily |
 | Startup | 1 s | | weft-core top level evaluates only class shells; `@weft/*` loads lazily |
 
-**Memory.** The isolate limit is 128 MB. Weft's modules took 66.6 MB of heap under tsx and each extra world about 1 MB (verified locally, upper bound). cf4 measures heap in Miniflare with 4 slots in one isolate (target under 100 MB), and the deploy track checks that Workers Logs show no `exceededMemory` outcome.
+**Memory.** The isolate limit is 128 MB. Weft's modules took 66.6 MB of heap under tsx and each extra world about 1 MB (verified locally, upper bound). cf4 measures heap in Miniflare with 4 slots in one isolate (target under 100 MB), and the deploy track checks in GraphQL (`pnpm cf:budget`) that no invocation ended `exceededResources` (`workersInvocationsAdaptive`) and no object counted `exceededMemoryErrors` or `exceededCpuErrors` (`durableObjectsPeriodicGroups`).
 
 **Subrequests.** 50 external fetches per invocation. A chat run makes at most 12 steps times 3 attempts, 36 model fetches; a routine at most 18. One live run per alarm invocation; SpendDO RPCs, `env.AI` and Vectorize count against the 1,000 Cloudflare-service subrequests. The front Worker makes at most one siteverify per request, plus one retry with the same idempotency key after a transport failure. A per-invocation fetch counter asserts at most 40 in tests.
 
@@ -474,7 +474,7 @@ Weft takes 60% of the request, row, duration and log caps and half of the AI, qu
 | DO duration 13,000 GB-s | 75 | 7,800 | about 25 GB-s (3 min active at 128 MB; hibernated sockets are free) | about 310 |
 | OpenAI (Weft day cap) | n/a | $2.00 | $0.0030 to $0.0048 per live tour (verified locally) | about 400 |
 | Workers AI 10,000 neurons | about 1,800 | 5,000 | only when switched; speech only when the browser cannot speak | about 8 agent runs, 1 spoken answer |
-| Workers Logs 200,000 events | | 120,000 | about 1 per invocation at sampling 0.2 (front) and 0.5 (core) | fits |
+| Workers Logs 200,000 events | | 120,000 | notable console events only, at sampling 0.2 (front) and 0.5 (core), well under one per invocation (invocation logs off) | fits |
 | Queue operations 10,000 | | 5,000 | about 3 per job | fits |
 | Workflow steps 3,000 | 4 workflows exist | 1,500 | about 10 per full restore | fits |
 | Browser minutes 10 | | 5 | about 3 s per uncached PDF | about 90 PDFs |
@@ -576,7 +576,9 @@ Generated values go to `~/Developer/projects/.weft.cf.secrets.env` (mode 600, ou
     "WEFT_SEMANTIC_RECALL": "0", "WEFT_RUN_USD_CAP": "0.10", "WEFT_DAY_USD_CAP": "2.00", "WEFT_LIVE_USD_CAP": "0.50",
     "WEFT_VISITOR_DAY_USD_CAP": "0.25", "WEFT_IP_DAY_USD_CAP": "0.50", "WEFT_NEURON_DAY_CAP": "5000",
     "WEFT_POOL_SIZE": "4", "WEFT_PUBLIC_ORIGIN": "https://weft.nitish-ratakonda.workers.dev" },
-  "observability": { "enabled": true, "head_sampling_rate": 0.5, "traces": { "enabled": true, "head_sampling_rate": 0.05 } }
+  "observability": { "enabled": true, "head_sampling_rate": 0.5, "redact_query_string": true,
+    "logs": { "enabled": true, "head_sampling_rate": 0.5, "invocation_logs": false },
+    "traces": { "enabled": true, "head_sampling_rate": 0.05 } }
 }
 ```
 
@@ -585,7 +587,9 @@ Generated values go to `~/Developer/projects/.weft.cf.secrets.env` (mode 600, ou
 - `assets`: `directory` `../web/out`, binding `ASSETS`, `html_handling` `force-trailing-slash`, `not_found_handling` `404-page`, `run_worker_first` `["/api/*", "/mcp", "/mcp/*"]`;
 - `COMPANY`, `LOBBY` and `SPEND` with `script_name: "weft-core"`, and a service binding `CORE` to the `HostedExtras` entrypoint;
 - KV `CONFIG`; rate limits `RL_API` (600 per 60 s, 6.3), `RL_MUTATE` (30 per 60 s) and `RL_MCP` (60 per 60 s);
-- vars `TURNSTILE_SITEKEY` and `WEFT_PUBLIC_ORIGIN`; observability with head sampling 0.2.
+- vars `TURNSTILE_SITEKEY` and `WEFT_PUBLIC_ORIGIN`; observability with head sampling 0.2, `redact_query_string`, and `"logs": { "enabled": true, "head_sampling_rate": 0.2, "invocation_logs": false }`.
+
+The nested logs block repeats each script's sampling rate on purpose: the most specific setting wins, and wrangler's default for `logs.head_sampling_rate` is 1.
 
 wrangler is pinned exactly at 4.151.3 (already on this Mac), with the matching miniflare, workerd and `@cloudflare/workers-types`, plus `@cloudflare/puppeteer` 1.4.0 (used by the probe). No `agents` package.
 
@@ -599,7 +603,7 @@ wrangler is pinned exactly at 4.151.3 (already on this Mac), with the matching m
 
 ## 10. Observability
 
-- **Workers Logs:** one JSON line per notable event, `{evt, slot, gen, run, step, outcome, ms, rowsRead, rowsWritten}`, passed through the executor redactor. No prompts, keys, cookies or raw IPs in Weft's fields. Workers Logs was the most reliable per-invocation CPU source in the probe (`$workers.cpuTimeMs`, `outcome`). A Worker that streams a DO response shows outcome `canceled`, which is noise.
+- **Workers Logs:** one JSON line per notable event, `{evt, slot, gen, run, step, outcome, ms, rowsRead, rowsWritten}`, passed through the executor redactor. No prompts, keys, cookies or raw IPs in Weft's fields. Invocation logs are off (`observability.logs.invocation_logs` false in both configs, since 2026-10-24): each one stored the full incoming request, headers included, so the trust headers (`x-weft-proxy`, `x-weft-ctx`, `x-weft-principal`), the smoke and admin signatures, cookies, Authorization and the client IP sat in Workers Logs for 3 days. In the probe they were the most reliable per-invocation CPU source (`$workers.cpuTimeMs`, `outcome`); that source is now the GraphQL quantiles and per-object CPU below, plus the 5% core traces, whose root spans carry `cloudflare.cpu_time_ms` and `cloudflare.outcome`. The front has GraphQL only. Both scripts set `redact_query_string`, since Help search carries visitor-typed text in its query. `pnpm cf:deploy` refuses a rendered config with invocation logs on, or with a logs sampling rate that differs from the script's. Events stored before the change cannot be deleted and age out with the 3-day retention; `WEFT_PROXY_SECRET`, the one captured value that stays valid, is rotated after the first deploy with the change (an operator step: `x-weft-ctx` and the smoke and admin signatures expire within minutes).
 - **`pnpm cf:budget` (GraphQL):** `workersInvocationsAdaptive` (CPU p50 and p99 and status per script), `durableObjectsPeriodicGroups` (CPU, rows read and written, `exceededCpuErrors` per slot name), `aiGatewayRequestsAdaptiveGroups` (requests, tokens, cost) and Workers AI neurons; it compares the ledger with the gateway cost and writes `budget_daily` to D1. `wrangler tail` is not relied on (it rarely delivers events on this Mac).
 - **In app (unchanged):** run trace (`run_steps`), `GET /v1/agent/costs`, `GET /v1/actions/verify`. **New:** the Platform page (today's dollars against the caps, neurons, restores left, leases, queue dead letters, the degradation level). Its `GET /api/_hosted/platform` is anonymous, so the Lobby's readout carries the extras' counters and the SpendDO status its 30 s level memo already read (one Lobby RPC, and a SpendDO one only when that memo is cold), the dead-letter count stops at 1,000 entries of the `failed_at` index, and weft-core reuses the whole readout for 30 s per isolate, where it made four to five DO RPCs per request, the model comparison page (D1 aggregates), and an admin-only `GET /api/_ops`.
 - **Traces:** Cloudflare traces at 5%. Weft's OpenInference spans stay off on hosted, so scenario 8 shows the in-app run trace and the gateway log entries carrying the run's metadata instead of Phoenix. OTLP export is possible later.
@@ -665,7 +669,7 @@ The deployed checks run on UTC day 2 of provisioning, not on the provisioning da
   7. Chart: Sep 2026 $537,996.96, total $5,302,554.78; Lena Brooks $139,240.00 effective Oct 16.
   8. Remote MCP with the official SDK client over Streamable HTTP, with the MCP key of an operator lease's pool slot (slot-smoke mints none): 122 tools, read the notice, `tax__update_rate` returns `pending_approval`; the in-app run trace is present and the gateway log carries the run's metadata.
 - **Extras:** an uploaded receipt gets an OCR extract within 60 s; an offer letter PDF downloads and the second request is served from R2; Help search returns the tour document; the dead-letter queue is empty; the last Lobby sweep is under 20 minutes old.
-- **After:** `GET /v1/actions/verify` valid; `slot-smoke` reset; `pnpm cf:budget` shows CPU p99 under the targets and no `exceededResources`; `pnpm cf:budget --logs` finds no credential shape (`sk-`, `weft_sk_`, a full `wk_mcp_` key, an `x-weft-*` credential header with a value) in the day's Workers Logs events, counted by prefix and never compared with a loaded secret.
+- **After:** `GET /v1/actions/verify` valid; `slot-smoke` reset; `pnpm cf:budget` shows CPU p99 under the targets and no `exceededResources`; `pnpm cf:budget --logs` finds no credential shape (`sk-`, `weft_sk_`, a full `wk_mcp_` key, an `x-weft-*` credential header with a value, a `v1.` session, grant or ctx token) in the day's Workers Logs events, counted by prefix and never compared with a loaded secret. The first full UTC day after a deploy that turns invocation logs off shows 0 matches for the `x-weft-*` and `v1.` shapes and a much lower event count.
 - **`--live`** (Nitish's opt-in): one notice run on Luna in an operator-leased pool slot under the caps, about $0.0012, and one Workers AI run recorded in D1 (not gating).
 
 ## 12. Risks
@@ -683,7 +687,7 @@ The deployed checks run on UTC day 2 of provisioning, not on the provisioning da
 11. **Next export details.** `pageExtensions` exclusion of `proxy.ts`, `_redirects` 200 rewrites on Workers assets and the CSP hash step each have a first check in cf5 and a named fallback.
 12. **Module-level state shared by DO instances in one isolate.** The `WorldScope` audit must be complete; the two-slots-one-isolate test guards it.
 13. **Isolate memory.** 66.6 MB under tsx is an upper bound against 128 MB; measured in cf4 with 4 slots.
-14. **Privacy.** Gateway logs keep visitor-typed text; Workers Logs carry client IPs as platform metadata; Observability ingestion becomes 0.5 GB a day shared from 2026-12-01.
+14. **Privacy.** Gateway logs keep visitor-typed text; Workers Logs invocation logs carried client IPs as platform metadata until they were turned off (2026-10-24), and whether console events still do is to verify after that deploy; Observability ingestion becomes 0.5 GB a day shared from 2026-12-01.
 15. **Token breadth.** `CF_SETUP_TOKEN` includes Billing Write, Account API Tokens Write and Access and Zero Trust write. A narrower deploy token reduces the damage if it leaks.
 16. **Turnstile on workers.dev.** The hostname was accepted at widget creation (measured); the challenge flow in a real browser is checked once by Nitish.
 17. **Scenario 8 differs on hosted.** Phoenix is not hosted; `docs/demo-scenarios.md` gets a hosted note.

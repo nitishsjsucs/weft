@@ -36,6 +36,8 @@ describe("cf:budget --logs", () => {
       "Weft API key (weft_sk_)": { events: 1, matches: 1 },
       "MCP key (wk_mcp_)": { events: 1, matches: 2 },
       "x-weft-* credential header with a value": { events: 2, matches: 2 },
+      // The x-weft-ctx value in e3 is also a v1. token, which a cookie can carry with no x-weft-* name beside it.
+      "session, grant or ctx token (v1.)": { events: 1, matches: 1 },
     });
     expect(scanEvents([event("clean"), FIXTURE[4]!]).shapes["MCP key (wk_mcp_)"]).toEqual({ events: 0, matches: 0 });
   });
