@@ -17,6 +17,9 @@ export interface PdfRouteDeps {
   world: { slot: string; gen: number; mode: WorldMode; snapshot: string };
   /** From the verified x-weft-ctx. */
   ctx: { human: boolean; smoke: boolean };
+  /** The request's x-weft-principal: who the document is read as. Without one the app's own auth refuses every read
+   * with a bare 401, so the route refuses first, with PRINCIPAL_REQUIRED. */
+  principal: string | null;
   /** An in-process GET on the world's Hono app with the request's own principal headers. */
   app: (path: string) => Promise<Response>;
   files: R2BucketLike;
@@ -99,6 +102,7 @@ export async function pdfDataFor(deps: PdfRouteDeps, kind: PdfKind, subjectId: s
 export async function handleHostedPdf(path: string, deps: PdfRouteDeps): Promise<Response> {
   const parsed = parsePdfPath(path);
   if (!parsed) return json(404, { _tag: "NotFound", message: "Use /api/_hosted/pdf/<offer_letter|signed_agreement|pay_stub>/<id>" });
+  if (!deps.principal) return json(401, { _tag: "Unauthorized", code: "PRINCIPAL_REQUIRED", message: "This request names no person to read the document as (x-weft-principal)" });
   let data: PdfData | Response;
   try { data = await pdfDataFor(deps, parsed.kind, parsed.subjectId); } catch (e) {
     if (e instanceof Upstream) return new Response(e.res.body, { status: e.res.status, headers: { "content-type": e.res.headers.get("content-type") ?? "application/json", "cache-control": "no-store" } });

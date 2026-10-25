@@ -253,6 +253,9 @@ export function receiptOcrMismatches(x: ReceiptExtractView): string[] {
   return out;
 }
 
+/** Who the smoke's raw requests act as: Dana, the admin persona frontFetch sends on every other smoke call. */
+export const SMOKE_PRINCIPAL = "usr_dana";
+
 const EXTRAS: Check[] = [
   {
     id: "extras.receipt-ocr",
@@ -280,10 +283,13 @@ const EXTRAS: Check[] = [
       const offer = await e.smoke.get<{ id: string; documentId: string | null }>("/api/v1/offers/offr_0004");
       ensure(offer.documentId, "offr_0004 has no documentId");
       const path = `/api/_hosted/pdf/offer_letter/${offer.documentId}`;
+      // The route reads the document as the request's x-weft-principal, as the web's PDF button sends it; without one
+      // the app's own auth answers 401. The smoke signature covers the method and path only.
+      const headers = async () => ({ "x-weft-smoke": await e.sign.smoke("GET", path), "x-weft-principal": SMOKE_PRINCIPAL });
       const t0 = Date.now();
       let first: Response | null = null;
       for (;;) {
-        const res = await fetch(`${e.o.url}${path}`, { headers: { "x-weft-smoke": await e.sign.smoke("GET", path) }, signal: AbortSignal.timeout(30_000) });
+        const res = await fetch(`${e.o.url}${path}`, { headers: await headers(), signal: AbortSignal.timeout(30_000) });
         if (res.status === 200) { first = res; break; }
         ensure(res.status === 202, `the PDF route answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
         await res.arrayBuffer();
@@ -292,7 +298,7 @@ const EXTRAS: Check[] = [
       }
       const bytes = new Uint8Array(await first.arrayBuffer());
       ensure(first.headers.get("content-type") === "application/pdf" && Buffer.from(bytes.slice(0, 5)).toString("latin1") === "%PDF-", "the download is not a PDF");
-      const again = await fetch(`${e.o.url}${path}`, { headers: { "x-weft-smoke": await e.sign.smoke("GET", path) }, signal: AbortSignal.timeout(30_000) });
+      const again = await fetch(`${e.o.url}${path}`, { headers: await headers(), signal: AbortSignal.timeout(30_000) });
       await again.arrayBuffer();
       ensure(again.status === 200 && again.headers.get("x-weft-pdf") === "cached", `the second request answered ${again.status}, x-weft-pdf ${again.headers.get("x-weft-pdf")}`);
       return `${offer.documentId} downloads as a ${bytes.byteLength} byte PDF after ${((Date.now() - t0) / 1000).toFixed(0)} s; the second request is served from R2 (x-weft-pdf: cached)`;

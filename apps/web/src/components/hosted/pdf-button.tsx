@@ -11,6 +11,7 @@ import { Button } from "@weft/ui/components";
 import { HOSTED_PATHS } from "../../../../../packages/contracts/src/ext/cf-hosted";
 import type { PdfKind } from "../../../../../packages/contracts/src/ext/cf-extras";
 import { apiFetch } from "@/lib/api/client";
+import { getPrincipal } from "@/lib/api/hooks";
 
 export const PDF_LABEL: Record<PdfKind, string> = { offer_letter: "Offer letter PDF", signed_agreement: "Signed agreement PDF", pay_stub: "Pay stub PDF" };
 
@@ -37,14 +38,17 @@ const sleep = (ms: number) => new Promise<void>((ok) => setTimeout(ok, ms));
 
 /**
  * Fetches the PDF, polling while the route answers 202, and saves it as `<kind>-<id>.pdf`. Only an application/pdf
- * body is saved. Exported for tests (they pass a fetch, a saver and a wait).
+ * body is saved. The request names the "Viewing as" person (x-weft-principal), as every other /api call does: the
+ * route reads the document through the app's own routes as that person, and refuses a request that names no one.
+ * Exported for tests (they pass a fetch, a saver, a wait and a principal).
  */
 export async function downloadPdf(
   kind: PdfKind, subjectId: string, f: typeof fetch = apiFetch, save: (blob: Blob, name: string) => void = saveBlob, wait: (ms: number) => Promise<void> = sleep,
+  principal: () => string = getPrincipal,
 ): Promise<void> {
   let waited = 0;
   for (;;) {
-    const res = await f(pdfPath(kind, subjectId), { headers: { accept: "application/pdf" } });
+    const res = await f(pdfPath(kind, subjectId), { headers: { accept: "application/pdf", "x-weft-principal": principal() } });
     if (res.status === 202) {
       const ms = pdfRetryMs(await res.json().catch(() => null), res.headers.get("retry-after"));
       if (waited + ms > PDF_WAIT_MAX_MS) throw new Error("The PDF is still being made. Try again in a minute.");

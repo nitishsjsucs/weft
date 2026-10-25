@@ -196,6 +196,12 @@ describe("hosted requests", () => {
     await downloadPdf("offer_letter", "doc_0229", f.f, (b, name) => saved.push({ name, size: b.size }));
     expect(saved).toEqual([{ name: "offer-letter-doc_0229.pdf", size: 4 }]);
     expect(f.calls).toHaveLength(1);
+    // It names the "Viewing as" person, as every /api call does: the route reads the document as that person.
+    expect(new Headers(f.calls[0]!.init?.headers).get("x-weft-principal")).toBe("usr_dana");
+    expect(new Headers(f.calls[0]!.init?.headers).get("accept")).toBe("application/pdf");
+    const as = fakeFetch(() => pdfBody());
+    await downloadPdf("pay_stub", "pyc_0001", as.f, () => {}, async () => {}, () => "usr_mateo");
+    expect(new Headers(as.calls[0]!.init?.headers).get("x-weft-principal")).toBe("usr_mateo");
   });
 
   it("PDF: polls while the render runs (the wait the 202 asks for), then saves the PDF", async () => {

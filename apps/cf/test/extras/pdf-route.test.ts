@@ -32,6 +32,7 @@ function setup(o: Partial<Omit<PdfRouteDeps, "flags">> & { who?: string | null; 
   const deps: PdfRouteDeps = {
     world: { slot: "slot-1", gen: 3, mode: "slot", snapshot: "snap1" },
     ctx: { human: true, smoke: false },
+    principal: o.who === null ? null : o.who ?? "usr_dana",
     app: async (path) => w.app.request(path, { headers: o.who === null ? {} : w.uiHeaders(o.who ?? "usr_dana") }),
     files,
     render: { async send(body) { sent.push(body); } },
@@ -112,10 +113,22 @@ describe("hosted PDF route", () => {
     expect((await handleHostedPdf("/api/_hosted/pdf/pay_stub/doc_0001", s.deps)).status).toBe(404);
   });
 
-  it("passes the app's own refusals through, so persona scope holds", async () => {
+  it("refuses a request that names no person before any read, with a code the client can tell from a lapsed session", async () => {
+    const reads: string[] = [];
     const s = setup({ who: null });
-    const r = await handleHostedPdf("/api/_hosted/pdf/pay_stub/pyc_0001", s.deps);
+    const app = s.deps.app;
+    s.deps.app = async (p) => { reads.push(p); return app(p); };
+    const r = await handleHostedPdf(`/api/_hosted/pdf/offer_letter/${letterId}`, s.deps);
     expect(r.status).toBe(401);
+    expect(await r.json()).toEqual({ _tag: "Unauthorized", code: "PRINCIPAL_REQUIRED", message: "This request names no person to read the document as (x-weft-principal)" });
+    expect(reads).toEqual([]);
+    expect(s.sent).toEqual([]);
+  });
+
+  it("passes the app's own refusals through, so persona scope holds", async () => {
+    const s = setup({ who: persona });
+    const r = await handleHostedPdf("/api/_hosted/pdf/pay_stub/pyc_0001", s.deps);
+    expect(r.status).toBe(403);
     expect((await handleHostedPdf("/api/_hosted/pdf/offer_letter/doc_9999", setup().deps)).status).toBe(404);
     expect((await handleHostedPdf("/api/_hosted/pdf/tax_return/doc_0001", setup().deps)).status).toBe(404);
     expect(s.sent).toHaveLength(0);

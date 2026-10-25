@@ -194,6 +194,7 @@ async function boot(input: WorldBootInput): Promise<WorldEngine> {
       return handleHostedPdf(url.pathname, {
         world: { slot: input.world.slot, gen: input.world.gen, mode: input.world.mode, snapshot: x.snapshot() },
         ctx: p.ctx,
+        principal: request.headers.get("x-weft-principal"),
         app: (path) => appFetch(new Request(`${url.origin}${path}`, { headers })),
         files: x.files, render: x.render, flags: x.flags, browserMsUsed: p.browserMsUsed, newJobId: p.newJobId, pending: pendingPdfs, guard,
       });

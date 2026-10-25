@@ -421,6 +421,19 @@ describe.skipIf(!realEngine.run)("real engine in workerd", () => {
     expect((await smokeJson<{ ok: boolean }>("/api/v1/actions/verify")).body.ok).toBe(true);
   }, 120_000);
 
+  it("reads a hosted PDF's document as the request's x-weft-principal, and refuses a request that names no one", async () => {
+    // The front passes x-weft-principal through to the slot, and the route's reads go through the app as that person.
+    // Before 2026-10-24 neither the web's PDF button nor the smoke sent it, so the app's first read answered a bare 401.
+    // A pay stub for a doc_ id reads /v1/company first and then answers 404, so no render job is queued here.
+    const path = "/api/_hosted/pdf/pay_stub/doc_0001";
+    const as = async (principal: string | undefined) => {
+      const r = await h.fetch(path, { headers: await h.smokeHeaders(path) }, { origin: null, principal, ip: `192.0.2.${(ipSeq++ % 200) + 20}` });
+      return { status: r.status, body: (await r.json()) as { code?: string; message?: string } };
+    };
+    expect(await as("usr_dana")).toEqual({ status: 404, body: { _tag: "NotFound", message: "No paycheck doc_0001" } });
+    expect(await as(undefined)).toMatchObject({ status: 401, body: { code: "PRINCIPAL_REQUIRED" } });
+  });
+
   it("stores a receipt the model reads nothing from as unreadable, which the API shows as no extract and the smoke fails at once", async () => {
     // The deployed smoke uploaded this 1x1 PNG until 2026-10-24: the real model read no total or date, the write-back
     // stored read:true with null fields, and GET /v1/expenses/:id answered receiptExtract null until the check timed out.
