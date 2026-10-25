@@ -151,14 +151,28 @@ Where it differs from sections 4 and 7:
   Weft keeps half the account's neurons; RL_RUN), then the browser's speech synthesis with a voice the device
   provides. The voice is 7.6's: `scripts/assist/build-voice.ts` (`pnpm voice:build`) converts `conds.pt` into the
   1.3 MB `apps/web/public/assist/voice/weft-voice.bin` with no PyTorch, no model run and no clip. It reads conds.pt's
-  stored tensors by byte length, takes the encoder's constant speaker row and the 375 speech-embedding rows from HTTP
-  byte ranges of the pinned ONNX data files, checks every file against the repo's SHA256SUMS and every slice against
-  its own sha256, and agrees with the official float32 weights within 1e-3. Its sources are in
-  `weft-voice.provenance.json`. The graphs' input and output names were checked against the pinned files. A real run
+  stored tensors by byte length, with each tensor's storage, size and stride from the pickle's opcodes (walked on a
+  symbolic stack, never unpickled), takes the encoder's constant speaker row and the 375 speech-embedding rows from
+  HTTP byte ranges of the pinned ONNX data files, checks every file against the repo's SHA256SUMS and every slice
+  against its own sha256, and agrees with the official float32 weights within 1e-3. Its sources and each tensor's
+  layout are in `weft-voice.provenance.json`. The stride matters: the default voice's mel prompt (`gen.prompt_feat`,
+  the decoder's `speaker_features`) is size (1, 500, 80) with stride (40000, 1, 500), stored mel bin by mel bin. The
+  first build read those bytes as frames, so every frame the decoder got was 80 time steps of one bin, and Nitish
+  heard garbled speech: the language model still made sensible tokens with clean stops, but the decoder rendered them
+  against a scrambled voice prompt. Whisper (small.en) heard 88 to 95% of the words wrong on five test sentences. The
+  build now gathers a permuted stride into row-major order, refuses any other stride or a storage offset, and checks
+  that the prompt reads as a spectrogram (its frame-to-frame step no larger than 1.5 times its bin-to-bin step: 0.54
+  and 0.59 now, 1.78 and 0.55 before). The rebuilt file differs from the first only in that tensor's order, and
+  Whisper heard every word of the five sentences through Weft's unchanged synthesis code on CPU at three seeds. The
+  two other suspects were ruled out: the embedding graph routes a length-1 input (each generated token) to the
+  speech table, and Nano has no speech position embedding to add to the voice rows. The graphs' input and output names were checked against the pinned files. A real run
   in headless Chrome on an Apple GPU (2026-10-24) created the three sessions and spoke each utterance until the stop
   token: a 97-character answer became 149 to 156 speech tokens and 6.0 to 6.3 s of audio, synthesized in 5 to 7 s,
   and the 396 MB download took about 15 s. Utterances are cut at 120 characters (about 1.5 tokens a character, inside
-  the 256-token cap), and the next one is made while one plays. The
+  the 256-token cap), and the next one is made while one plays. After the rebuild, the same five sentences went
+  through the app's own spoken-answer path in headless Chrome on WebGPU (Apple metal-3, shader-f16, the served file's
+  sha256 checked): each stopped on the stop token after 71 to 90 tokens, synthesized in 2.3 to 2.9 s, and Whisper heard every word
+  (0% WER with 300 ms of padding). The
   hosted CSP adds `https://huggingface.co`, `https://*.hf.co` and `'wasm-unsafe-eval'` because the export ships that
   voice file; without it, nothing.
 - **Tests.** Unit tests for every core (contracts, executor, grounding, agent, the client's pure modules), API tests
