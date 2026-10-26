@@ -1,7 +1,11 @@
 # A cursor assistant for Weft (research, 2026-10-24)
 
-**Status: built (phases 1 and 2), 2026-10-24, branch `cf/assist`.** Section 8 lists what shipped, where it lives and
-where it differs from this design. Phase 3 (the eval tasks and a live measurement) is still open.
+**Status: built (phases 1 and 2), 2026-10-24, branch `cf/assist`; redesigned as one conversation with the panel,
+2026-10-25 and 26, branch `cf/conversation`.** Section 8 lists what shipped first, where it lives and where it differs
+from this design. Section 9 records Nitish's decisions of 2026-10-25 for the conversation redesign, and section 10
+what was built for them; where they differ from sections 4 and 7 (above all 7.3, "what it does on its own"), they
+win. Phase 3 (the eval tasks and a live measurement) is in place for the scripted provider; the live eval re-run for
+prompt `as.r6` is still open.
 
 Nitish asked for a feature like [cursor-buddy](https://github.com/leojuriolli7/cursor-buddy): an assistant that lives at the cursor and answers by pointing at something on screen, moving to another page, or showing a short answer in a popover next to the cursor. This note covers what cursor-buddy does, why Weft should borrow its ideas rather than its package, and a design that fits Weft's harness.
 
@@ -102,7 +106,8 @@ New `assist` tasks in the eval suite, with deterministic graders:
 
 1. **Wake:** a small icon floats next to the cursor. A double right-click wakes it and starts listening; a single right-click inside the app shows a small Weft menu (Copy, Ask about this) in place of the browser's menu; clicking the icon opens it for typing.
 2. **Scope:** phases 1 and 2 together (typed and spoken questions, pointing, navigation, popover answers, the gliding pointer).
-3. **What it does on its own ("show me"):** it points, navigates and drives the UI to show things (open a row, switch a tab or filter, scroll, expand a section). It never clicks Approve, Submit or any control that changes data; changes are proposals with the usual approval card, so the audit log stays honest.
+3. **What it does on its own ("show me"):** (superseded on 2026-10-25 by section 9: nothing moves unless the request
+   asks to be shown) it points, navigates and drives the UI to show things (open a row, switch a tab or filter, scroll, expand a section). It never clicks Approve, Submit or any control that changes data; changes are proposals with the usual approval card, so the audit log stays honest.
 4. **Voice in:** the browser's live speech recognition where available, with the hosted whisper route as the fallback.
 5. **Voice out:** off by default. When on: Chatterbox Nano in the browser (community ONNX build, MIT, about 390 MB downloaded once and cached, WebGPU in Chrome or Edge), falling back to Deepgram Aura-2 on Workers AI (about $0.006 per short answer) where the browser cannot run it.
 6. **The in-browser voice:** Resemble AI's built-in default voice, the `conds.pt` its MIT model repos ship and its own code loads when it is given no reference clip (ResembleAI/chatterbox-nano at a pinned revision). Who the speaker is and their consent are not documented; that was accepted.
@@ -203,3 +208,71 @@ Where it differs from sections 4 and 7:
   and 390 by 844 with faked speech recognition, and the hosted check `e2e/cf/cf-assist.spec.ts`. The eval tasks of
   4.6 are phase 3 and not written.
 
+## 9. Decisions (Nitish, 2026-10-25): one conversation at the pointer and in the panel
+
+Nitish asked for the assistant at the pointer and the docked agent panel to be one conversation, for answers to stay
+short at the pointer and go to the panel when they are long, and for nothing on the page to move on its own. The
+final design (the right column is the conversation, the cursor is the quick way in) put five questions to him. His
+answers:
+
+1. **Live words while listening: Moonshine in the browser with Silero VAD**, tiny first and base swapped in, after a
+   measurement spike; today's clip routes stay as the fallback. Chosen over OpenAI realtime transcription (money, a
+   socket proxy, local only without a new hosted privacy decision) and over Web Speech alone (no live words in Helium
+   or Firefox).
+2. **Long answers spoken: one grounded lead sentence**, at most 140 characters, then "The rest is in the panel." Code
+   picks the sentence from the grounded summary and never rewrites it. Chosen over a cue only and over the whole
+   answer.
+3. **Keep listening after an answer: off by default.** An opt-in setting keeps the microphone open 8 s after a
+   spoken answer, with a visible countdown and the microphone light on. VAD barge-in (talking over Weft stops it) waits
+   until echo cancellation of Weft's own playback is measured in Helium.
+4. **Below 1280 px, where the panel covers the page: a switch**, `assist.overflow.overlay` = `open` or `offer`,
+   defaulting to `open` (a long answer opens the overlay on its own; `offer` shows "The answer is ready." with Open the
+   panel). At 1280 px and wider the panel docks and opens on its own.
+5. **"Where is X": point only if X is on the current page**, otherwise words and a "Take me there" chip; navigation
+   needs "show me", "open" or "take me to". This was the recommended default and Nitish did not object. The server
+   enforces it with its own tier, `locate`, not only the prompt.
+
+What follows from them, as the spec put it: one thread for the cursor and the panel, follow-ups from either place;
+short answers (two sentences, two lines, no cards, lists or tasks) at the pointer and spoken; anything longer in the
+panel, which opens on its own; code reads each request's show tier (`show`, `walk`, `locate`, `none`) and freezes the
+run's tools by it, and the browser checks again; what used to happen on its own becomes a "Show me" chip; proposals,
+tasks and a task's continuation after decisions live in the panel, with nothing auto-navigating; voice can never
+approve.
+
+The spike that decision 1 asked for ran on 2026-10-25 in headless Google Chrome on Nitish's Mac through Playwright
+(scratch only). It picked moonshine-tiny with an fp32 encoder and an int8 merged decoder on WASM to start: 57.2 MB,
+loaded in about 0.5 s, word error rate 6.2% on the stream set, the first word on screen 402 ms (median) after speech
+starts and the final text about 1.04 s after the last voiced frame (900 ms of that is the end-of-turn wait), with
+Chatterbox's real-time factor unchanged while both run. Where WebGPU is present, moonshine-base (fp32 encoder, q4
+decoder, 159.7 MB) swaps in: 3.8% word error rate on the same clips (Whisper small.en scores 3.5% to 4.2% there) and
+the first word at 165 ms. Without WebGPU, base with the int8 decoder on WASM (129.4 MB, 4.3%) is the upgrade. The
+all-int8 tiny build was rejected (13.7% to 16.4%, 48% on synthesized speech). Silero VAD v5 costs about 0.2 ms a
+frame. The Helium automation runs did not complete (the page context closed: an automation problem, not a model
+failure); Helium is Chromium with WebGPU, so the Chrome numbers are the expectation until a run by hand confirms them.
+
+## 10. What was built for section 9 (2026-10-26, branch `cf/conversation`)
+
+| Piece | Where |
+|---|---|
+| Show tiers, the per-tier allowlists and the client fence, the answer shape, voice decisions, the place chip | `packages/contracts/src/ext/assist.ts` (`readsShowRequest`, `ASSIST_TIER_TOOLS`, `tierPlays`, `answerShape`, `readsVoiceDecision`, `AssistPlace`) |
+| The tier read once per run and frozen, `source` and `spoken`, the code refusal of a spoken decision, thread context of 5 turns and 3,500 characters with waiting turns | `apps/api/src/routes/agent.ts`, `apps/api/src/agent/threads.ts`, `packages/agent/src/runtime.ts`, `packages/agent/src/assist/resolver.ts`, prompt `as.r6` |
+| The conversation (active thread, title, Background (N), the task dot), the one ask path, placement, the panel's turns | `apps/web/src/components/app/agent-context.tsx`, `assist/bridge.tsx`, `assist/assistant.tsx`, `assist/conversation-core.ts`, `app/agent/agent-panel.tsx`, `app/agent/run-feed.tsx` |
+| Live captions: capture worklet, worker, Moonshine loop, turn tracker with LocalAgreement-2, pinned files and plans, live words | `apps/web/public/assist/asr/capture-worklet.js`, `assist/asr-worker.ts`, `moonshine-core.ts`, `turn-core.ts`, `local-asr-core.ts`, `local-asr.ts`, `live-words.tsx` |
+| Tests and docs | the unit tables in `packages/contracts/test/assist-conversation.test.ts` and `apps/web/test/assist-conversation-client.test.tsx`, `assist-live-captions.test.ts`; the browser golden paths `e2e/gp27-cursor-assistant.spec.ts`, `gp28-task-presenter.spec.ts` and the new `gp29-conversation.spec.ts` (with `e2e/assist-stubs.ts`, a stubbed recognizer in place of the Moonshine worker); `pnpm eval:task` QK-01 to QK-10; screenshots `42` to `51` |
+
+Where it differs from section 9 and the spec:
+
+- **The panel's analyses hand off in the scripted world.** Every panel message is now an assist request, so the
+  scripted provider answers it from `assist_*` scripts only. Three were added so the panel's old golden paths keep
+  their meaning: "Show payroll cost by month" and "Why is the NY raise flagged" hand the analysis to the full agent
+  (which plays the chat scripts as before, as a task row in the panel), and "Approve everything in my inbox" is
+  answered in words. A live model reaches the same place on its own, since the assist recipe has no report tool.
+- **The task dot covers a handoff.** A handoff's chat run (mode task) is the conversation's task, so it gets the dot
+  on the panel toggle like a task opened at accept.
+- **Page names leave out record ids.** The panel's meta and effect lines read "Asked at the pointer on Pay run" and
+  "Opened Pay run", not the id.
+- **Effect notes reach the panel.** A note an effect leaves at the pointer ("Nothing on this page names Zed...") is
+  also written on the turn in the panel, where a long answer is read.
+- **Not built yet:** a settings page entry for "Keep listening after an answer" and for `assist.overflow.overlay` (the
+  ear toggle in the card header and localStorage are the way in today), VAD barge-in, the spoken end line of a woken
+  task, and a run of live captions in Helium by hand.

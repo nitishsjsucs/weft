@@ -88,9 +88,10 @@ motion and the phone layout. How it works and the measured timings: [docs/tour.m
 
 - **Conversations**, newest first: each is titled by its first question and shows a relative time on the simulated
   clock and a status dot. **New chat** starts one; a follow-up stays in the same conversation (a thread) and the agent
-  sees its last three turns, each your question and its final answer, about 2,000 characters at most, never a tool
-  result. A turn that read untrusted content gives the follow-up nothing and makes it untrusted too. Runs with no
-  thread, such as the side panel's, are one-turn conversations.
+  sees its last five turns, each your question and its final answer, about 3,500 characters at most, never a tool
+  result. A turn that read untrusted content gives the follow-up nothing and makes it untrusted too. The side panel
+  and the cursor assistant share one conversation (README "The cursor assistant"), so their turns show here too;
+  selecting a conversation here makes it the one the panel continues on every other page.
 - **Conversations persist.** Each turn is an agent run in the workspace's own database, so a conversation survives a
   reload, a new tab and an API restart, and a follow-up can continue any of them, the recorded ones included. They go
   only with the world: "Reset workspace data..." (or `POST /v1/sim/reset`) returns the world to its seed, recorded
@@ -108,67 +109,122 @@ motion and the phone layout. How it works and the measured timings: [docs/tour.m
 ### The cursor assistant
 
 A small assistant lives at the pointer everywhere inside the app (not on the marketing pages or the new-hire portal).
-Ask it where something is, to show you something, or a question about the page, and it answers in one of three ways:
+It is the quick way into one conversation that the docked **Weft agent** panel on the right holds: every question
+asked at the pointer or typed in the panel is a turn of the same thread, and follow-ups work from either place, by
+voice or by typing (Nitish's decisions of 2026-10-25, research/cursor-assistant.md section 9).
 
-- **Point.** A pointer glides to the control and rings it with the guided tour's ring and a short label. "Where do I
-  approve Ruth's time off?" rings Approve on Ruth's request card in the Inbox.
-- **Go there.** It opens the right page, tab, drawer or filter, waits for the target to render and rings it. "Show me
-  the Oct 30 payroll flags" opens the draft with Needs review ringed; "Show me Lena's paycheck on the Oct 30 run",
-  asked from Home, lands on `/app/payroll/pay_2026_10_30?paycheck=wrk_0026` with the drawer open and ringed, and the
-  same link pasted into the address bar opens the same view.
-- **Answer.** A short grounded answer in a card next to the pointer (a bottom sheet on a phone): numbers cite the
-  tool result they come from, as in chat, and **Continue in Agent** opens the exchange as a conversation on the Agent
-  page.
+Where the answer goes:
 
-How to open it:
+- **Short answers stay at the pointer.** One paragraph of at most two sentences that fits in two lines of the card,
+  with no list, no card to approve and no task: "Where is the audit log?" asked on Payroll answers "Every change is a
+  row in the audit log..." in a card next to the pointer (a bottom sheet on a phone), with its citations, at most one
+  **Show me** chip or **Take me there**, **More in the panel** and a reply row ("Ask a follow-up..."). It is spoken
+  when voice is on. The turn is written into the panel's thread too; a closed panel stays closed.
+- **Anything longer is the panel's.** A list, an answer about several records, approval cards, a task, a handoff or
+  an answer that read untrusted text opens the panel on its own (docked as the 340 px column at 1280 px
+  and wider, over the page below that, full screen on a phone) and scrolls to the new turn. The card shrinks to "The
+  answer is in the panel." with **Read it**, which moves focus to the turn's heading, and closes after 5 s. An
+  automatic open never writes the panel preference (`weft.agentOpen`); only your own toggle does. Below 1280 px the
+  switch `assist.overflow.overlay` (localStorage, or `NEXT_PUBLIC_WEFT_ASSIST_OVERFLOW` for a build's default) set to
+  `offer` shows "The answer is ready." with **Open the panel** instead; it starts as `open`.
+- **Each panel turn** is the question as a heading ("You asked: ..."), a mic glyph when it was spoken, where it was
+  asked ("Asked at the pointer on Payroll" or "Asked here"), the run's tool steps (never the assistant's own ui
+  calls), one quiet line for each thing it showed ("Opened People", "Pointed at Needs review"), the answer, up to four
+  **Show me** chips, **Pick one:** choices and **Take me there**. The header shows "Weft agent", the conversation's
+  title (its first question), **Open on the Agent page** and **+ New conversation**. Runs that started on their own
+  wait under one collapsed **Background (N)** row and never open the panel.
+
+Nothing moves the page unless you ask to be shown. Code reads each request once: "show me", "open", "pull up", "take
+me to", "go to" and "highlight" may move the page; "walk me through" plays a walkthrough; "where is" and "which
+button" ring what is on this page and otherwise answer in words with a **Take me there** chip; everything else
+(explain, what is, how many, why, a report) answers in words. The server freezes the run's tools by that tier (the
+page-moving tools are not offered at all unless the request asked to be shown), and the browser checks again before
+it plays anything. What used to happen on its own is a chip or a button you press: an approval card's **Show me in
+the Inbox**, **Show me <record>**, and a task's **Show me what happened**.
+
+- **Point.** "Where do I approve Ruth's time off?" on the Inbox rings Approve on Ruth's request card with the guided
+  tour's ring and the label "Approve it here". A name no card on the page holds is said plainly and nothing is ringed.
+- **Go there.** "Show me the Oct 30 payroll flags" opens the draft with Needs review ringed; "Show me Lena's profile"
+  opens her record with its tabs ringed (a record page opened with nothing named on it rings what its Show me chip
+  rings); "Show me Lena's paycheck
+  on the Oct 30 run", asked from Home, lands on `/app/payroll/pay_2026_10_30?paycheck=wrk_0026` with the drawer open
+  and ringed, and the same link pasted into the address bar opens the same view.
+- **Answer.** Grounded words: numbers cite the tool result they come from, as in chat. "How do I run payroll end to
+  end?" gives the five steps in words in the panel and a Take me there chip; "Walk me through running payroll end to
+  end" plays them on the page with Next and Back (it only points).
+
+How to open it and continue:
 
 - Click the small icon that floats a few pixels from the pointer. It holds still when you move towards it, hides
   while you scroll or type in a field, never covers what is under the pointer, and docks in the corner on a touch
   screen. **Hide the assistant icon** in the Viewing as menu turns it off; the hotkey and the right-click menu still
   work.
-- **Ctrl or Cmd J** opens the composer (press it again to interrupt). **Escape** closes everything and returns focus.
+- **Ctrl or Cmd J** opens the composer. Within 10 minutes of the last turn it continues the conversation and says so
+  ("Continues: <title>", with an X to start a new one); after that it starts a new conversation. Saying "new question"
+  at the start of a turn starts a fresh one too, and so do the panel's + and the sidebar's New agent thread.
+  **Ctrl or Cmd Shift J** moves focus between the page and the panel's composer. **Escape** works in layers: it stops
+  speech, then cancels listening and drops the words, then closes the card and returns focus.
 - A single **right-click** inside the app opens a small Weft menu (Copy selected text, Ask about this) in place of the
   browser's; fields keep the browser's own menu. Ask about this sends the record under the pointer with the question
-  (the composer shows it as "About: ..."). Two right-clicks within 400 ms wake it and start listening.
+  (the composer shows it as "About: ..."). Two right-clicks within 400 ms wake it and start listening; while Weft
+  speaks, the first right-click stops the speech.
+- "Show me that" after a turn with one Show me chip plays that chip at once, with no run; with several it offers
+  "Pick one:". "Tell me more" or **More in the panel** moves the answer to the panel. A whole "stop", "cancel" or
+  "never mind" while a spoken question works stops it ("Stopped. Nothing else changes.").
+- **Keep listening after an answer** (the ear toggle beside Speak answers, off by default) opens the microphone for
+  8 s after a spoken answer to a spoken question, with a countdown ("Listening for a follow-up", "Stop listening");
+  silence closes it and stops the microphone.
 
-What it does on its own: it points, navigates and shows things through typed intents that only move the view (open a
-record or a paycheck, switch a tab or a filter, scroll, expand a section). Nothing it can call approves, submits,
-saves, deletes, sends or runs anything: there is no such intent in the manifest, the executor refuses any control
-whose label, test id or anchor reads as a change, and the browser checks the live element again before it acts.
-Asked to "approve this", it presses nothing: the card on the page stays yours to decide. "Explain this to me" on a
-card or a record reads what is under the pointer first and answers in words; it never shows you a copy of a card
-that is already on the page.
+Nothing it can call approves, submits, saves, deletes, sends or runs anything: there is no such intent in the
+manifest, the executor refuses any control whose label, test id or anchor reads as a change, and the browser checks
+the live element again before it acts. Asked to "approve this", it answers in words and presses nothing. Spoken, an
+approve or deny while the conversation has cards waiting is answered in code ("I can't approve or deny by voice. Press
+Approve or Deny on the card in the panel."); only your press on a card decides it. "Explain this to me" on a card or
+a record reads what is under the pointer first and answers in words; it never shows you a copy of a card that is
+already on the page.
 
-Bigger requests become a narrated task ([SPEC 9.13](SPEC.md)). A job in your words ("Get Lena Brooks's expense and
-Hollis Grey's bonus ready for payday", "Sort out...", "Take care of...") or a change ("Pay Hollis Grey an off-cycle
-bonus...") opens a task with the chat agent's own tools; an analysis ("Compare the last three pay runs") is handed to
-one too. As the task reads, the page moves through the records it is reading (People, the expense, the pay run),
-each ringed, with a short code caption and, under it, the agent's one-line reason when that line checks out against
-what it read. Every change is a proposal: the task ends on the Inbox with the cards it filed ringed, a beat for each
-(what it does and the agent's line for it, pointing at where you decide), and what is needed to finish. Decide on the
-real cards; the task picks up from your decisions, shows that too, and ends with what happened to each card. The task
-card has Pause and Resume, Skip, Stop task, Watch quietly (captions only, remembered for you), Continue now and Open in
-Agent; your own scroll, click or key hands you the screen until Resume. Close the card and the task goes on in a pill
-by the icon (Working, Waiting on you, Needs your reply, Paused, Done, Stopped), with Show me what happened to replay it.
+Bigger requests become a task held in the panel ([SPEC 9.13](SPEC.md)). A job in your words ("Get Lena Brooks's
+expense and Hollis Grey's bonus ready for payday", "Sort out...", "Take care of...") or a change ("Pay Hollis Grey an
+off-cycle bonus...") opens a task with the chat agent's own tools; an analysis ("Compare the last three pay runs") is
+handed to one too. The card says "Working on it in the panel." and the panel opens on the task's row: a quiet caption
+line for each record it reads (People, the expense, the pay run), each with the agent's one-line reason when that line
+checks out against what it read, the round, Continue now and Stop task. Every change is a proposal whose card waits in
+the panel with Approve and Deny ("Waiting for your decision. Approve or Deny on each card."), with **Show me in the
+Inbox** to see it there. Decide in the panel or the Inbox; the task picks up from your decisions in the same row and
+ends with what happened to each card. The page never moves for a task: **Show me what happened** replays its reads
+on the page, one move per page, with Pause and Resume, Skip and Stop, and your own scroll, click or key hands you the
+screen until Resume. A dot on the top bar's panel toggle says "Task: working", "Task: waiting on you" or "Task: done"
+(a finished task's dot goes once you have opened the panel).
 
 Proposing changes from the assistant needs **Settings > Agent > Chat can propose** (`agent.chat_can_propose`, off by
-default, the same switch as the side panel). Off, a task still reads and shows its work, files nothing, and says
-"Proposing changes is off in Settings, so I only looked." Three choices are Nitish's, and the agent makes none of them: turning
-that setting on; giving tasks more proposal tools than chat's three (off-cycle pay, an expense decision, a time-off
-decision), for example a work-state change, submitting a payroll run or onboarding steps (until then a task names
-those as your own steps); and the task words code reads ("sort out", "take care of", "handle", "fix", "deal with",
-"set up", "get ... ready", "prepare ... for", "update everything", "onboard", "finish"). A name that matches two people
-asks which one, with a button for each, and the choice continues the request. "How do I
-run payroll end to end?" plays a five-step walkthrough on the tour's ring with Next and Back (it only points).
-Where and how questions take an instant path that answers from the help corpus, the page's own labels and the nav
-registry with no model call and no cost.
+default, the same switch as the side panel). Off, a task still reads, files nothing, and says the change is yours.
+Three choices are Nitish's, and the agent makes none of them: turning that setting on; giving tasks more proposal
+tools than chat's three (off-cycle pay, an expense decision, a time-off decision), for example a work-state change,
+submitting a payroll run or onboarding steps (until then a task names those as your own steps); and the task words
+code reads ("sort out", "take care of", "handle", "fix", "deal with", "set up", "get ... ready", "prepare ... for",
+"update everything", "onboard", "finish"). A name that matches two people asks which one, with a button for each, and
+the choice continues the request. Where and how questions take an instant path that answers from the help corpus,
+the page's own labels and the nav registry with no model call and no cost.
 
 Voice:
 
-- **In.** The browser's live speech recognition with a live transcript where it exists and works (Chrome, Edge,
-  Safari). Where it does not (no speech recognition at all, or a Chromium build without Google's speech service, such
-  as Helium, whose recognition fails with `network`; also `service-not-allowed` and `language-not-supported`), a clip
-  of at most 15 s is recorded as 16 kHz mono WAV and sent to the dictation route at the same path on both apps
+- **In.** Live captions in the browser, in every browser and on both apps: Moonshine and Silero VAD v5 run in a
+  worker on the onnxruntime-web the app already ships, so audio stays on the device and nothing is spent. Words
+  appear while you speak (committed words in the text colour, a tentative tail in gray), and the turn ends after
+  900 ms of silence (1.5 s after a trailing "and" or "so"), 30 s at most; clicking or typing in the words stops the
+  send so you can edit. The models download once, on the first voice use and never on page load, from Hugging Face at
+  pinned revisions with each file's size and sha256 checked, then stay in Cache Storage: moonshine-tiny (encoder fp32,
+  merged decoder int8, on WASM; 57.2 MB with the tokenizer and VAD) first, then moonshine-base in the background
+  (decoder q4 on WebGPU, or int8 on WASM), swapped in between turns when a 3 s speed probe passes (base 250 ms or
+  less; tiny over 400 ms means the device is too slow and voice falls back). The composer says "Getting live captions
+  ready (N%)." while the first download lasts. Hosted, the export's capture worklet turns on the `asr` CSP flag (the
+  Hugging Face hosts in `connect-src`, `'wasm-unsafe-eval'`). `NEXT_PUBLIC_WEFT_LIVE_CAPTIONS=0` turns live captions
+  off in a build. Until the model is cached, the browser's live speech recognition is the stopgap where it exists and
+  works (Chrome, Edge, Safari; continuous, with Weft's own silence end of turn). Where it does not (no speech
+  recognition at all, or a Chromium build without Google's speech service, such as Helium, whose recognition fails
+  with `network`; also `service-not-allowed` and `language-not-supported`), and whenever live captions cannot load or
+  are too slow, a clip of at most 15 s locally (30 s hosted) is recorded as 16 kHz mono WAV and sent to the dictation
+  route at the same path on both apps
   (`POST /api/_hosted/dictate`). The hosted app transcribes it with Weft's own route (Workers AI whisper). The local
   app transcribes it through the local API with OpenAI's `gpt-4o-mini-transcribe` (English, about $0.003 a minute)
   and the OpenAI key the API already holds, so it needs `WEFT_LLM=openai` and a key; `/v1/health` says
@@ -179,7 +235,12 @@ Voice:
   straight to a clip. Every stop says why and what to do: no speech service here, no microphone found, the
   microphone busy in another app, the microphone not allowed, no speech heard, the transcription service unavailable
   or out of budget. Sending local audio to OpenAI is new (Nitish, 2026-10-25) and approved for this purpose only.
-- **Out.** Off by default; the speaker toggle in the card turns it on. The first choice is Chatterbox Nano in the
+- **Out.** Off by default; the speaker toggle in the card turns it on. A short answer is said whole. A long one says
+  one grounded lead sentence, the first sentence of the answer of 20 characters or more (cut at 140), then "The rest is
+  in the panel."; code picks the sentence and never rewrites it. Filed cards say their count ("I filed one change for
+  your approval. It is in the panel. Nothing changes until you approve."), a task says "Working on it in the panel.",
+  and an answer that read untrusted text is never read out ("Its answer is in the panel, marked as untrusted."). The
+  microphone is closed while Weft speaks. The first choice is Chatterbox Nano in the
   browser on WebGPU with `shader-f16` (Chrome or Edge), in Resemble AI's built-in default voice (MIT; the speaker is
   not documented), with no label and no audio watermark. The model is the MIT community ONNX build
   `owensong/chatterbox-nano-ONNX` at a pinned revision: three of its four graphs, 395,879,052 bytes (about 396 MB),
@@ -196,17 +257,28 @@ Voice:
 - Dependencies, pinned exactly: `onnxruntime-web` 1.30.0 (MIT) and `@huggingface/tokenizers` 0.2.0 (Apache-2.0), both
   loaded only when spoken answers are turned on.
 
-How it works: every question is an `assist` run (`POST /v1/agent/runs` with `recipe: "assist"`) with a numbered map
-of the visible controls built from Weft's own anchors, the record under the pointer and the last few it rested on,
-the records the page already holds, and the last ten things that happened in the app. Text people typed is sent only
-as untrusted, which taints the run. The run has 16 tools (10 chat reads and 6 presentation tools), at most 4 model
-steps and the usual $0.10 cap, and every presentation call is checked on the server against this request's map, the
-nav registry and the intent manifest ([SPEC 9.12](SPEC.md)). Tests: the contracts, executor, agent and grounding
-units, `apps/api/test/assist.test.ts`, the client cores in `apps/web/test/assist-*.test.ts`, the browser golden path
-`e2e/gp27-cursor-assistant.spec.ts` (1440 by 900 and 390 by 844, speech recognition faked with a fixed transcript)
-the narrated task's golden path `e2e/gp28-task-presenter.spec.ts`, the task scenarios `pnpm eval:task` and the
-capped live gate `evals/live/l7-assist-task.ts`, and the hosted check `e2e/cf/cf-assist.spec.ts`. Screenshots: `42-assist-point`, `43-assist-navigate`,
-`44-assist-answer`, `45-assist-handoff` and `46-assist-walkthrough`.
+How it works: every question, at the pointer or in the panel, is an `assist` run (`POST /v1/agent/runs` with
+`recipe: "assist"`, the conversation's `threadId`, `source` "cursor" or "panel" and `spoken`) with a numbered map of
+the visible controls built from Weft's own anchors (never the panel's own text), the record under the pointer and the
+last few it rested on, the records the page already holds, and the last ten things that happened in the app. Text
+people typed is sent only as untrusted, which taints the run. A follow-up sees the conversation's last five turns
+(about 3,500 characters), turns that wait on approval included with a code line naming the cards they filed. The run
+has at most 16 tools (10 chat reads and 6 presentation tools; 12 when the request did not ask to be shown, 13 for a
+where question), at most 4 model steps and the usual $0.10 cap, and every presentation call is checked on the server
+against this request's map, the nav registry and the intent manifest ([SPEC 9.12](SPEC.md)). Code decides where the
+answer goes once the run is over (the trace's `shape`, then the card's own measure of two lines). The Agent page keeps
+the chat recipe, since it has no page beside it, and a question at the pointer there joins the page's conversation.
+Tests: the contracts, executor, agent and grounding units (`packages/contracts/test/assist-conversation.test.ts` holds
+the show tier table of 95 phrasings and the 40-case answer shape table), `apps/api/test/assist.test.ts` and
+`assist-conversation.test.ts`, the client cores in `apps/web/test/assist-*.test.ts` (the conversation rules, live
+captions' turn tracker and LocalAgreement, the pinned model files), the browser golden paths
+`e2e/gp27-cursor-assistant.spec.ts` (1440 by 900 and 390 by 844, speech recognition faked with a fixed transcript),
+`e2e/gp28-task-presenter.spec.ts` (a task held in the panel) and `e2e/gp29-conversation.spec.ts` (one conversation:
+short at the pointer, long in the panel, follow-ups from both, nothing moved without a show request, a proposal and a
+spoken approve refused, live words from a stubbed recognizer), the task scenarios `pnpm eval:task` and the capped live
+gate `evals/live/l7-assist-task.ts`, and the hosted check `e2e/cf/cf-assist.spec.ts`. Screenshots: `42-assist-point`,
+`43-assist-navigate`, `44-assist-answer`, `45-assist-handoff`, `46-assist-walkthrough`, `47-assist-long-answer`,
+`48-assist-live-words`, `49-assist-proposal`, `50-assist-follow-up` and `51-assist-phone`.
 
 Things to try in the demo:
 
@@ -289,6 +361,26 @@ web app (`apps/web`, Next 16) reaches it through an `/api` rewrite that adds the
 More in [docs/architecture.md](docs/architecture.md).
 
 ## Results
+
+### The conversation (2026-10-26, branch `cf/conversation`)
+
+The cursor assistant and the docked panel as one conversation (README "The cursor assistant", SPEC 9.12 and 9.13,
+research/cursor-assistant.md sections 9 and 10), on the scripted provider; no live model call and no deploy. The
+browser golden paths were rewritten for it: GP27 and GP28 no longer expect anything to move on its own, and the new
+GP29 covers a short answer at the pointer, a long one in the panel, follow-ups from both places, nothing moved without
+a show request, an explicit show request, a proposal in the panel with a spoken approve refused, and live words from a
+stubbed recognizer. Three `assist_*` scripts keep the panel's old golden paths (GP5, GP15) meaningful now that the
+panel sends assist requests.
+
+| Command | Outcome |
+|---|---|
+| `pnpm typecheck` | 18 of 18 tasks; `tsc -p e2e` and `tsc -p e2e/cf` clean |
+| `pnpm test` (every vitest project) | 351 files passed, 1 skipped; 2,891 tests passed, 8 skipped |
+| `pnpm eval:ci` | 72 of 128 trials, gate passed |
+| `pnpm eval:task` | 14 of 14 scripted scenarios pass, $0 (QK-09: a spoken approve refused in code; QK-10: a panel follow-up in the cursor's thread) |
+| `pnpm e2e` | 83 passed, 1 skipped, 4.5 min (GP27: 15, GP28: 7, GP29: 7) |
+| `pnpm lint:prose`, `pnpm lint:brand` | ok |
+| `pnpm screenshots` (the four cursor assistant groups) | `42` to `46` retaken, `47` to `51` new |
 
 ### Narrated tasks (2026-10-25, branch `cf/assist-explain`)
 
@@ -550,14 +642,21 @@ Flows on the base world, retaken on 2026-10-23 for the sidebar's Agent item with
   - `23-time-off-requests` (Ruth's coverage conflict and holidays routed to Imani, Ben's waiting period blocking
     Approve, viewed as Sam) and `23b-time-off-calendar` (Hardware in November, 33% out on Nov 23 to 25).
   - `25-chat-chart` (payroll cost by month as a stacked bar chart with a Table toggle, "Ran 1 tool").
-- The cursor assistant, added on 2026-10-24 (`screens cursor assistant` in the same file; the four top bar shots were
-  retaken with it, since the Viewing as menu gained "Hide the assistant icon" below the crop): `42-assist-point` (Approve on Ruth's
-  time-off card in the Inbox ringed, from the instant path), `43-assist-navigate` (the Oct 30 draft opened with Needs
-  review ringed), `44-assist-answer` (the grounded count with its citation, the Show me chips and Continue in Agent),
-  `45-assist-handoff` (an analysis handed to the full agent: the progress card with its step, the cited answer and
-  its Show me chips) and `46-assist-walkthrough` (step 1 of 5 of running payroll, on the tour's ring). 42 to 44 were
-  retaken and 45 and 46 added on 2026-10-24 from the shipped UI. Resting shots move the pointer out of the window
-  first, so the floating icon is not in them.
+- The cursor assistant, added on 2026-10-24 and retaken for the conversation on 2026-10-26 (`screens cursor
+  assistant`, `screens cursor assistant change in the panel`, `screens cursor assistant live words` and `screens
+  cursor assistant phone` in the same file): `42-assist-point` (Approve on Ruth's time-off card in the Inbox ringed in
+  place, the card's pointer to the answer in the panel, and the turn there with its meta and effect lines),
+  `43-assist-navigate` (asked to be shown: the Oct 30 draft opened with Needs review ringed), `44-assist-answer` (a
+  short answer at the pointer: "Where is the audit log?" in words with Take me there, More in the panel and the reply
+  row with the Continues chip), `45-assist-handoff` (an analysis handed to the full agent: "Working on it in the
+  panel." at the pointer, the cited answer and its Show me chips in the panel), `46-assist-walkthrough` (walk me
+  through: step 1 of 5 of running payroll, on the tour's ring), `47-assist-long-answer` (the steps of running payroll
+  in words: the pointer at the card, the answer and its Take me there in the panel), `48-assist-live-words` (listening:
+  the level meter, committed words and the tentative tail in gray, from a stubbed recognizer), `49-assist-proposal` (an
+  off-cycle bonus as a task in the panel: its approval card, Continue now, Stop task, Show me what happened and the
+  task dot on the panel toggle), `50-assist-follow-up` (Ctrl or Cmd J within 10 minutes: "Continues: <title>") and
+  `51-assist-phone` (a long answer on a phone: the full-screen panel with Back to page). Resting shots move the
+  pointer out of the window first, so the floating icon is not in them.
 
 ## What works
 
