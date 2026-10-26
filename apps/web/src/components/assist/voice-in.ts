@@ -1,21 +1,25 @@
 "use client";
-// Voice in for the cursor assistant (research/cursor-assistant.md 7.4 and 7.8): the browser's live speech recognition
-// with a live transcript where it exists and works; otherwise a clip recorded as 16 kHz mono WAV and sent to the
-// dictation route at the same path on both apps: Weft's own on the hosted app (Workers AI whisper), and on the local
-// app the local API's (OpenAI's transcription with the API's key), when /v1/health says `dictation`. Live
-// recognition that fails for want of its service (a Chromium build without Google's, such as Helium, answers
-// "network") starts over as a clip, and later questions in the page go straight to a clip. Every stop says why and
-// what to do (voice-core.ts VOICE_COPY). Nothing is sent anywhere else.
+// Voice in for the cursor assistant and the panel (research/cursor-assistant.md 7.4 and 7.8; the conversation spec 5):
+// live captions in the browser (local-asr.ts: Moonshine and Silero VAD, audio kept on the device) once their model is
+// in the cache. Until then, the browser's live speech recognition as a stopgap where it exists and works (continuous,
+// with Weft's own 900 ms silence end of turn); otherwise a clip recorded as 16 kHz mono WAV and sent to the dictation
+// route at the same path on both apps: Weft's own on the hosted app (Workers AI whisper), and on the local app the
+// local API's (OpenAI's transcription with the API's key), when /v1/health says `dictation`. Live recognition that
+// fails for want of its service (a Chromium build without Google's, such as Helium, answers "network") starts over as
+// a clip, and later questions in the page go straight to a clip. Every stop says why and what to do (voice-core.ts
+// VOICE_COPY). Nothing is sent anywhere else.
 import { useEffect, useSyncExternalStore } from "react";
 import { HOSTED } from "@/lib/hosted/flags";
 import { apiFetch } from "@/lib/api/client";
 import { DictationError, toDictationWav, transcribe } from "../hosted/dictate-button";
+import { listenLocal, localAsrAvailability, localAsrSupported, prepareLocalAsr, subscribeAsr } from "./local-asr";
 import {
-  dictationErrorMessage, liveErrorMessage, micErrorMessage, noVoiceMessage, SERVICE_ERRORS, VOICE_COPY, voiceInFallback, voiceInMode,
-  type VoiceInEnv, type VoiceInMode,
+  dictationErrorMessage, liveErrorMessage, liveSilenceMs, micErrorMessage, noVoiceMessage, SERVICE_ERRORS, TURN_NO_SPEECH_MS, VOICE_COPY, VOICE_IN_MAX_SECONDS,
+  voiceInAfterCaptions, voiceInFallback, voiceInMode, type Listening, type ListenHandlers, type VoiceInEnv, type VoiceInMode,
 } from "./voice-core";
 
-export { VOICE_COPY };
+export { VOICE_COPY, VOICE_IN_MAX_SECONDS };
+export type { Listening, ListenHandlers };
 
 interface Recognition {
   lang: string; interimResults: boolean; continuous: boolean; maxAlternatives: number;
@@ -32,8 +36,8 @@ const ctor = (): RecognitionCtor | null => {
 };
 const browserCanRecord = () => typeof window !== "undefined" && typeof window.MediaRecorder !== "undefined" && typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
 
-/** The cursor assistant's clips stop at 15 s (the local route takes at most 16 s, the hosted one 30 s). */
-export const VOICE_IN_MAX_SECONDS = 15;
+/** A recorded clip stops at its route's cap: 30 s on the hosted app, 15 s locally (the local route takes at most 16 s). */
+export const CLIP_MAX_SECONDS = HOSTED ? 30 : 15;
 
 // ---- whether the local API transcribes clips (/v1/health `dictation`) ---------------------------------------------
 
@@ -76,6 +80,7 @@ let liveFailed = false;
 function browserEnv(): VoiceInEnv {
   return {
     speechRecognition: !!ctor(), hosted: HOSTED, dictation: dictationState.value === true, liveFailed,
+    localAsr: localAsrSupported() ? localAsrAvailability() : "off",
     mediaRecorder: typeof window !== "undefined" && typeof window.MediaRecorder !== "undefined",
     getUserMedia: typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia,
   };
@@ -94,7 +99,7 @@ export function browserNoVoiceMessage(): string {
 /** The voice in mode, kept current as health answers (the mic button appears once the local route is known). */
 export function useVoiceInMode(): VoiceInMode {
   useEffect(() => { void loadLocalDictation(); }, []);
-  return useSyncExternalStore((cb) => { dictationSubs.add(cb); return () => dictationSubs.delete(cb); }, browserVoiceInMode, () => "none");
+  return useSyncExternalStore((cb) => { dictationSubs.add(cb); const off = subscribeAsr(cb); return () => { dictationSubs.delete(cb); off(); }; }, browserVoiceInMode, () => "none");
 }
 
 /** The mode to try when live recognition fails with `error`: a clip on either app, when its route can take one. */
@@ -102,8 +107,13 @@ export function fallbackMode(error: string, hosted = HOSTED, recordable = browse
   return voiceInFallback(error, { hosted, dictation, mediaRecorder: recordable, getUserMedia: recordable });
 }
 
-export interface Listening { stop(): void; cancel(): void }
-export interface ListenHandlers { onPartial(text: string): void; onFinal(text: string): void; onError(message: string): void; onState?(s: "listening" | "transcribing" | "idle"): void }
+/**
+ * How one listening session behaves: `noSpeechMs` null never ends it for silence (a window with its own clock).
+ * `fallback` false: no other mode takes over. When live captions (or the browser's own service) cannot go on, the
+ * session ends with an error and nothing else starts (no browser speech service, no recorded clip): the "stop" ear and
+ * the opt-in follow-up window, which open without a press of the mic.
+ */
+export interface ListenOptions { noSpeechMs?: number | null; fallback?: boolean }
 
 /**
  * The person's id for the local route (the hosted front Worker knows the visitor from its own cookie). Loaded when a
@@ -119,7 +129,19 @@ const principalHeaders = async (): Promise<Record<string, string>> => {
  * recognition whose service is missing or refused (network, service-not-allowed, language-not-supported) starts over
  * once in record mode when either app's route can take a clip, so the person can still speak.
  */
-export function listen(h: ListenHandlers, mode: VoiceInMode = browserVoiceInMode()): Listening {
+export function listen(h: ListenHandlers, mode: VoiceInMode = browserVoiceInMode(), o: ListenOptions = {}): Listening {
+  // The first voice use starts the live captions download (never a page load); this turn uses what is here now.
+  if (mode !== "local" && localAsrSupported()) prepareLocalAsr();
+  if (mode === "local") {
+    return listenLocal(h, { noSpeechMs: o.noSpeechMs === undefined ? TURN_NO_SPEECH_MS : o.noSpeechMs, maxTurnMs: VOICE_IN_MAX_SECONDS * 1000 }, () => {
+      // Live captions only: the session ends here, and nothing that would send the audio anywhere starts.
+      if (o.fallback === false) return VOICE_COPY.failed;
+      // The model would not load, or this device is too slow: the stopgap or a clip takes over at once (the composer
+      // says why); with neither, why voice is not available.
+      const next = voiceInAfterCaptions(browserEnv());
+      return next === "none" ? browserNoVoiceMessage() : listen(h, next, o);
+    });
+  }
   if (mode === "live") {
     let inner: Listening | null = null;
     let cancelled = false;
@@ -127,24 +149,40 @@ export function listen(h: ListenHandlers, mode: VoiceInMode = browserVoiceInMode
     let stopAsked = false;
     const R = ctor()!;
     const r = new R();
-    r.lang = "en-US"; r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
+    // Continuous, so the browser's own endpointer never ends the turn mid-sentence: Weft's silence timer does (900 ms
+    // after the last words, 1.5 s after a trailing "and"), and the turn stops at 30 s, inside Chrome's own limit.
+    r.lang = "en-US"; r.interimResults = true; r.continuous = true; r.maxAlternatives = 1;
     let final = "";
+    let latest = "";
     let done = false;
-    const fail = (message: string) => { h.onState?.("idle"); h.onError(message); };
+    let heard = false;
+    let silence: ReturnType<typeof setTimeout> | undefined;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const clear = () => { clearTimeout(silence); timers.forEach(clearTimeout); };
+    const fail = (message: string) => { clear(); h.onState?.("idle"); h.onError(message); };
+    const endTurn = () => { try { r.stop(); } catch { /* ended */ } };
     r.onresult = (e) => {
       let interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const res = e.results[i]!;
         if (res.isFinal) final += res[0]!.transcript; else interim += res[0]!.transcript;
       }
-      h.onPartial(`${final}${interim}`.trim());
+      const words = `${final}${interim}`.trim();
+      latest = words;
+      if (words && !heard) { heard = true; h.onSpeech?.(); }
+      h.onPartial(words, interim.trim());
+      clearTimeout(silence);
+      if (words) silence = setTimeout(endTurn, liveSilenceMs(words));
     };
     r.onerror = (e) => {
       if (done) return;
       done = true;
+      clear();
       if (!SERVICE_ERRORS.has(e.error)) { fail(liveErrorMessage(e.error, browserEnv())); return; }
       // The service went away after some words were written down: they are the question, as when it ends.
       if (final.trim()) { h.onState?.("idle"); h.onFinal(final.trim()); return; }
+      // Live words only (a window that opened without a press of the mic): no clip takes over.
+      if (o.fallback === false) { fail(liveErrorMessage(e.error, browserEnv())); return; }
       // The service is the problem: a clip, once health has said whether the local route takes one.
       void loadLocalDictation().then(() => {
         if (cancelled) return;
@@ -154,14 +192,22 @@ export function listen(h: ListenHandlers, mode: VoiceInMode = browserVoiceInMode
         // Stop was pressed before the service said it was missing: what was said is gone, and a clip started now
         // would ask for the microphone unasked. The next press records one.
         if (stopAsked) { fail(VOICE_COPY.switchedToClip); return; }
-        inner = listen(h, next);
+        inner = listen(h, next, o);
       });
     };
-    r.onend = () => { if (done) return; done = true; h.onState?.("idle"); if (final.trim()) h.onFinal(final.trim()); else h.onError(VOICE_COPY.noSpeech); };
+    // Stopped by the silence timer, the cap or Stop: the browser writes its last words down first; any it did not
+    // finalize are still the question.
+    r.onend = () => { if (done) return; done = true; clear(); h.onState?.("idle"); const t = final.trim() || latest; if (t) h.onFinal(t); else h.onError(VOICE_COPY.noSpeech); };
     try { r.start(); h.onState?.("listening"); } catch { done = true; fail(VOICE_COPY.failed); }
+    if (!done) {
+      timers.push(setTimeout(endTurn, VOICE_IN_MAX_SECONDS * 1000));
+      // Nothing heard: no speech, as live captions say it (never for a window that keeps its own clock).
+      const quiet = o.noSpeechMs === undefined ? TURN_NO_SPEECH_MS : o.noSpeechMs;
+      if (quiet !== null) timers.push(setTimeout(() => { if (!heard && !done) endTurn(); }, quiet));
+    }
     return {
-      stop: () => { if (inner) inner.stop(); else { stopAsked = true; try { r.stop(); } catch { /* ended */ } } },
-      cancel: () => { if (inner) { inner.cancel(); return; } cancelled = true; done = true; try { r.abort(); } catch { /* ended */ } h.onState?.("idle"); },
+      stop: () => { if (inner) inner.stop(); else { stopAsked = true; endTurn(); } },
+      cancel: () => { if (inner) { inner.cancel(); return; } cancelled = true; done = true; clear(); try { r.abort(); } catch { /* ended */ } h.onState?.("idle"); },
     };
   }
   if (mode === "record") {
@@ -204,7 +250,7 @@ export function listen(h: ListenHandlers, mode: VoiceInMode = browserVoiceInMode
         const clip = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
         void (async () => {
           let wav: Blob;
-          try { wav = await toDictationWav(clip, undefined, VOICE_IN_MAX_SECONDS); } catch {
+          try { wav = await toDictationWav(clip, undefined, CLIP_MAX_SECONDS); } catch {
             if (!cancelled) { h.onState?.("idle"); h.onError(VOICE_COPY.unreadable); }
             return;
           }
@@ -229,8 +275,8 @@ export function listen(h: ListenHandlers, mode: VoiceInMode = browserVoiceInMode
         h.onError(micErrorMessage(e instanceof Error ? e.name : null));
         return;
       }
-      // The 15 s cap counts from when the clip starts, not from the permission prompt (which may take longer).
-      timer = setTimeout(() => { if (recorder.state === "recording") recorder.stop(); }, VOICE_IN_MAX_SECONDS * 1000);
+      // The cap counts from when the clip starts, not from the permission prompt (which may take longer).
+      timer = setTimeout(() => { if (recorder.state === "recording") recorder.stop(); }, CLIP_MAX_SECONDS * 1000);
       h.onState?.("listening");
     })();
     return {
@@ -250,7 +296,7 @@ export function listen(h: ListenHandlers, mode: VoiceInMode = browserVoiceInMode
       if (next === "none") { h.onError(browserNoVoiceMessage()); return; }
       // Stopped before anything was recorded: no microphone prompt, nothing heard.
       if (stopAsked) { h.onState?.("idle"); h.onError(VOICE_COPY.noSpeech); return; }
-      inner = listen(h, next);
+      inner = listen(h, next, o);
     });
     return {
       stop: () => { if (inner) inner.stop(); else stopAsked = true; },

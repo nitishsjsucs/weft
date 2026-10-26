@@ -218,25 +218,6 @@ export function pillState(task: Pick<TaskInfo, "state"> | null | undefined, stat
 export const taskOver = (status: string | undefined): boolean => status === "done" || status === "failed" || status === "refused" || status === "escalated" || status === "expired" || status === "cancelled";
 
 /**
- * Whether the icon's pill follows a task whose card closed: one that goes on (it works, or waits for the person), and
- * one that ended on a question, so the reply still reaches it (needs your reply). Never one the person stopped.
- */
-export function followsInBackground(e: { task: boolean; status: string | undefined; state: PillState | null | undefined; stopped: boolean }): boolean {
-  if (!e.task || e.stopped) return false;
-  return !taskOver(e.status) || e.state === "needs_reply";
-}
-
-/**
- * The thread what the person types next answers: the open card's task that ended on a question, else the one the
- * pill follows in that state; null for a new request.
- */
-export function replyThread(open: { threadId: string; state: PillState | null | undefined } | null, followed: { threadId: string; state: PillState | null | undefined } | null): string | null {
-  if (open?.state === "needs_reply") return open.threadId;
-  if (followed?.state === "needs_reply") return followed.threadId;
-  return null;
-}
-
-/**
  * Whether Continue now's answer ends the round on the card: only a task the server requeued goes on. A pause (a cap,
  * the rate, a refused admission), an ignored press or a failed request leaves the round's finale, chip and finish.
  */
@@ -304,12 +285,3 @@ export const cardHeld = (h: CardHold, touched: boolean): boolean => h.pointer ||
 
 /** Whether a scene may move the page: not while quiet, taken over, or paused. */
 export const movesPage = (s: { quiet: boolean; tookOver: boolean }): boolean => !s.quiet && !s.tookOver;
-
-/** "Watch quietly", remembered for this viewer (storage may be unavailable: then it is off). */
-export const QUIET_KEY = "weft.assist.task.quiet.v1";
-export function readQuiet(store: () => Storage | null): boolean {
-  try { return store()?.getItem(QUIET_KEY) === "1"; } catch { return false; }
-}
-export function writeQuiet(store: () => Storage | null, on: boolean): void {
-  try { if (on) store()?.setItem(QUIET_KEY, "1"); else store()?.removeItem(QUIET_KEY); } catch { /* storage blocked */ }
-}

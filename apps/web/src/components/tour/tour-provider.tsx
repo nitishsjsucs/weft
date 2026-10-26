@@ -572,7 +572,9 @@ export function TourProvider({ children }: { children: ReactNode }) {
       }
 
       if (step.action === "ask") {
-        const prev = memo().chartRunId;
+        const stored = memo().chartRunId;
+        // A panel question is an assist run that may hand off: its turn is then the chat run it handed to.
+        const prev = stored ? getBridge()?.resolve?.(stored) ?? stored : null;
         if (prev) {
           const chart = document.querySelector<HTMLElement>(`[data-run-id="${prev}"] [data-tour~="agent-chart"]`);
           if (chart) { await scrollToView(chart, "center", motion); if (signal.aborted) return; ring(chart); setUi({ target: chart }); }
@@ -629,7 +631,9 @@ export function TourProvider({ children }: { children: ReactNode }) {
             }
             continue;
           }
-          const chart = document.querySelector<HTMLElement>(`[data-run-id="${runId}"] [data-tour~="agent-chart"]`);
+          // After a handoff the assist run's place in the thread is the chat run's: the chart is in that run's feed.
+          const tracked = getBridge()?.resolve?.(runId) ?? runId;
+          const chart = document.querySelector<HTMLElement>(`[data-run-id="${tracked}"] [data-tour~="agent-chart"]`);
           if (chart) {
             await scrollToView(chart, "center", motion);
             if (signal.aborted) return;
@@ -640,7 +644,9 @@ export function TourProvider({ children }: { children: ReactNode }) {
             void autoplayAfter(lingerMs(index, elapsed(), dwell(), 5_000), advance);
             return;
           }
-          const status = document.querySelector<HTMLElement>(`[data-tour~="agent-run"][data-run-id="${runId}"]`)?.dataset.status;
+          const feed = document.querySelector<HTMLElement>(`[data-tour~="agent-run"][data-run-id="${tracked}"]`);
+          // An assist run that handed off is done without a chart of its own: the chat run it handed to draws it.
+          const status = feed?.dataset.terminalReason === "HANDED_OFF" ? "running" : feed?.dataset.status;
           const waited = Date.now() - sentAt;
           if (!softShown && waited >= soft) { softShown = true; statusLine(TOUR_COPY.stillWorking, "working"); setUi({ nextEnabled: true }); }
           if (waited >= hard || (status && RUN_TERMINAL_BAD.has(status)) || (status === "done" && waited > 2500)) {

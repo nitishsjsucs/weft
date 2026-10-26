@@ -13,8 +13,11 @@ import { visibleRect } from "../tour/layout";
 import { entityFromAttrs } from "./context-core";
 import { buildScreenMap, type Candidate } from "./screen-map-core";
 
-/** The assistant's own surfaces and the tour's: never part of the map, never "covering" a target. */
-export const OWN = "[data-assist-ui],[data-tour-card],[data-tour-ring],[data-tour-mark]";
+/**
+ * The assistant's own surfaces, the docked Weft agent panel (earlier answers, tainted ones included, are never read
+ * back as page content) and the tour's: never part of the map, never "covering" a target, never a ring's target.
+ */
+export const OWN = "[data-assist-ui],[data-agent-panel],[data-tour-card],[data-tour-ring],[data-tour-mark]";
 export const UNTRUSTED = "[data-assist-untrusted]";
 /** What the page marks as a control that changes data (a link that signs in as someone): never shown, never a step. */
 export const MUTATING_MARK = "[data-assist-mutating]";

@@ -1,11 +1,15 @@
-// Which voice paths a browser has (research/cursor-assistant.md 4.4 and 7.4 to 7.8), as pure decisions so vitest covers
-// every fallback. Voice in: the browser's live speech recognition with a live transcript where it exists and works;
-// otherwise a 16 kHz WAV clip to the dictation route (Workers AI whisper on the hosted app; on the local app OpenAI's
-// transcription through the local API, when /v1/health says `dictation`); otherwise none, and a message that names
-// the reason and what to do. Voice out (off by default): Chatterbox Nano in the browser on WebGPU when it can run here; then, on
+// Which voice paths a browser has (research/cursor-assistant.md 4.4 and 7.4 to 7.8; the conversation spec 5), as pure
+// decisions so vitest covers every fallback. Voice in: live captions in the browser (Moonshine and Silero VAD in a
+// worker, local-asr.ts) once their model is in the cache; before that, the browser's live speech recognition as a
+// stopgap where it exists and works; otherwise a 16 kHz WAV clip to the dictation route (Workers AI whisper on the
+// hosted app; on the local app OpenAI's transcription through the local API, when /v1/health says `dictation`); with
+// neither, live captions wait for their download; otherwise none, and a message that names the reason and what to do.
+// Voice out (off by default): Chatterbox Nano in the browser on WebGPU when it can run here; then, on
 // the hosted app, Deepgram Aura-2 through Weft's own speak route; then the browser's built-in speech synthesis with a
 // voice the device itself provides (localService), never one that sends the text to another service.
-export type VoiceInMode = "live" | "record" | "none";
+import { endsOnContinuer, TURN } from "./turn-core";
+
+export type VoiceInMode = "local" | "live" | "record" | "none";
 export type VoiceOutEngine = "chatterbox" | "aura" | "browser";
 
 export interface VoiceInEnv {
@@ -14,15 +18,46 @@ export interface VoiceInEnv {
   dictation?: boolean;
   /** Live recognition already failed in this page for want of its service: go straight to a clip. */
   liveFailed?: boolean;
+  /**
+   * Live captions (local-asr-core.ts asrAvailability): "ready" when their model is in the cache or loaded, "pending"
+   * before it is downloaded, "off" when this browser cannot run them, they failed, or the device is too slow.
+   */
+  localAsr?: "ready" | "pending" | "off";
 }
 /** A dictation route this app has: the hosted one, or the local API's when health says so. */
 export const canDictate = (e: Pick<VoiceInEnv, "hosted" | "dictation" | "mediaRecorder" | "getUserMedia">): boolean =>
   (e.hosted || e.dictation === true) && e.mediaRecorder && e.getUserMedia;
 export function voiceInMode(e: VoiceInEnv): VoiceInMode {
+  if (e.localAsr === "ready") return "local";
+  // The browser's service already failed here and no clip route is set up: the download is the way to live words.
+  if (e.localAsr === "pending" && e.liveFailed && !canDictate(e)) return "local";
   if (e.speechRecognition && !(e.liveFailed && canDictate(e))) return "live";
   if (canDictate(e)) return "record";
+  if (e.localAsr === "pending") return "local";
   return "none";
 }
+/** The mode that takes over when live captions cannot go on (their model failed to load, or the device is too slow). */
+export const voiceInAfterCaptions = (e: VoiceInEnv): VoiceInMode => voiceInMode({ ...e, localAsr: "off" });
+
+/** The stopgap's own end of turn: silence this long after the last words (held after a trailing "and" or "so"). */
+export const liveSilenceMs = (words: string): number => (endsOnContinuer(words) ? TURN.continuerSilenceMs : TURN.endSilenceMs);
+/** Nothing heard this long ends a listening turn as no speech. */
+export const TURN_NO_SPEECH_MS = TURN.noSpeechMs;
+/** The longest listening turn, in seconds (live words and the stopgap; a clip keeps its route's own cap). */
+export const VOICE_IN_MAX_SECONDS = 30;
+
+/** Voice in's handlers: live words (the whole text, then its tentative tail), the final words, an error, the state. */
+export interface ListenHandlers {
+  onPartial(text: string, tentative?: string): void;
+  onFinal(text: string): void;
+  onError(message: string): void;
+  onState?(s: "listening" | "transcribing" | "idle"): void;
+  /** Speech started (live captions' VAD onset, or the stopgap's first words). */
+  onSpeech?(): void;
+  /** The microphone's level, 0 to 1, a few times a second (live captions only). */
+  onLevel?(level: number): void;
+}
+export interface Listening { stop(): void; cancel(): void }
 
 /** Live recognition errors that mean the browser's speech service is missing or refused, not the person or the mic. */
 export const SERVICE_ERRORS: ReadonlySet<string> = new Set(["network", "service-not-allowed", "language-not-supported"]);
@@ -52,7 +87,13 @@ export const VOICE_COPY = {
   budget: "Voice clips are paused: the spend cap for transcription is used up. Type your question instead.",
   busy: "Too many voice clips in a minute. Wait a moment and try again, or type.",
   failed: "Voice input stopped. Type your question instead.",
+  captionsFailed: "Live captions could not load. Your words will appear when you stop.",
+  captionsSlow: "Live captions are too slow on this device. Your words will appear when you stop.",
+  stopgap: "While live captions get ready, this browser's speech service hears you.",
+  moved: "Listening moved to the other microphone button.",
 } as const;
+/** The first use's download, on the composer while it lasts. */
+export const captionsLoading = (pct: number): string => `Getting live captions ready (${pct}%).`;
 
 /** The message for a live recognition error with no clip to fall back to. */
 export function liveErrorMessage(error: string, e: Pick<VoiceInEnv, "hosted" | "dictation" | "mediaRecorder" | "getUserMedia">): string {
