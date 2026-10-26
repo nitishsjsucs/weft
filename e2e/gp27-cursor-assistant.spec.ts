@@ -760,8 +760,8 @@ test.describe("GP27 the cursor assistant", () => {
   test("pointing at the docked agent panel, the label sits beside the panel's edge by the pointer, inside the window", async ({ page }) => {
     // A target as tall as the window at its right edge has no room above, below or to its right: the label goes by the
     // panel's left edge, level with the pointer at the panel's heading, never centred on its height in the middle of
-    // the page. scenarios/assist_point_agent_panel.json points at screen map item 2, the docked panel on Home (item 1
-    // is the sidebar, the other full height landmark, first in reading order); the ring check below holds it to that.
+    // the page. scenarios/assist_point_agent_panel.json points at the panel's manifest anchor (#agent-panel), not a
+    // screen map number, which moves whenever the panel's own contents change; the ring check below holds it to that.
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.addInitScript(() => { try { localStorage.setItem("weft.agentOpen", "1"); } catch { /* storage blocked */ } });
     await openApp(page, "/app");

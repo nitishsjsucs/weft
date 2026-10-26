@@ -8,7 +8,7 @@
             "type": "function_call",
             "name": "ui__point",
             "arguments": {
-              "target": "@2",
+              "target": "#agent-panel",
               "label": "Weft agent"
             }
           },

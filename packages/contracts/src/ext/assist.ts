@@ -644,6 +644,7 @@ export interface AssistAnchor {
 export const ASSIST_ANCHORS: Readonly<Record<string, AssistAnchor>> = table({
   "env-pill": { label: "Clock and Viewing as", routes: ["*"], selectors: ['[data-tour~="env-pill"]'] },
   "agent-composer": { label: "Ask the agent", routes: ["*"], selectors: ['[data-tour~="agent-composer"]'] },
+  "agent-panel": { label: "Weft agent", routes: ["*"], selectors: ['[data-tour~="agent-panel"]'] },
   "inbox-approvals": { label: "Approvals", routes: ["/app/inbox"], selectors: ['[data-tour~="inbox-card"][data-status="pending"]'] },
   "inbox-time-off": { label: "Time-off request", routes: ["/app/inbox"], selectors: ['[data-tour~="inbox-card"][data-command="time_off.decide"][data-status="pending"]'] },
   "inbox-time-off-approve": {
