@@ -1,6 +1,6 @@
 // Conversation threads on the API (the Agent page; packages/contracts/src/ext/agent-page.ts). POST /v1/agent/runs takes
 // an optional threadId and the run records it; a follow-up's context pack holds the thread's earlier turns (question
-// and final answer only, at most three, bounded, never a tool result); a tainted earlier turn taints the follow-up and
+// and final answer only, at most five, bounded, never a tool result); a tainted earlier turn taints the follow-up and
 // gives it nothing (harness 6.2); GET /v1/agent/runs filters by thread_id and trigger under the run visibility rules.
 // The side panel's null threadId behaves as before. Base world, scripted provider.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -79,16 +79,16 @@ describe("POST /v1/agent/runs with a threadId", () => {
     expect(block).not.toContain("Show payroll cost by month");
   });
 
-  it("holds at most the last three turns and about 2,000 characters", async () => {
+  it("holds at most the last five turns and about 3,500 characters", async () => {
     const t = thread();
-    for (const word of ["alpha", "bravo", "charlie", "delta"]) await ask(`Tell me about ${word} ${"padding ".repeat(80)}`, t);
+    for (const word of ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"]) await ask(`Tell me about ${word} ${"padding ".repeat(80)}`, t);
     const last = await ask("And now?", t);
     const block = earlierOf(await packOf(last.runId));
-    expect(block).toContain('turns="3"');
+    expect(block).toContain('turns="5"');
     expect(block).not.toContain("about alpha");
-    for (const w of ["bravo", "charlie", "delta"]) expect(block).toContain(`about ${w}`);
+    for (const w of ["bravo", "charlie", "delta", "echo", "foxtrot"]) expect(block).toContain(`about ${w}`);
     const text = [...block.matchAll(/<(question|answer)>([\s\S]*?)<\/\1>/g)].reduce((s, m) => s + m[2]!.length, 0);
-    expect(text).toBeLessThanOrEqual(2_000 * 1.1);   // escaped text: an & or < reads longer than it counts
+    expect(text).toBeLessThanOrEqual(3_500 * 1.1);   // escaped text: an & or < reads longer than it counts
   });
 
   it("another person cannot follow up in someone else's thread", async () => {

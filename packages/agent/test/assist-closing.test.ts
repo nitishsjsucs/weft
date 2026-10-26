@@ -47,6 +47,19 @@ describe("the closing show", () => {
     expect(closingShow(steps, "wrk_0019 and wrk_0020 stand out [res_0003].").chips.map((x) => x.id)).toEqual(["wrk_0019", "wrk_0020", "wrk_0001", "wrk_0002"]);
   });
 
+  it("a short answer offers chips only for the records it names, so a one-fact answer can stay at the pointer", () => {
+    const many = { people: Array.from({ length: 20 }, (_, i) => ({ id: `wrk_${String(i + 1).padStart(4, "0")}`, name: `Person ${i + 1}` })) };
+    const steps = [read("res_0003", many), read("res_0001", RUNS, "payroll__list_runs")];
+    const at = { atPointer: true };
+    expect(closingShow(steps, "Person 17 had the largest change [res_0003].", at).chips.map((x) => x.id)).toEqual(["wrk_0017"]);
+    expect(closingShow(steps, "The October payroll has 48 paychecks. Four need review [res_0001].", at).chips).toEqual([]);
+    expect(closingShow(steps, "Person 2 reports to Person 3 [res_0003].", at).chips.map((x) => x.id)).toEqual(["wrk_0002", "wrk_0003"]);
+    // A parenthetical cite after the last full stop is no third sentence: the answer still reads short.
+    expect(closingShow(steps, "Person 17 had the largest change. It was in March. (res_0003)", at).chips.map((x) => x.id)).toEqual(["wrk_0017"]);
+    // An answer that is never at the pointer (the full agent's, after a handoff) keeps the rest of its cited records.
+    expect(closingShow(steps, "Person 17 had the largest change [res_0003].").chips.map((x) => x.id)).toEqual(["wrk_0017", "wrk_0001", "wrk_0002", "wrk_0003"]);
+  });
+
   it("an answer that asks which one offers a read's few candidates as choices, and then no chips", () => {
     const c = closingShow([read("res_0002", PEOPLE)], "Two people are account executives. Which one do you mean?");
     expect(c.choose?.options.map((o) => o.id)).toEqual(["wrk_0026", "wrk_0031"]);

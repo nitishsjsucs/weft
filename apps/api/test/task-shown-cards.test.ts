@@ -12,7 +12,7 @@ import { createTestWeft, type TestWeft } from "../src/testing";
 const fc = (name: string, args: unknown) => ({ type: "function_call" as const, name, arguments: args });
 const show = fc("ui__show", { intent: "approval.card", params: [{ name: "proposalId", value: "prp_0001" }] });
 const INLINE: Record<string, Script> = {
-  assist_aa_show_card: { match: "^zz show me that approval card", agents: { main: [
+  assist_aa_show_card: { match: "^zz, show me that approval card", agents: { main: [
     { output: [show, fc("ui__say", { text: "Here is the card for you to decide." })] },
     { output: [fc("ui__say", { text: "It is on the page already." })] },
   ] } },
@@ -26,7 +26,7 @@ afterAll(async () => { await weft.close(); });
 const agent = () => weft.agent as unknown as WeftAgentRuntime;
 const screen = (route: string, items: AssistInput["screen"]["items"]): AssistInput => ({ screen: { route, title: "Weft", tab: null, items, intents: [], truncated: false, viewport: [1440, 900] }, cursor: EMPTY_CURSOR, records: [], trail: [] });
 async function ask(input: AssistInput) {
-  const res = await weft.app.request("/v1/agent/runs", { method: "POST", headers: { ...weft.uiHeaders("usr_dana"), "content-type": "application/json" }, body: JSON.stringify({ text: "zz show me that approval card", recipe: "assist", pageContext: null, assist: input }) });
+  const res = await weft.app.request("/v1/agent/runs", { method: "POST", headers: { ...weft.uiHeaders("usr_dana"), "content-type": "application/json" }, body: JSON.stringify({ text: "zz, show me that approval card", recipe: "assist", pageContext: null, assist: input }) });
   const { runId } = (await res.json()) as { runId: string };
   await agent().settled(runId);
   const t = (await (await weft.app.request(`/v1/agent/runs/${runId}/trace`, { headers: weft.uiHeaders("usr_dana") })).json()) as RunTrace & AssistTraceExtras & { cards: { proposalId: string }[] };

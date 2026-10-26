@@ -1,0 +1,19 @@
+{
+  "match": "payroll cost by month",
+  "agents": {
+    "main": [
+      {
+        "output": [
+          {
+            "type": "function_call",
+            "name": "ui__handoff",
+            "arguments": {
+              "reason": "analysis",
+              "task": "Show payroll cost by month."
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

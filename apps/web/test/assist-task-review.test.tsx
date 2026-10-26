@@ -28,7 +28,7 @@ const trace = (status = "waiting"): AssistTrace => ({
 const props = (over: Partial<TaskCardProps> = {}): TaskCardProps => ({
   runId: "run_0042", trace: trace(), status: "waiting", view: { ...IDLE_VIEW }, threadId: "thr_0123456789abcdef0123", sheet: true, collapsed: true, onExpand: () => undefined,
   stop: "idle", continueState: "idle", onInbox: true, canProposeSetting: null, admin: false, reducedMotion: false, onPause: () => undefined, onResume: () => undefined,
-  onSkip: () => undefined, onStop: () => undefined, onQuiet: () => undefined, onContinue: () => undefined, onReplay: () => undefined, onShowFinale: () => undefined,
+  onSkip: () => undefined, onStop: () => undefined, onContinue: () => undefined, onReplay: () => undefined, onShowFinale: () => undefined,
   onChip: () => undefined, onReply: () => undefined, ...over,
 });
 const words = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;|&#39;/g, "'").replace(/\s+/g, " ").trim();

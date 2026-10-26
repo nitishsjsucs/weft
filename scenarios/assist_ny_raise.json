@@ -1,0 +1,19 @@
+{
+  "match": "why is the NY raise flagged",
+  "agents": {
+    "main": [
+      {
+        "output": [
+          {
+            "type": "function_call",
+            "name": "ui__handoff",
+            "arguments": {
+              "reason": "analysis",
+              "task": "Why is the NY raise flagged in the Oct 30 payroll?"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

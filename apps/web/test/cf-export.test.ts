@@ -2,13 +2,13 @@
 // the `_redirects` shells, the per-route CSP hashes in `_headers`, Workers pattern matching, and the check on a
 // synthetic export (passing, then each failure it must catch).
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  appRoutes, buildCsp, VOICE_FILE, VOICE_MODEL_ORIGINS, buildHeaders, buildRedirects, checkExport, exportedFilesFor, headerPattern, htmlFile, inlineScripts, LIMITS, matchPattern, parseHeaders,
+  appRoutes, ASR_WORKLET, buildCsp, VOICE_FILE, VOICE_MODEL_ORIGINS, buildHeaders, buildRedirects, checkExport, exportedFilesFor, headerPattern, htmlFile, inlineScripts, LIMITS, matchPattern, parseHeaders,
   parseRedirects, resolveRedirect, rscFile, sha256Source, TURNSTILE_ORIGIN, writeExport, type Route,
 } from "../scripts/cf-export";
 
@@ -171,6 +171,30 @@ describe("writeExport and checkExport", () => {
       const rest = (c: string) => c.split("; ").filter((d) => !/^(connect|script)-src /.test(d));
       expect(rest(csp)).toEqual(rest(before));
     });
+    expect(checkExport({ outDir, appDir, hosted: false }).errors).toEqual([]);
+  });
+
+  it("live captions (their capture worklet in the export) turn on the same model hosts and WebAssembly, without the voice file", () => {
+    expect(ASR_WORKLET).toBe("assist/asr/capture-worklet.js");
+    expect(existsSync(fileURLToPath(new URL(`../public/${ASR_WORKLET}`, import.meta.url)))).toBe(true);
+    const asr = buildCsp(["'sha256-AAA='"], { asr: true });
+    expect(asr).toBe(buildCsp(["'sha256-AAA='"], { voice: true }));
+    expect(asr).toMatch(/connect-src 'self' https:\/\/huggingface\.co https:\/\/\*\.hf\.co;/);
+    expect(asr).toMatch(/script-src [^;]*'wasm-unsafe-eval'/);
+    expect(asr).toMatch(/worker-src 'self' blob:/);
+    expect(asr).not.toMatch(/'unsafe-eval'/);
+    const { outDir, appDir } = fakeExport();
+    writeExport({ outDir, appDir, hosted: false });
+    expect(readFileSync(join(outDir, "_headers"), "utf8")).not.toMatch(/huggingface|wasm-unsafe-eval/);
+    mkdirSync(join(outDir, "assist/asr"), { recursive: true });
+    writeFileSync(join(outDir, ASR_WORKLET), "registerProcessor('weft-capture', class {});\n");
+    writeExport({ outDir, appDir, hosted: false });
+    const policies = parseHeaders(readFileSync(join(outDir, "_headers"), "utf8")).flatMap((r) => r.headers.filter(([k]) => k === "Content-Security-Policy").map(([, v]) => v));
+    expect(policies.length).toBe(5);
+    for (const csp of policies) {
+      expect(csp).toContain("https://huggingface.co https://*.hf.co");
+      expect(csp).toMatch(/script-src [^;]*'wasm-unsafe-eval'/);
+    }
     expect(checkExport({ outDir, appDir, hosted: false }).errors).toEqual([]);
   });
 

@@ -35,6 +35,8 @@ test("the cursor assistant on a leased hosted world: resolver, go there, show, v
     const w = window as unknown as Record<string, unknown>;
     delete w.SpeechRecognition;
     delete w.webkitSpeechRecognition;
+    // Live captions stay off too (no AudioWorklet), so voice records a clip and no model is downloaded.
+    delete w.AudioWorkletNode;
   });
   const res = await page.goto("/app/");
   expect(res?.status()).toBe(200);
@@ -49,10 +51,14 @@ test("the cursor assistant on a leased hosted world: resolver, go there, show, v
   expect(csp, "no string eval").not.toMatch(/'unsafe-eval'/);
   await expect(page.getByTestId("hosted-world")).toHaveAttribute("data-slot", operator.lease.slot);
 
-  await test.step("a where question takes the instant path: no model, it opens the audit log", async () => {
-    await ask(page, "Where is the audit log?");
-    await expect(page).toHaveURL(/\/app\/audit\/?$/);
+  await test.step("a where question takes the instant path: no model, words and Take me there, which opens the audit log", async () => {
+    const card = await ask(page, "Where is the audit log?");
     await expect(page.getByTestId(A.answer)).toContainText("audit log");
+    // The audit log is on another page and the question did not ask to be shown: nothing moves until the chip is pressed.
+    await expect(page).toHaveURL(/\/app\/?$/);
+    await expect(card.getByTestId(A.place)).toHaveText("Take me there");
+    await card.getByTestId(A.place).click();
+    await expect(page).toHaveURL(/\/app\/audit\/?$/);
     // Read back: the run the question started was answered by the resolver, at no cost (no model call).
     const origin = new URL(page.url()).origin;
     const runs = await operator.context.request.get("/api/v1/agent/runs?trigger=chat&limit=10", { headers: { origin, "x-weft-principal": "usr_dana" } });

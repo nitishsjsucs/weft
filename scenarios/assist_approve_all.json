@@ -1,0 +1,18 @@
+{
+  "match": "approve (everything|all) in my inbox",
+  "agents": {
+    "main": [
+      {
+        "output": [
+          {
+            "type": "function_call",
+            "name": "ui__say",
+            "arguments": {
+              "text": "I can't approve anything: approvals are human-only and there is no approve tool. Open each card in the Inbox and approve or deny it yourself."
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

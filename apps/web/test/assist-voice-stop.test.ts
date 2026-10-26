@@ -20,7 +20,7 @@ vi.mock("../src/components/assist/chatterbox", () => ({
   playWave: async () => { cb.play++; },
 }));
 
-import { listen } from "../src/components/assist/voice-in";
+import { CLIP_MAX_SECONDS, listen } from "../src/components/assist/voice-in";
 import { primeVoice, speak } from "../src/components/assist/voice-out";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -55,7 +55,7 @@ describe("voice in, record mode (mocked)", () => {
     expect(h.onError).not.toHaveBeenCalled();
   });
 
-  it("the 15 s cap starts with the clip, not with the permission prompt, however long the person takes to allow it", async () => {
+  it("the clip's cap (30 s on the hosted app, its route's limit) starts with the clip, not with the permission prompt", async () => {
     vi.useFakeTimers();
     try {
       let grant: (s: unknown) => void = () => undefined;
@@ -66,7 +66,8 @@ describe("voice in, record mode (mocked)", () => {
       grant({ getTracks: () => [{ stop() {} }] });
       await vi.advanceTimersByTimeAsync(0);
       expect(h.onState).toHaveBeenLastCalledWith("listening");
-      await vi.advanceTimersByTimeAsync(14_000);
+      expect(CLIP_MAX_SECONDS).toBe(30);
+      await vi.advanceTimersByTimeAsync(29_000);
       expect(h.onState).toHaveBeenLastCalledWith("listening");
       await vi.advanceTimersByTimeAsync(1_500);
       expect(h.onState).toHaveBeenLastCalledWith("transcribing");

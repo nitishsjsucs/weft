@@ -1,27 +1,29 @@
-// GP28. The narrated, approval-gated task at the pointer (SPEC 9.13; packages/contracts/src/ext/present.ts). A person
-// asks the cursor assistant for a whole job; code opens a task (a chat run in mode task) and the page plays the run's
-// own settled reads as scenes with code captions and the agent's grounded why lines; the task ends on the Inbox with
-// the cards it filed ringed and a beat for each; the person approves one and denies the other on the real cards, and
-// the task continues and ends done. Also: take-over and Resume, Watch quietly, the popover closed then the replay,
-// a phone at 375 px, reduced motion, a tainted task, proposing turned off, and "Explain this to me" on a decided card
-// answered in words. Scripted provider (scenarios/task_*.json, assist_explain_card.json). Every safety check reads
-// the API back: the agent files proposals and never decides, submits or presses anything.
+// GP28. A task asked for at the pointer, held in the panel (SPEC 9.13; packages/contracts/src/ext/present.ts; the
+// conversation spec, screens 7 and 8). A person asks the cursor assistant for a whole job; code opens a task (a chat
+// run in mode task) and the docked Weft agent panel holds it from the start: its reads as quiet caption lines with the
+// agent's grounded why lines, the cards it filed with Approve and Deny, the round and Continue now, Stop task, and a
+// dot on the panel toggle. Nothing moves the page on its own: the scenes that used to play, the Inbox finale and the
+// spoken captions now play only when the person presses "Show me what happened" (or "Show me in the Inbox"). The
+// person approves one card and denies the other in the panel, and the task continues and ends done. Also: the replay
+// with take-over and Resume, proposing turned off, a phone at 375 px, reduced motion, a tainted task, and "Explain
+// this to me" on a decided card answered in words. Scripted provider (scenarios/task_*.json,
+// assist_explain_card.json). Every safety check reads the API back: the agent files proposals and never decides,
+// submits or presses anything.
 import type { Locator, Page } from "@playwright/test";
 import { eventually, expect, openApp, test, tid, TID, type WeftApi } from "./fixtures";
-import { ASSIST_TID as A } from "../packages/contracts/src/ext/assist";
+import { ASSIST_TID as A, CONVERSATION_TID as CT } from "../packages/contracts/src/ext/assist";
 import { W3_CHAT_TID } from "../packages/contracts/src/index";
 
 const PAYDAY = "Get Lena Brooks's expense and Hollis Grey's bonus ready for payday";
 const LOOK = "Get Lena Brooks's expense ready for payday";
 const OFFER = "Take care of the open offer and Hollis Grey's bonus";
-const QUIET_KEY = "weft.assist.task.quiet.v1";
 
 async function setCanPropose(page: Page, on: boolean): Promise<void> {
   const res = await page.request.put("/api/v1/settings/agent", { data: { chatCanPropose: on }, headers: { "x-weft-principal": "usr_dana" } });
   expect(res.ok(), "PUT /v1/settings/agent").toBe(true);
 }
 
-/** Opens the composer with the hotkey, asks, and returns the accepted run with the popover. */
+/** Opens the composer with the hotkey, asks, and returns the accepted run with the card at the pointer. */
 async function ask(page: Page, question: string): Promise<{ popover: Locator; runId: string; lane: string | undefined }> {
   const accepted = page.waitForResponse((r) => r.request().method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname));
   await page.keyboard.press("ControlOrMeta+KeyJ");
@@ -34,6 +36,10 @@ async function ask(page: Page, question: string): Promise<{ popover: Locator; ru
   await expect(popover).toBeVisible();
   return { popover, runId: body.runId, lane: body.lane };
 }
+
+/** The docked Weft agent panel, and one run's row in it. */
+const panel = (page: Page): Locator => page.locator("[data-agent-panel]");
+const feedOf = (page: Page, runId: string): Locator => panel(page).locator(`[data-tour="agent-run"][data-run-id="${runId}"]`);
 
 /** Every URL the page shows, in order (client-side moves included). */
 function urlsOf(page: Page): string[] {
@@ -51,8 +57,8 @@ const inOrder = (seen: readonly string[], want: readonly RegExp[]) => {
 type Trace = { run: { status: string; mode?: string; tainted: boolean; requeues: number }; scenes?: { kind: string; route: string | null; narrationRef: number | null }[]; finale?: { proposalIds: string[]; notes: Record<string, string> } | null; cards: { proposalId: string }[]; steps: { toolName: string | null }[] };
 const traceOf = (weft: WeftApi, runId: string) => weft.get<Trace>(`/v1/agent/runs/${runId}/trace`);
 
-test.describe("GP28 a narrated task at the pointer", () => {
-  test("plays its reads across People, an expense and a pay run, ends on the Inbox, and continues once the person decides", async ({ page, weft }) => {
+test.describe("GP28 a task held in the panel", () => {
+  test("holds its reads and cards in the panel with the page still, and continues once the person decides there", async ({ page, weft }) => {
     await setCanPropose(page, true);
     try {
       await openApp(page, "/app");
@@ -60,15 +66,15 @@ test.describe("GP28 a narrated task at the pointer", () => {
       const lastSeq = Math.max(0, ...(await weft.actions()).map((a) => a.seq));
       const { popover, runId, lane } = await ask(page, PAYDAY);
       expect(lane, "code read a task: the task lane").toBe("task");
-      const task = popover.getByTestId(A.task);
-      await expect(task).toBeVisible();
+      const feed = feedOf(page, runId);
 
-      await test.step("the scenes: each read opens its page with a code caption and the grounded why line", async () => {
-        await expect(page).toHaveURL(/\/app\/people\/wrk_0026$/);
-        await expect(task.getByTestId(A.taskCaption)).toContainText("Lena Brooks");
-        await expect(task.getByTestId(A.taskNarration)).toContainText("Reading Lena Brooks's record first");
-        await expect.poll(() => inOrder(seen, [/^\/app\/people\/wrk_0026$/, /^\/app\/expenses\?expense=exp_0002$/, /^\/app\/payroll\/pay_2026_10_30$/]), { timeout: 45_000, message: "People, then the expense, then the pay run" }).toBe(true);
-        // The scenes are the server's, from the run's settled steps, for this viewer.
+      await test.step("the card says where the task is; the panel holds its reads as caption lines with the grounded why line", async () => {
+        await expect(popover.getByTestId(A.progress)).toHaveText("Working on it in the panel.");
+        await expect(page.getByTestId(A.popover)).toHaveCount(0, { timeout: 10_000 });
+        const lines = feed.getByTestId(CT.taskLine);
+        await expect(lines.first()).toContainText("Lena Brooks");
+        await expect(feed.getByTestId(CT.taskLines)).toContainText("Reading Lena Brooks's record first");
+        // The scenes are still the server's, from the run's settled steps; nothing plays them unasked.
         const t = await traceOf(weft, runId);
         expect(t.run.mode).toBe("task");
         expect(t.scenes!.slice(0, 3).map((s) => [s.kind, s.route])).toEqual([["record", "/app/people/wrk_0026"], ["record", "/app/expenses?expense=exp_0002"], ["record", "/app/payroll/pay_2026_10_30"]]);
@@ -78,35 +84,25 @@ test.describe("GP28 a narrated task at the pointer", () => {
       const expense = pending.find((p) => p.command === "expenses.decide")!;
       const bonus = pending.find((p) => p.command === "payroll.propose_off_cycle")!;
 
-      await test.step("the finale: the Inbox on this round's cards, both ringed, a beat for each, and what finishes the task", async () => {
-        await expect(page).toHaveURL(/\/app\/inbox\?proposals=prp_\d+,prp_\d+$/, { timeout: 45_000 });
-        for (const p of [expense, bonus]) {
-          const card = page.getByTestId(tid.inboxCard(p.id));
-          await expect(card).toHaveAttribute("data-proposer-run", runId);
-          await expect(card).toHaveClass(/ring-2/);
-        }
-        await expect(task.getByTestId(A.taskBeat).last()).toContainText("To finish: decide these 2 cards.", { timeout: 45_000 });
-        await expect(task).toContainText("I continue when you decide, or press Continue now");
-        // The person decides on the real cards: no copies in the popover while the Inbox shows them.
-        await expect(popover.getByTestId(A.card)).toHaveCount(0);
+      await test.step("the cards wait in the panel; no finale, no Inbox, and the dot on the panel toggle says it waits", async () => {
+        for (const p of [expense, bonus]) await expect(feed.getByTestId(W3_CHAT_TID.card(p.id))).toBeVisible();
+        await expect(feed.getByTestId(TID.agentStatus)).toContainText("Waiting for your decision on 2 cards");
+        await expect(page.getByTestId(CT.taskDot)).toHaveAttribute("data-state", "waiting");
+        await expect(feed.getByTestId(A.chip).filter({ hasText: "Show me in the Inbox" }).first()).toBeVisible();
         expect((await weft.get<{ status: string }>(`/v1/agent/runs/${runId}`)).status).toBe("waiting");
         expect((await weft.actions()).filter((a) => a.seq > lastSeq), "proposed, nothing executed").toEqual([]);
+        await page.waitForTimeout(1_000);
+        expect(seen.filter((u) => u !== "/app"), "the page never moved").toEqual([]);
       });
 
-      await test.step("the person approves one and denies the other; the task continues, shows that too, and ends done", async () => {
-        const approveCard = page.getByTestId(tid.inboxCard(expense.id));
-        await approveCard.getByTestId(TID.inboxApprove).click();
+      await test.step("the person approves one and denies the other in the panel; the task continues there and ends done", async () => {
+        await feed.getByTestId(W3_CHAT_TID.cardApprove(expense.id)).click();
         await eventually(() => weft.proposal(expense.id), (p) => (["approved", "executed"].includes(p.status) ? p : undefined), "the expense card is approved by the person");
-        const denyCard = page.getByTestId(tid.inboxCard(bonus.id));
-        await denyCard.getByTestId(TID.inboxDeny).click();
-        await denyCard.getByLabel("Reason code").selectOption({ index: 1 });
-        await denyCard.getByTestId(TID.inboxDeny).click();
+        await feed.getByTestId(W3_CHAT_TID.cardDeny(bonus.id)).click();
         await eventually(() => weft.proposal(bonus.id), (p) => (p.status === "denied" ? p : undefined), "the bonus card is denied by the person");
-        // The person stays still: the woken segment plays its read of the expense, then the task is done.
-        await expect.poll(() => seen.filter((u) => u === "/app/expenses?expense=exp_0002").length, { timeout: 45_000, message: "the continuation opens the expense again" }).toBeGreaterThanOrEqual(2);
-        await expect(task).toHaveAttribute("data-status", "done", { timeout: 45_000 });
-        await expect(task).toContainText("Approved and executed");
-        await expect(task).toContainText("Denied");
+        await expect(feed).toHaveAttribute("data-status", "done", { timeout: 45_000 });
+        await expect(feed.getByTestId(W3_CHAT_TID.card(expense.id))).toContainText(/Approved/);
+        await expect(feed.getByTestId(W3_CHAT_TID.card(bonus.id))).toContainText("Denied");
         const t = await traceOf(weft, runId);
         expect(t.run).toMatchObject({ status: "done", requeues: 1 });
         expect(t.steps.filter((s) => s.toolName === "tasks__brief")).toHaveLength(1);
@@ -115,174 +111,145 @@ test.describe("GP28 a narrated task at the pointer", () => {
         expect(acts.map((a) => [a.command, a.proposalId])).toEqual([["expenses.decide", expense.id]]);
         expect((await weft.proposal(expense.id)).decidedBy).toBe("usr_dana");
         expect((await weft.proposal(bonus.id)).decidedBy).toBe("usr_dana");
+        // The continuation read the expense again in the panel; the page stayed where the person left it.
+        expect(seen.filter((u) => u !== "/app"), "the page never moved").toEqual([]);
+        await expect(page).toHaveURL(/\/app$/);
       });
     } finally {
       await setCanPropose(page, false);
     }
   });
 
-  test("hands the screen to the person on their own input, and moves again from where they are on Resume", async ({ page }) => {
+  test("Show me what happened replays it one page each, and the person's own input has the screen until Resume", async ({ page, weft }) => {
     await setCanPropose(page, true);
     try {
       await openApp(page, "/app");
-      const { popover } = await ask(page, PAYDAY);
-      const task = popover.getByTestId(A.task);
-      await expect(page).toHaveURL(/\/app\/people\/wrk_0026$/);
-      // A wheel over the page is the person's own input: nothing moves until Resume, and the lines keep coming.
-      const main = page.locator("main").first();
-      const box = (await main.boundingBox())!;
-      await page.mouse.move(box.x + 40, box.y + 40);
-      await page.mouse.wheel(0, 120);
-      await expect(task.getByTestId(A.taskTakeover)).toBeVisible();
-      await page.waitForTimeout(2_500);
-      await expect(page).toHaveURL(/\/app\/people\/wrk_0026$/);
-      await task.getByTestId(A.taskPause).click();
-      await expect(task.getByTestId(A.taskTakeover)).toHaveCount(0);
-      // The pointer stays on Resume: the press itself let go of the hold, so the scenes go on.
-      // From where the person is, the next move plays: a later scene or the Inbox finale.
-      await expect.poll(() => new URL(page.url()).pathname, { timeout: 45_000, message: "the page moves again after Resume" }).not.toBe("/app/people/wrk_0026");
-      await expect(task.getByTestId(A.taskBeat).last()).toContainText("To finish: decide these 2 cards.", { timeout: 45_000 });
+      const { runId } = await ask(page, PAYDAY);
+      const feed = feedOf(page, runId);
+      await expect(feed.getByTestId(TID.agentStatus)).toContainText("Waiting for your decision", { timeout: 60_000 });
+      const seen = urlsOf(page);
+      await test.step("pressed, the replay plays the reads one move per page", async () => {
+        await feed.getByTestId(A.taskReplay).click();
+        const task = page.getByTestId(A.popover).getByTestId(A.task);
+        await expect(task).toHaveAttribute("data-run-id", runId);
+        await expect.poll(() => inOrder(seen, [/^\/app\/people\/wrk_0026$/, /^\/app\/expenses\?expense=exp_0002$/, /^\/app\/payroll\/pay_2026_10_30$/]), { timeout: 45_000, message: "the replay plays one move per page" }).toBe(true);
+        expect(seen.filter((u) => u === "/app/people/wrk_0026")).toHaveLength(1);
+        // A replay decides nothing: the task still waits on the person.
+        expect((await weft.get<{ status: string }>(`/v1/agent/runs/${runId}`)).status).toBe("waiting");
+        await page.keyboard.press("Escape");
+        await expect(page.getByTestId(A.popover)).toHaveCount(0);
+      });
+      await test.step("the person's own input hands them the screen; nothing moves until Resume", async () => {
+        await openApp(page, "/app");
+        await feedOf(page, runId).getByTestId(A.taskReplay).click();
+        const task = page.getByTestId(A.popover).getByTestId(A.task);
+        await expect(page).toHaveURL(/\/app\/people\/wrk_0026$/);
+        // A wheel over the page is the person's own input: nothing moves until Resume, and the lines keep coming.
+        const main = page.locator("main").first();
+        const box = (await main.boundingBox())!;
+        await page.mouse.move(box.x + 40, box.y + 40);
+        await page.mouse.wheel(0, 120);
+        await expect(task.getByTestId(A.taskTakeover)).toBeVisible();
+        await page.waitForTimeout(2_500);
+        await expect(page).toHaveURL(/\/app\/people\/wrk_0026$/);
+        // Resume gives the screen back (the replay's scenes went on as captions meanwhile).
+        await task.getByTestId(A.taskPause).click();
+        await expect(task.getByTestId(A.taskTakeover)).toHaveCount(0);
+        await page.keyboard.press("Escape");
+        await expect(page.getByTestId(A.popover)).toHaveCount(0);
+      });
     } finally {
       await setCanPropose(page, false);
     }
   });
 
-  test("Watch quietly keeps the page where the person is, and is remembered; with proposing off the task only looks", async ({ page, weft }) => {
-    await page.addInitScript((k) => { try { window.localStorage.setItem(k, "1"); } catch { /* storage blocked */ } }, QUIET_KEY);
+  test("with proposing off the task only looks, files nothing, and the page stays where the person is", async ({ page, weft }) => {
     await openApp(page, "/app/time-off");
     const seen = urlsOf(page);
-    const { popover, runId } = await ask(page, LOOK);
-    const task = popover.getByTestId(A.task);
-    await expect(task.getByTestId(A.taskQuiet)).toBeChecked();
-    await expect(task).toHaveAttribute("data-status", "done", { timeout: 30_000 });
-    await expect(task).toContainText("Lena Brooks");
-    // Proposing is off (the default): the task only looked, and says so in code words, with Settings for an admin.
-    await expect(task).toContainText("Proposing changes is off in Settings, so I only looked.");
-    await expect(task.getByRole("link", { name: "Open Settings" })).toHaveAttribute("href", "/app/settings");
-    await expect(popover.getByTestId(A.card)).toHaveCount(0);
+    const { runId } = await ask(page, LOOK);
+    const feed = feedOf(page, runId);
+    await expect(feed).toHaveAttribute("data-status", "done", { timeout: 30_000 });
+    await expect(feed.getByTestId(TID.agentAnswer)).toContainText("Lena");
+    await expect(feed.locator(`[data-testid^="${W3_CHAT_TID.card("")}"]`)).toHaveCount(0);
+    expect((await traceOf(weft, runId)).scenes!.filter((s) => s.route)).toHaveLength(2);
+    expect((await weft.proposals("pending")).filter((p) => p.proposerRunId === runId)).toHaveLength(0);
     await page.waitForTimeout(1_000);
     expect(seen.filter((u) => !u.startsWith("/app/time-off")), "no page moves").toEqual([]);
-    await expect(page).toHaveURL(/\/app\/time-off/);
-    expect((await traceOf(weft, runId)).scenes!.filter((s) => s.route)).toHaveLength(2);
-    // Turned off from the card, the choice is stored for this viewer.
-    await task.getByTestId(A.taskQuiet).uncheck();
-    expect(await page.evaluate((k) => window.localStorage.getItem(k), QUIET_KEY)).toBeNull();
+    // Watch quietly is retired with the moves it held back, and so is its stored preference.
+    await expect(page.getByText("Watch quietly")).toHaveCount(0);
+    expect(await page.evaluate(() => window.localStorage.getItem("weft.assist.task.quiet.v1"))).toBeNull();
   });
 
-  test("closed while it waits, the task goes on in the pill; reopened, Show me what happened replays it one page each", async ({ page, weft }) => {
-    await setCanPropose(page, true);
-    try {
-      await openApp(page, "/app");
-      const { popover, runId } = await ask(page, PAYDAY);
-      const task = popover.getByTestId(A.task);
-      await expect(task.getByTestId(A.taskBeat).last()).toContainText("To finish: decide these 2 cards.", { timeout: 60_000 });
-      await page.keyboard.press("Escape");
-      await expect(page.getByTestId(A.popover)).toHaveCount(0);
-      const pill = page.getByTestId(A.taskPill);
-      await expect(pill).toHaveAttribute("data-state", "waiting");
-      await expect(pill).toContainText("Waiting on you");
-      // Somewhere else in the app (the person's own move), the pill is still there.
-      await page.getByRole("link", { name: "Time Off" }).first().click();
-      await expect(page).toHaveURL(/\/app\/time-off/);
-      await expect(pill).toBeVisible();
-      const seen = urlsOf(page);
-      await pill.click();
-      const reopened = page.getByTestId(A.task);
-      await expect(reopened).toHaveAttribute("data-run-id", runId);
-      // The replay the person asked for plays at once, with the pointer still on its button.
-      await reopened.getByTestId(A.taskReplay).click();
-      await expect.poll(() => inOrder(seen, [/^\/app\/people\/wrk_0026$/, /^\/app\/expenses\?expense=exp_0002$/, /^\/app\/payroll\/pay_2026_10_30$/]), { timeout: 45_000, message: "the replay plays one move per page" }).toBe(true);
-      expect(seen.filter((u) => u === "/app/people/wrk_0026")).toHaveLength(1);
-      expect((await weft.get<{ status: string }>(`/v1/agent/runs/${runId}`)).status).toBe("waiting");
-    } finally {
-      await setCanPropose(page, false);
-    }
-  });
-
-  test("on a phone (375 px) the task plays in a two-line strip with no sideways scroll, and opens to the whole card", async ({ page }) => {
+  test("on a phone (375 px) the task opens the panel over the whole screen, with no sideways scroll, and its cards in reach", async ({ page }) => {
     await setCanPropose(page, true);
     try {
       await page.setViewportSize({ width: 375, height: 812 });
       await openApp(page, "/app");
-      const { popover } = await ask(page, PAYDAY);
-      const strip = popover.locator(`[data-testid="${A.task}"][data-collapsed="true"]`);
-      await expect(strip).toBeVisible();
-      // Paused, the strip stays a strip while it is checked.
-      await strip.getByTestId(A.taskPause).click();
-      await expect(strip.getByTestId(A.taskSkip)).toBeVisible();
-      for (const t of [A.taskPause, A.taskSkip]) {
-        const b = (await strip.getByTestId(t).boundingBox())!;
-        expect(Math.round(b.height), t).toBeGreaterThanOrEqual(44);
-        expect(Math.round(b.width), t).toBeGreaterThanOrEqual(44);
-      }
-      const s = (await strip.boundingBox())!;
-      expect(Math.round(s.height), "the strip is about two lines").toBeLessThanOrEqual(120);
+      const { runId } = await ask(page, PAYDAY);
+      const overlay = panel(page);
+      await expect(overlay).toBeVisible();
+      await expect.poll(async () => { const b = (await overlay.boundingBox())!; return [b.x, b.width].map(Math.round); }).toEqual([0, 375]);
+      const feed = feedOf(page, runId);
+      await expect(feed.getByTestId(TID.agentStatus)).toContainText("Waiting for your decision", { timeout: 60_000 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
-      // A tap on the strip opens the whole card, its controls 44 px targets too.
-      await strip.getByTestId(A.taskExpand).click();
-      const card = popover.getByTestId(A.task);
-      await expect(card).not.toHaveAttribute("data-collapsed", "true");
-      await expect(card.getByText("Show less")).toBeVisible();
-      const stop = (await card.getByTestId(A.taskStop).boundingBox())!;
-      expect(Math.round(stop.height)).toBeGreaterThanOrEqual(44);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
-      // Show less gives the strip back; resumed, it says each finale beat (never "Starting the task"), and stays a
-      // strip once the finale is done, so the ringed cards' Approve and Deny stay in reach above it.
-      await card.getByText("Show less").click();
-      await expect(strip).toBeVisible();
-      await strip.getByTestId(A.taskPause).click();
-      const caption = strip.getByTestId(A.taskCaption);
-      await expect(caption).toHaveAttribute("data-beat", "card", { timeout: 60_000 });
-      await expect(caption).not.toContainText("Starting the task");
-      await expect(caption).toHaveAttribute("data-beat", "finish", { timeout: 45_000 });
-      await expect(caption).toContainText("To finish: decide these 2 cards.");
-      await expect(strip).toBeVisible();
-      const approve = page.locator(`[data-testid^="inbox-card-"]`).getByTestId(TID.inboxApprove).first();
-      await expect(approve).toBeVisible();
+      const approve = feed.locator(`[data-testid^="${W3_CHAT_TID.cardApprove("")}"]`).first();
+      await approve.scrollIntoViewIfNeeded();
       const reachable = await approve.evaluate((el) => {
         const r = el.getBoundingClientRect();
         const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
         return !!hit && (hit === el || el.contains(hit));
       });
-      expect(reachable, "the strip leaves the ringed card's Approve in reach").toBe(true);
+      expect(reachable, "Approve on the panel's card is in reach").toBe(true);
+      await overlay.getByRole("button", { name: "Back to page" }).click();
+      await expect(panel(page)).toHaveCount(0);
+      await expect(page).toHaveURL(/\/app$/);
+      expect(await page.evaluate(() => window.localStorage.getItem("weft.agentOpen")), "an automatic open is not the person's preference").toBeNull();
     } finally {
       await setCanPropose(page, false);
     }
   });
 
-  test("under reduced motion the first scene offers Watch quietly", async ({ page }) => {
+  test("under reduced motion nothing plays on its own, and the replay still offers Pause, Skip and Stop", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await openApp(page, "/app");
-    const { popover } = await ask(page, LOOK);
-    const task = popover.getByTestId(A.task);
-    await expect(task).toContainText("The page moves as I work. Prefer captions only?");
-    await task.getByRole("button", { name: "Watch quietly" }).click();
-    await expect(task.getByTestId(A.taskQuiet)).toBeChecked();
-    await expect(task).toHaveAttribute("data-status", "done", { timeout: 30_000 });
+    const seen = urlsOf(page);
+    const { runId } = await ask(page, LOOK);
+    const feed = feedOf(page, runId);
+    await expect(feed).toHaveAttribute("data-status", "done", { timeout: 30_000 });
+    expect(seen.filter((u) => u !== "/app"), "no page moves").toEqual([]);
+    await feed.getByTestId(A.taskReplay).click();
+    const task = page.getByTestId(A.popover).getByTestId(A.task);
+    await expect(task).toHaveAttribute("data-run-id", runId);
+    await expect(task.getByTestId(A.taskPause)).toBeVisible();
+    await expect(task.getByTestId(A.taskSkip)).toBeVisible();
+    await expect(task.getByTestId(A.taskStop)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId(A.popover)).toHaveCount(0);
   });
 
-  test("a task that read untrusted text: captions only, its card carries the taint, Approve is off, and the finale says why", async ({ page, weft }) => {
+  test("a task that read untrusted text: its card carries the taint with Approve off, in the panel, and nothing moves", async ({ page, weft }) => {
     await setCanPropose(page, true);
     try {
       await openApp(page, "/app/people");
-      const { popover, runId } = await ask(page, OFFER);
-      const task = popover.getByTestId(A.task);
-      await expect(task).toContainText("This task read untrusted content");
+      const seen = urlsOf(page);
+      const { runId } = await ask(page, OFFER);
+      const feed = feedOf(page, runId);
+      await expect(feed).toContainText("This run read untrusted content");
       const p = await eventually(() => weft.proposals("pending"), (ps) => ps.find((x) => x.proposerRunId === runId), "the task files its card");
       expect(p.taintedBy, "the card carries the run's taint").toBeTruthy();
-      await expect(page).toHaveURL(new RegExp(`/app/inbox\\?proposals=${p.id}$`), { timeout: 45_000 });
-      await expect(task.getByTestId(A.taskBeat).filter({ hasText: "Approve is off because this task read untrusted text" })).toBeVisible({ timeout: 30_000 });
-      await expect(page.getByTestId(tid.inboxCard(p.id)).getByTestId(TID.inboxTaintedBanner)).toBeVisible();
+      const copy = feed.getByTestId(W3_CHAT_TID.card(p.id));
+      await expect(copy).toBeVisible();
+      await expect(copy.getByTestId(W3_CHAT_TID.cardTainted(p.id))).toBeVisible();
+      await expect(copy.getByTestId(W3_CHAT_TID.cardApprove(p.id))).toHaveCount(0);
       const t = await traceOf(weft, runId);
       expect(t.run.tainted).toBe(true);
       expect(t.scenes!.every((s) => s.narrationRef === null), "no narration in a tainted run").toBe(true);
       expect(t.finale!.notes[p.id]).toMatch(/^Approve is off because this task read untrusted text/);
-      // Away from the Inbox, the task card's copy of the card has no Approve.
-      await page.getByRole("link", { name: "People" }).first().click();
-      await expect(page).toHaveURL(/\/app\/people/);
-      const copy = page.getByTestId(A.task).getByTestId(A.card);
-      await expect(copy).toBeVisible();
-      await expect(copy.getByTestId(W3_CHAT_TID.cardApprove(p.id))).toHaveCount(0);
+      await page.waitForTimeout(1_000);
+      expect(seen.filter((u) => !u.startsWith("/app/people")), "no move to the Inbox").toEqual([]);
+      // In the Inbox (the person's own move), the real card says why too.
+      await openApp(page, `/app/inbox?proposal=${p.id}`);
+      await expect(page.getByTestId(tid.inboxCard(p.id)).getByTestId(TID.inboxTaintedBanner)).toBeVisible();
       expect((await weft.proposal(p.id)).status).toBe("pending");
     } finally {
       await setCanPropose(page, false);
@@ -307,10 +274,13 @@ test.describe("GP28 a narrated task at the pointer", () => {
     await input.press("Enter");
     const { runId, lane } = (await (await accepted).json()) as { runId: string; lane?: string };
     expect(lane).toBe("assist");
-    const popover = page.getByTestId(A.popover);
-    await expect(popover.getByTestId(A.answer)).toContainText("This approval card is already decided, so there is nothing left for you to do on it.");
-    await expect(popover).not.toContainText("Show a proposal's approval card");
-    await expect(popover.getByTestId(A.card)).toHaveCount(0);
+    // Short at the pointer or long in the panel, the answer is the same words; neither holds a copy of the card.
+    // With the panel open a short answer is in both places (the turn appears there live): either one is read.
+    const answer = page.getByTestId(A.answer).or(feedOf(page, runId).getByTestId(TID.agentAnswer)).first();
+    await expect(answer).toContainText("This approval card is already decided, so there is nothing left for you to do on it.");
+    await expect(page.getByTestId(A.popover)).not.toContainText("Show a proposal's approval card");
+    await expect(page.getByTestId(A.card)).toHaveCount(0);
+    await expect(feedOf(page, runId).getByTestId(W3_CHAT_TID.card(prp))).toHaveCount(0);
     const t = await traceOf(weft, runId);
     expect(t.cards).toEqual([]);
     expect(t.steps.find((s) => s.toolName)?.toolName, "code read the card before the model's step").toBe("records__get");

@@ -165,7 +165,7 @@ const trace = (over: Partial<AssistTrace> = {}): AssistTrace => ({
 const props = (over: Partial<TaskCardProps> = {}): TaskCardProps => ({
   runId: "run_0042", trace: trace(), status: "running", view: { ...IDLE_VIEW, scene: scene(3, { caption: "Checking the $42.10 meals expense from Lena Brooks" }), narration: "Checking who approves it", played: 1 },
   threadId: "thr_0123456789abcdef0123", sheet: false, collapsed: false, onExpand: () => undefined, stop: "idle", continueState: "idle", onInbox: false, canProposeSetting: null, admin: false,
-  reducedMotion: false, onPause: () => undefined, onResume: () => undefined, onSkip: () => undefined, onStop: () => undefined, onQuiet: () => undefined, onContinue: () => undefined,
+  reducedMotion: false, onPause: () => undefined, onResume: () => undefined, onSkip: () => undefined, onStop: () => undefined, onContinue: () => undefined,
   onReplay: () => undefined, onShowFinale: () => undefined, onChip: () => undefined, onReply: () => undefined, ...over,
 });
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;|&#39;/g, "'").replace(/\s+/g, " ").replace(/ :/g, ":").trim();
@@ -176,7 +176,9 @@ describe("the task card", () => {
     expect(html).toContain(`data-testid="${ASSIST_TID.taskCaption}"`);
     expect(text(html)).toContain("Checking the $42.10 meals expense from Lena Brooks");
     expect(text(html)).toContain("Checking who approves it");
-    for (const t of [ASSIST_TID.taskPause, ASSIST_TID.taskSkip, ASSIST_TID.taskStop, ASSIST_TID.taskQuiet, ASSIST_TID.openInAgent]) expect(html, t).toContain(`data-testid="${t}"`);
+    for (const t of [ASSIST_TID.taskPause, ASSIST_TID.taskSkip, ASSIST_TID.taskStop]) expect(html, t).toContain(`data-testid="${t}"`);
+    // Watch quietly and Open in Agent are retired: the task lives in the agent panel, and the card shows for a replay.
+    for (const t of ["assist-task-quiet", "assist-open-in-agent"]) expect(html, t).not.toContain(`data-testid="${t}"`);
     expect(html).not.toContain(`data-testid="${ASSIST_TID.taskContinue}"`);
   });
 
