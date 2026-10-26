@@ -2,11 +2,15 @@
 // thread's earlier turns as prior conversation in its context pack: at most THREAD_PRIOR_TURNS of the most recent, each
 // the person's question and the agent's final answer text, THREAD_PRIOR_CHARS characters in all. apps/api chooses the
 // turns (never a tainted run, never a tool result: harness 6.2) and this module only shapes and bounds them. Pure.
-import { THREAD_PRIOR_CHARS, THREAD_PRIOR_TURNS } from "../../contracts/src/ext/agent-page";
+import { fitFiledLine, THREAD_PRIOR_CHARS, THREAD_PRIOR_TURNS } from "../../contracts/src/ext/agent-page";
 import { escapeTagText } from "./canonical";
 
-/** One earlier turn: the person's own question and the agent's final answer, as stored. */
-export interface EarlierTurn { question: string; answer: string }
+/**
+ * One earlier turn: the person's own question and the agent's final answer, as stored. `filed`: code's own line naming
+ * the cards a turn that waits on approval filed ("Filed 2 changes for approval: ..."), kept whole after the answer when
+ * the budget shortens it, so a follow-up ("why did you propose that?") always has its subject.
+ */
+export interface EarlierTurn { question: string; answer: string; filed?: string }
 
 const unescapeTagText = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
@@ -17,21 +21,9 @@ export function questionOfPack(pack: string | null | undefined): string | null {
   return q ? q : null;
 }
 
-const CITE = String.raw`\b(?:res|art)_[A-Za-z0-9]+\b`;
-/** A parenthetical that only points at results: "(res_0041)", "(results res_1, res_2)", "(source: `art_ab`)". */
-const ONLY_CITES = new RegExp(String.raw`\s*\((?:\s*(?:results?|sources?|see|ids?|from)\s*:?\s*)?(?:\x60?${CITE}\x60?(?:\s*(?:,|;|and)\s*)?)+\)`, "gi");
-
-/**
- * An earlier answer as a follow-up reads it: its prose only. The grounded receipt's "What I read:" list (tool result
- * summaries) is left out, and so are the result ids it cited, which name nothing in the new run.
- */
-export function answerForThread(summary: string | null | undefined): string {
-  let t = (summary ?? "").replace(/\r\n/g, "\n");
-  const receipt = t.search(/(?:^|\n)What I read:\s*\n/);
-  if (receipt >= 0) t = t.slice(0, receipt);
-  t = t.replace(ONLY_CITES, "").replace(new RegExp(String.raw`\x60?${CITE}\x60?`, "g"), "");
-  return t.split("\n").map((l) => l.replace(/[ \t]{2,}/g, " ").replace(/\s+([.,;:])/g, "$1").trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
-}
+// The answer as a person reads it is shared with the web client, which decides where an answer goes and what voice
+// out says from the same text the server shapes (contracts ext/agent-page.ts).
+export { answerForThread } from "../../contracts/src/ext/agent-page";
 
 const MARK = " [shortened]";
 function clip(s: string, max: number): string {
@@ -56,8 +48,16 @@ export function boundTurns(turns: readonly EarlierTurn[], maxTurns = THREAD_PRIO
   for (const t of turns.slice(-Math.max(0, maxTurns)).reverse()) {
     const question = clip(t.question.trim(), Math.min(TURN_QUESTION_CHARS, left - MIN_ANSWER_ROOM));
     if (!question) break;
-    const answer = clip(t.answer.trim(), Math.min(TURN_ANSWER_CHARS, left - question.length));
-    if (t.answer.trim() && !answer) break;
+    const room = Math.min(TURN_ANSWER_CHARS, left - question.length);
+    // The filed line is reserved first: the answer's prose is what the budget shortens. A line too long for the turn's
+    // room (a bulk task's many cards) keeps its count and the headlines that fit, beside a little of the prose.
+    const text = t.answer.trim();
+    const whole = (t.filed ?? "").trim();
+    const proseWant = text ? Math.min(text.length, MIN_ANSWER_ROOM) + 1 : 0;
+    const filed = whole ? fitFiledLine(whole, room - proseWant) || fitFiledLine(whole, room) : "";
+    const prose = text ? clip(text, room - (filed ? filed.length + 1 : 0)) : "";
+    const answer = filed ? (prose ? `${prose}\n${filed}` : filed) : prose;
+    if ((text || whole) && !answer) break;
     out.push({ question, answer });
     left -= question.length + answer.length;
   }

@@ -28,7 +28,7 @@ import { immediateRunHost } from "./run-host";
 import { earlierConversationBlock, type EarlierTurn } from "./threads";
 import type { ScriptSource } from "./script-source";
 import type { RunHost } from "../../contracts/src/ext/cf-agent";
-import { ASSIST_COPY, ASSIST_TOOLS, ENTITY_RE, readsExplain, recordReadOf, type AssistInput } from "../../contracts/src/ext/assist";
+import { ASSIST_COPY, assistToolsFor, ENTITY_RE, readsExplain, readsShowRequest, recordReadOf, type AssistInput } from "../../contracts/src/ext/assist";
 import type { TaskStopWhy } from "../../contracts/src/ext/present";
 import { assistPack } from "./assist/pack";
 import { readsAsChange, resolveAssist, resolverProvider, type AssistResolution } from "./assist/resolver";
@@ -569,8 +569,14 @@ export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSou
       // choice after "give Lena a raise" handed to a tainted chat run continues the raise, never opens Lena instead.
       const asked = kind === "assist" && threadId && opts.contextSource?.lastRequest ? await opts.contextSource.lastRequest({ companyId, runId: handle.runId, threadId }).catch(() => null) : null;
       const earlierAssist = asked && asked !== prior.at(-1)?.question ? [...prior, { question: asked, answer: LEFT_OUT_ANSWER }] : prior;
-      // The cursor assistant's instant path: a where or how question the resolver answers is pinned to its stand-in.
-      let resolved: AssistResolution | null = kind === "assist" ? resolveAssist(input.text, input.assist!, { hosted: !!opts.providers, earlier: earlierAssist.at(-1)?.question ?? null }) : null;
+      // Show only when asked: the request's show tier, read once (the API passes it; a choice takes the earlier
+      // request's). An assist run's tools are that tier's, whatever allowlist the caller passed.
+      const show = kind === "assist" ? (input.show ?? readsShowRequest(input.text)) : null;
+      // The cursor assistant's instant path: a where or how question the resolver answers is pinned to its stand-in,
+      // and a spoken decision the API refused is answered in code words.
+      let resolved: AssistResolution | null = kind !== "assist" ? null
+        : input.codeAnswer === "voice_decision" ? { via: "voice", id: "voice_decision", calls: [{ name: "ui__say", args: { text: ASSIST_COPY.voiceDecision } }] }
+        : resolveAssist(input.text, input.assist!, { hosted: !!opts.providers, earlier: earlierAssist.at(-1)?.question ?? null, show: show! });
       // An explain question about what is under the pointer: code reads that record before the first model step (the
       // executor's records.get, as the person, so scope, grants and taint apply), and the pack carries the read. A
       // record the person's access does not open is answered in code words with no model call.
@@ -595,7 +601,7 @@ export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSou
         const c = (await opts.contextSource?.chat({ companyId, runId: handle.runId })) ?? { actingFor: "the person in this chat", grants: {}, companySummary: "No company summary is available.", openLoops: [] };
         principal = principalOf(c);
         const earlier = earlierAssist.length ? earlierConversationBlock(earlierAssist) : "";
-        text = assistPack({ nonce, now: opts.clock.now(), actingFor: c.actingFor, grants: c.grants, request: input.text, assist: input.assist!, ...(earlier ? { earlier } : {}), ...(pointer?.outcome.ok ? { pointer: { id: pointer.id, outcome: pointer.outcome } } : {}) });
+        text = assistPack({ nonce, now: opts.clock.now(), actingFor: c.actingFor, grants: c.grants, request: input.text, assist: input.assist!, show: show!, ...(earlier ? { earlier } : {}), ...(pointer?.outcome.ok ? { pointer: { id: pointer.id, outcome: pointer.outcome } } : {}) });
         noteRunRecall(handle.runId, { query: input.text, reason: "assist_run", chars: 0 });
       } else if (kind === "chat") {
         const c = (await opts.contextSource?.chat({ companyId, runId: handle.runId })) ?? { actingFor: "the person in this chat", grants: {}, companySummary: "No company summary is available.", openLoops: [] };
@@ -619,7 +625,8 @@ export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSou
         const channels = (await opts.contextSource?.channels?.(companyId)) ?? ["#people-ops", "#new-hires", "#payroll"];
         text = routineDraftPack({ nonce, now: opts.clock.now(), actingFor: "the person in this chat", request: input.text, channels, tools: [...CHAT_TOOLS, "comms.send_message"] });
       }
-      const allowlist = kind === "chat" ? [...(input.allowlist ?? CHAT_TOOLS)] : kind === "assist" ? [...(input.allowlist ?? ASSIST_TOOLS)] : [...DRAFT_TOOLS];
+      const tierTools: readonly string[] = assistToolsFor(show);
+      const allowlist = kind === "chat" ? [...(input.allowlist ?? CHAT_TOOLS)] : kind === "assist" ? (input.allowlist ?? tierTools).filter((n) => tierTools.includes(n)) : [...DRAFT_TOOLS];
       // An assist run keeps the compact page facts a handoff passes on: the route, the kind and id under the pointer
       // and the record ids, never a label or any other text of the screen map.
       const brief = kind === "assist" && input.assist ? {
@@ -629,8 +636,11 @@ export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSou
         // The records on the page (ids only): a card the person is looking at is never offered again as a copy.
         onScreen: [...new Set(input.assist.screen.items.flatMap((i) => (i.entity ?? "").split(":").filter(Boolean)))].slice(0, 80),
       } : undefined;
+      // How it was asked (the pointer or the panel, spoken or typed) and on which page, for the conversation rows.
+      const askedVia = kind !== "routine_draft" && input.asked ? { source: input.asked.source ?? null, spoken: input.asked.spoken === true, route: input.asked.route ?? input.assist?.screen.route ?? null } : null;
       await writeContext(handle.runId, {
         promptKind: kind, allowlist, nonce, routineId: null, text, pack: true, principal, ...(resolved ? { resolved } : {}), ...(brief ? { brief, request: input.text } : {}),
+        ...(show ? { show } : kind === "chat" && input.show ? { show: input.show } : {}), ...(askedVia ? { asked: askedVia } : {}),
         ...(input.handoff ? { handoffFrom: { runId: input.handoff.fromRunId, reason: input.handoff.reason, task: input.handoff.task, ...(input.handoff.requestTrusted ? { requestTrusted: true } : {}) } } : {}),
         ...(task ? { mode: "task" as const, canPropose: input.task!.canPropose === true, ...(input.task!.continuesRunId ? { continuesRunId: input.task!.continuesRunId } : {}) } : {}),
       });
