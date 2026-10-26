@@ -11,7 +11,9 @@ import { ASSIST_TID } from "../../../../../packages/contracts/src/ext/assist";
 import { placeCard, rectOf, type Rect } from "../tour/geometry";
 import { TourRing } from "../tour/tour-ring";
 import { reducedMotion } from "../tour/dom";
+import { viewportRect, visibleRect } from "../tour/layout";
 import { ASSIST_COPY } from "./copy";
+import { placeBubble, pointerTip } from "./pointer-core";
 
 /**
  * The open modal layer (a drawer or dialog) the assistant's interactive surfaces must live inside, or null. A modal
@@ -81,23 +83,24 @@ export function sameRect(a: Rect | null, b: Rect | null): boolean {
 /**
  * An element's rect, read once a frame while it is given (as the tour's ring follows its target): through a scroll,
  * a resize or a layout shift, the label bubble, the pointer and the card that avoids it move with what is ringed.
- * Null when there is none or it left the page; no frame loop runs without one.
+ * Null when there is none or it left the page; no frame loop runs without one. `visible`: only the part that can be
+ * seen (the window and every clipping ancestor cut it), null while none of it can.
  */
-export function useTrackedRect(el: Element | null): Rect | null {
+export function useTrackedRect(el: Element | null, visible = false): Rect | null {
   const [rect, setRect] = useState<Rect | null>(null);
   useLayoutEffect(() => {
     if (!el) { setRect(null); return; }
     let raf = 0;
     let last: Rect | null = null;
     const read = () => {
-      const next = el.isConnected ? rectOf(el.getBoundingClientRect()) : null;
+      const next = !el.isConnected ? null : visible ? visibleRect(el) : rectOf(el.getBoundingClientRect());
       if (!sameRect(last, next)) { last = next; setRect(next); }
     };
     const tick = () => { read(); raf = requestAnimationFrame(tick); };
     read();
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [el]);
+  }, [el, visible]);
   return el ? rect : null;
 }
 
@@ -283,12 +286,14 @@ export function CursorIcon({ onOpen, hidden, docked }: { onOpen: (at: { x: numbe
 export function AssistPointer({ target, label, from, onArrived }: { target: HTMLElement; label: string; from: { x: number; y: number }; onArrived?: () => void }) {
   const dot = useRef<HTMLDivElement | null>(null);
   const [arrived, setArrived] = useState(false);
-  const [bubble, setBubble] = useState<{ left: number; top: number } | null>(null);
+  const bubbleEl = useRef<HTMLDivElement | null>(null);
+  const [bubble, setBubble] = useState<{ left: number; top: number; side: string } | null>(null);
   useEffect(() => {
     setArrived(false);
     const el = dot.current;
-    const r = target.getBoundingClientRect();
-    const to = { x: r.left + Math.min(r.width / 2, 40), y: r.top + Math.min(r.height / 2, 24) };
+    // The tip lands on the part of the target that can be seen, where the ring is drawn (a section scrolled half under
+    // the header, a panel taller than the window).
+    const to = pointerTip(visibleRect(target) ?? rectOf(target.getBoundingClientRect()));
     if (!el || reducedMotion()) { if (el) el.style.transform = `translate3d(${to.x}px, ${to.y}px, 0)`; setArrived(true); return; }
     // A quadratic curve that bows away from the straight line, 420 ms, ease out.
     const c = { x: (from.x + to.x) / 2 - (to.y - from.y) * 0.25, y: (from.y + to.y) / 2 + (to.x - from.x) * 0.25 };
@@ -308,14 +313,19 @@ export function AssistPointer({ target, label, from, onArrived }: { target: HTML
   useEffect(() => { if (arrived) arrivedCb.current?.(); }, [arrived]);
   // Once there, the pointer and the bubble follow the target each frame, as the ring does: a scroll or a resize never
   // leaves them beside someone else's card.
-  const live = useTrackedRect(arrived ? target : null);
+  const live = useTrackedRect(arrived ? target : null, true);
   useLayoutEffect(() => {
     if (!arrived || !live) { if (arrived) setBubble(null); return; }
     const el = dot.current;
-    if (el) el.style.transform = `translate3d(${live.left + Math.min((live.right - live.left) / 2, 40)}px, ${live.top + Math.min((live.bottom - live.top) / 2, 24)}px, 0)`;
-    const vp: Rect = { left: 0, top: 0, right: document.documentElement.clientWidth, bottom: window.innerHeight };
-    const p = placeCard({ target: live, card: { width: Math.min(220, 24 + label.length * 7.5), height: 30 }, bounds: vp, obstacles: [], avoid: [], order: ["bottom", "top", "right", "left"], gap: 8, pad: 8 });
-    setBubble(p ? { left: p.left, top: p.top } : null);
+    const tip = pointerTip(live);
+    if (el) el.style.transform = `translate3d(${tip.x}px, ${tip.y}px, 0)`;
+    // Its rendered size (it is in the page, hidden, from the frame the pointer arrives; w-max keeps a spot near the
+    // window edge from narrowing it), else an estimate.
+    const b = bubbleEl.current;
+    const size = b && b.offsetWidth ? { width: b.offsetWidth, height: b.offsetHeight } : { width: Math.min(220, 24 + label.length * 7.5), height: 24 };
+    // Beside the edge the pointer rests at, clear of the assistant's own cards (the answer, a walkthrough).
+    const cards = [...document.querySelectorAll(".weft-assist-card")].map((c) => rectOf(c.getBoundingClientRect()));
+    setBubble(placeBubble({ visible: live, viewport: viewportRect(), size, avoid: cards }));
   }, [arrived, live?.left, live?.top, live?.right, live?.bottom, label]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
@@ -323,8 +333,8 @@ export function AssistPointer({ target, label, from, onArrived }: { target: HTML
         <svg width="18" height="18" viewBox="0 0 18 18" className="drop-shadow"><path d="M2 2 L16 8 L9 10 L7 16 Z" fill="var(--accent-9)" stroke="white" strokeWidth="1.5" strokeLinejoin="round" /></svg>
       </div>
       {arrived ? <TourRing target={target} found secondary={[]} /> : null}
-      {arrived && bubble ? (
-        <div data-assist-ui="" data-testid={ASSIST_TID.bubble} aria-hidden className="weft-assist-bubble pointer-events-none fixed z-[73] max-w-[220px] truncate rounded-full bg-gray-12 px-2.5 py-1 text-1 font-medium text-white shadow-[var(--shadow-modal)]" style={{ left: bubble.left, top: bubble.top }}>
+      {arrived ? (
+        <div ref={bubbleEl} data-assist-ui="" data-testid={ASSIST_TID.bubble} data-side={bubble?.side} aria-hidden className="weft-assist-bubble pointer-events-none fixed z-[73] w-max max-w-[220px] truncate rounded-full bg-gray-12 px-2.5 py-1 text-1 font-medium text-white shadow-[var(--shadow-modal)]" style={bubble ? { left: bubble.left, top: bubble.top } : { left: 0, top: 0, visibility: "hidden" }}>
           {label}
         </div>
       ) : null}

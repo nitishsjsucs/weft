@@ -1,0 +1,26 @@
+{
+  "match": "^point at the docked agent panel$",
+  "agents": {
+    "main": [
+      {
+        "output": [
+          {
+            "type": "function_call",
+            "name": "ui__point",
+            "arguments": {
+              "target": "@2",
+              "label": "Weft agent"
+            }
+          },
+          {
+            "type": "function_call",
+            "name": "ui__say",
+            "arguments": {
+              "text": "Here it is: the agent panel, docked at the right of the window."
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

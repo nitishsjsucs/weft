@@ -14,6 +14,8 @@ import type { Locator, Page } from "@playwright/test";
 import { eventually, expect, openApp, SEED, test, tid, type WeftApi } from "./fixtures";
 import { ASSIST_TID as A } from "../packages/contracts/src/ext/assist";
 import { AGENT_PAGE_TID } from "../packages/contracts/src/ext/agent-page";
+import { W3_TOPBAR_SHELL_DOM as DOM } from "../packages/contracts/src/ext/w3-topbar-shell";
+import { W3_SHELL_TID as S } from "../packages/contracts/src/w3/testids-shell";
 import { W2_BENEFITS_TID, W2_OFFBOARDING_TID, W2_ONBOARDING_TID, W3_SETTINGS, W3_TIMEOFF_TID } from "../packages/contracts/src/index";
 
 /** A stand-in for the browser's speech recognition: it hears `window.__assistHeard` (partial words, then the whole). */
@@ -663,6 +665,38 @@ test.describe("GP27 the cursor assistant", () => {
 
     // Nothing in this test wrote anything.
     expect((await weft.actions()).filter((a) => a.actorKind === "agent")).toHaveLength(0);
+  });
+
+  test("pointing at the docked agent panel, the label sits beside the panel's edge by the pointer, inside the window", async ({ page }) => {
+    // A target as tall as the window at its right edge has no room above, below or to its right: the label goes by the
+    // panel's left edge, level with the pointer at the panel's heading, never centred on its height in the middle of
+    // the page. scenarios/assist_point_agent_panel.json points at screen map item 2, the docked panel on Home (item 1
+    // is the sidebar, the other full height landmark, first in reading order); the ring check below holds it to that.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(() => { try { localStorage.setItem("weft.agentOpen", "1"); } catch { /* storage blocked */ } });
+    await openApp(page, "/app");
+    await expect(page.getByTestId(S.agentToggle)).toHaveAttribute("aria-pressed", "true");
+    const panel = page.locator(`#${DOM.agentPanel}`);
+    await expect(panel).toBeVisible();
+    await ask(page, "Point at the docked agent panel");
+    await ringed(page, panel);
+    const bubble = page.getByTestId(A.bubble);
+    await expect(bubble).toHaveText("Weft agent");
+    await expect(page.getByTestId(A.pointer)).toHaveAttribute("data-arrived", "true");
+    const placed = async () => {
+      const [p, b, tip, card] = [await panel.boundingBox(), await bubble.boundingBox(), await page.getByTestId(A.pointer).boundingBox(), await page.getByTestId(A.popover).boundingBox()];
+      if (!p || !b || !tip) return "not measured";
+      const vp = page.viewportSize()!;
+      if (b.x < 0 || b.y < 0 || b.x + b.width > vp.width || b.y + b.height > vp.height) return `outside the window: ${JSON.stringify(b)}`;
+      if (b.x + b.width > p.x) return `over the panel: bubble right ${b.x + b.width}, panel left ${p.x}`;
+      if (p.x - (b.x + b.width) > 16) return `away from the panel's edge: ${p.x - (b.x + b.width)} px`;
+      if (Math.abs(b.y + b.height / 2 - tip.y) > 24) return `not level with the pointer: bubble middle ${b.y + b.height / 2}, pointer ${tip.y}`;
+      if (card && b.x < card.x + card.width && b.x + b.width > card.x && b.y < card.y + card.height && b.y + b.height > card.y) return "over the answer card";
+      return "ok";
+    };
+    await expect.poll(placed, { message: "the bubble sits beside the docked panel, by the pointer" }).toBe("ok");
+    await expect(bubble).toHaveAttribute("data-side", "left");
+    await dismiss(page);
   });
 
   test("pages keep their tabs and the calendar's department and month in the link, and an offer row names its offer", async ({ page, weft }) => {
