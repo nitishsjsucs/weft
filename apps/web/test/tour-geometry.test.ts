@@ -1,23 +1,72 @@
 // The tour's ring and card geometry (owner: tour). Pure: no DOM, no React.
 import { describe, expect, it } from "vitest";
-import { overlapArea, panelSpot, placeCard, ringBox, sheetEdge, tightSides, type Rect } from "../src/components/tour/geometry";
+import { overlapArea, panelSpot, placeCard, ringBox, ringZFor, sheetEdge, type Rect } from "../src/components/tour/geometry";
 import { sideOrder } from "../src/components/tour/tour-card";
 
 const r = (left: number, top: number, right: number, bottom: number): Rect => ({ left, top, right, bottom });
 const cardRect = (p: { left: number; top: number; width?: number }, h: number, w = 360): Rect => r(p.left, p.top, p.left + (p.width ?? w), p.top + h);
 
 describe("ringBox", () => {
-  it("pads a fully visible target and marks no side as clipped", () => {
-    expect(ringBox(r(100, 100, 300, 200), r(0, 48, 1000, 800), 4)).toEqual({ box: r(96, 96, 304, 204), clipped: [] });
+  it("pads a fully visible target and marks no side as clipped or inside", () => {
+    expect(ringBox(r(100, 100, 300, 200), r(0, 48, 1000, 800), 4)).toEqual({ box: r(96, 96, 304, 204), clipped: [], inside: [] });
   });
-  it("cuts the ring at the pane edge and names the sides the target runs past", () => {
-    // Scrolled under the 48 px header and past the bottom of the pane.
-    const out = ringBox(r(100, 20, 300, 900), r(0, 48, 1000, 800), 4)!;
+  it("fades only the sides where the target runs on inside a container that scrolls on that axis", () => {
+    // Scrolled under the 48 px header and past the bottom of a pane that scrolls vertically.
+    const out = ringBox(r(100, 20, 300, 900), r(0, 48, 1000, 800), 4, { top: true, bottom: true })!;
     expect(out.box).toEqual(r(96, 48, 304, 800));
     expect(out.clipped).toEqual(["top", "bottom"]);
+    expect(out.inside).toEqual([]);
+  });
+  it("draws a side just inside the target where it runs past a clip that does not scroll", () => {
+    // The Rates tab reaching past a tablist with overflow-y hidden (it scrolls sideways only).
+    const out = ringBox(r(300, 100, 380, 140), r(200, 100, 900, 136), 2, { left: true, right: true })!;
+    expect(out.clipped).toEqual([]);
+    expect(out.inside).toEqual(["top", "bottom"]);
+    expect(out.box).toEqual(r(298, 100, 382, 136));
+  });
+  it("never fades at the window edge of the app shell: the docked agent panel keeps all four sides", () => {
+    // Full height at the window's right edge (1440x900): the window takes the pad away on three sides.
+    const panel = r(1040, 0, 1440, 900), win = r(0, 0, 1440, 900);
+    const out = ringBox(panel, win, 4)!;
+    expect(out.clipped).toEqual([]);
+    expect(out.inside).toEqual(["top", "right", "bottom"]);
+    // The box ends exactly at the window, so the 2 px border lands on the panel's own outer pixels and is seen.
+    expect(out.box).toEqual(r(1036, 0, 1440, 900));
+  });
+  it("draws inside at a table scroll wrapper at rest, and fades once the wrapper really scrolls that way", () => {
+    // A row filling its overflow-auto wrapper exactly (nothing to scroll sideways): both sides drawn inside.
+    const row = r(282, 380, 900, 424), wrapper = r(282, 100, 900, 800);
+    expect(ringBox(row, wrapper, 4)).toEqual({ box: r(282, 376, 900, 428), clipped: [], inside: ["right", "left"] });
+    // On the phone the wrapper scrolls sideways and the row continues past its right edge: that side fades.
+    const wide = r(16, 380, 700, 424), phone = r(16, 100, 374, 800);
+    const out = ringBox(wide, phone, 4, { left: true, right: true })!;
+    expect(out.clipped).toEqual(["right"]);
+    expect(out.inside).toEqual(["left"]);
+  });
+  it("counts a side as inside when the clip leaves less than the pad but more than nothing", () => {
+    const out = ringBox(r(100, 100, 300, 200), r(0, 98, 1000, 800), 4)!;
+    expect(out.box.top).toBe(98);
+    expect(out.inside).toEqual(["top"]);
+    // 3 px of room is close enough to the 4 px pad to draw normally.
+    expect(ringBox(r(100, 100, 300, 200), r(0, 97, 1000, 800), 4)!.inside).toEqual([]);
   });
   it("is null when nothing of the target is visible", () => {
     expect(ringBox(r(100, 900, 300, 1000), r(0, 48, 1000, 800), 4)).toBeNull();
+  });
+});
+
+describe("ringZFor", () => {
+  it("puts a page target's ring over the app chrome and under the z-50 popovers, menus, dialogs and drawers", () => {
+    expect(ringZFor(0)).toBe(45);
+    // Over sticky table cells (1, 10) and the overlay panel and nav scrims (40).
+    for (const z of [1, 10, 40]) expect(ringZFor(z)).toBe(45);
+    expect(ringZFor(0)).toBeLessThan(50);
+  });
+  it("rings a target inside an opened layer just above that layer, never at or over the tour card", () => {
+    expect(ringZFor(50)).toBe(51);
+    expect(ringZFor(68)).toBe(69);
+    expect(ringZFor(70)).toBe(69);
+    expect(ringZFor(80)).toBeLessThan(70);
   });
 });
 
@@ -97,23 +146,6 @@ describe("sheetEdge (phone sheet)", () => {
   });
   it("moves off an open menu when the other edge is clear", () => {
     expect(sheetEdge("bottom", R(200, 8, 374, 40), [R(40, 300, 374, 640)], 220, vp)).toEqual({ top: true, under: false });
-  });
-});
-
-describe("tightSides", () => {
-  const r = (left: number, top: number, right: number, bottom: number): Rect => ({ left, top, right, bottom });
-  it("names the sides a clipping parent squeezed while the target is visible there", () => {
-    // The matrix's scroll box ends at the agent row's left and bottom edges.
-    const t = r(282, 380, 900, 424), clip = r(282, 100, 1000, 424);
-    const rb = ringBox(t, clip, 4)!;
-    expect(rb.clipped).toEqual([]);
-    expect(tightSides(t, rb.box, rb.clipped, 4)).toEqual(["bottom", "left"]);
-  });
-  it("is empty with room on every side, and never names a side the target runs past", () => {
-    const t = r(100, 100, 300, 200);
-    expect(tightSides(t, ringBox(t, r(0, 48, 1000, 800), 4)!.box, [], 4)).toEqual([]);
-    const long = r(100, 20, 300, 900), rb = ringBox(long, r(0, 48, 1000, 800), 4)!;
-    expect(tightSides(long, rb.box, rb.clipped, 4)).toEqual([]);
   });
 });
 

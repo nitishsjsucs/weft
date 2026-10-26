@@ -1,28 +1,32 @@
 "use client";
-// The ring around the tour's target (owner: tour): a fixed, pointer-events-none box 4 px outside the target, read
-// once per animation frame (layout.ts), cut to where the target can actually be seen, and painted just above the
-// target's own layer: z 45 for page content, so popovers, menus and drawers (z 50) the step opens sit on top of it.
-// A side where the target runs on past the visible area fades out instead of drawing an edge. A target hidden under
-// another layer (the phone's agent sheet) gets no ring. Secondary marks get a dashed outline. No dimming scrim.
+// The ring around the tour's target (owner: tour), shared by the tour, the cursor assistant's pointer, its walkthrough
+// and narrated tasks: a fixed, pointer-events-none box 4 px outside the target, read once per animation frame
+// (layout.ts), cut to where the target can actually be seen, and painted above the app chrome but under the
+// popovers, menus, dialogs and drawers (z 50) a step opens over the target and under the tour card (ringZFor).
+// The outline is always complete: where a window edge or a clip that does not scroll takes the pad away, that side
+// is drawn just inside the target. Only where the target runs on inside a scroll container does a side fade out.
+// A target hidden under another layer (the phone's agent sheet) gets no ring. Secondary marks get a dashed outline.
+// No dimming scrim.
 import { useRef } from "react";
-import { intersect, rectOf, ringBox, sameRect, tightSides, type Rect, type Side } from "./geometry";
-import { clipRectOf, layerZOf, occluded, ringZFor, useFrameValue } from "./layout";
+import { intersect, rectOf, ringBox, ringZFor, sameRect, type Rect, type Side } from "./geometry";
+import { clipOf, layerZOf, occluded, useFrameValue } from "./layout";
 
-export interface RingMeasure { box: Rect; clipped: Side[]; tight: Side[]; z: number }
+/** `clipped`: sides faded where the target scrolls on out of view; `inside`: sides drawn just inside the target. */
+export interface RingMeasure { box: Rect; clipped: Side[]; inside: Side[]; z: number }
 
 function measure(el: Element | null, pad: number): RingMeasure | null {
   if (!el || !el.isConnected) return null;
   const r = el.getBoundingClientRect();
   if (r.width === 0 && r.height === 0) return null;
-  const clip = clipRectOf(el);
-  const rb = ringBox(r, clip, pad);
-  const vis = intersect(rectOf(r), clip);
+  const clip = clipOf(el);
+  const rb = ringBox(rectOf(r), clip.rect, pad, clip.scrolls);
+  const vis = intersect(rectOf(r), clip.rect);
   if (!rb || !vis || occluded(el, vis)) return null;
-  return { box: rb.box, clipped: rb.clipped, tight: tightSides(rectOf(r), rb.box, rb.clipped, pad), z: ringZFor(layerZOf(el)) };
+  return { box: rb.box, clipped: rb.clipped, inside: rb.inside, z: ringZFor(layerZOf(el)) };
 }
 
 const same = (a: RingMeasure | null, b: RingMeasure | null): boolean =>
-  a === b || (!!a && !!b && a.z === b.z && a.clipped.join() === b.clipped.join() && a.tight.join() === b.tight.join() && sameRect(a.box, b.box));
+  a === b || (!!a && !!b && a.z === b.z && a.clipped.join() === b.clipped.join() && a.inside.join() === b.inside.join() && sameRect(a.box, b.box));
 
 /**
  * The ring box for an element, re-read every frame; null when it is gone, clipped away or hidden. `node` (the ring's
@@ -47,8 +51,8 @@ const FADE: Record<Side, string> = {
 
 function styleOf(m: RingMeasure): React.CSSProperties {
   const s: React.CSSProperties = { top: m.box.top, left: m.box.left, width: m.box.right - m.box.left, height: m.box.bottom - m.box.top, zIndex: m.z };
-  // A side whose pad a clipping parent took away keeps only the inset halo, so no border runs along the target's edge.
-  for (const t of m.tight) (s as Record<string, unknown>)[`border${t[0]!.toUpperCase()}${t.slice(1)}Color`] = "transparent";
+  // Sides in m.inside keep their border and rounded corners: the box already ends at the clip edge, so the stroke
+  // lands just inside the target there. Only a side the target scrolls on past fades, with square corners.
   if (m.clipped.length) {
     const mask = m.clipped.map((c) => FADE[c]).join(", ");
     Object.assign(s, { maskImage: mask, WebkitMaskImage: mask, maskComposite: "intersect", WebkitMaskComposite: "source-in" });
@@ -72,7 +76,7 @@ export function TourRing({ target, found, secondary }: { target: Element | null;
           data-tour-ring=""
           data-target-found={found ? "true" : "false"}
           data-clip={m.clipped.join(" ")}
-          data-tight={m.tight.join(" ")}
+          data-inside={m.inside.join(" ")}
           className="weft-tour-ring pointer-events-none fixed rounded-[10px]"
           style={styleOf(m)}
         />
@@ -86,5 +90,5 @@ function SecondaryMark({ el }: { el: Element }) {
   const node = useRef<HTMLDivElement | null>(null);
   const m = useRing(el, 2, node);
   if (!m) return null;
-  return <div ref={node} aria-hidden data-tour-mark="" data-clip={m.clipped.join(" ")} className="weft-tour-mark pointer-events-none fixed rounded-[8px]" style={styleOf(m)} />;
+  return <div ref={node} aria-hidden data-tour-mark="" data-clip={m.clipped.join(" ")} data-inside={m.inside.join(" ")} className="weft-tour-mark pointer-events-none fixed rounded-[8px]" style={styleOf(m)} />;
 }

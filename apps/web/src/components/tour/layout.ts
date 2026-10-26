@@ -1,12 +1,13 @@
 "use client";
 // DOM measurements for the tour's ring and card (owner: tour): where a target can actually be seen (the viewport cut
 // by every overflow-clipping ancestor, so the main pane under the sticky header, a table that scrolls sideways and
-// the agent panel's thread all clip), which layer it lives in (so the ring paints just above that layer and under
-// any popover or menu that opens later), whether another layer hides it, the content column the card may use, and
-// the open app layers the card keeps clear of. Read once per animation frame while a step is showing.
+// the agent panel's thread all clip) and which of those edges scroll, which layer it lives in (so the ring paints
+// just above that layer and under any popover or menu that opens later), whether another layer hides it, the
+// content column the card may use, and the open app layers the card keeps clear of. Read once per animation frame
+// while a step is showing.
 import { useEffect, useRef, useState } from "react";
 import { appMain } from "../app/shell/main-pane";
-import { rectOf, type Rect } from "./geometry";
+import { rectOf, type ClipScrolls, type Rect, type Side } from "./geometry";
 
 const TOUR_OWN = "[data-tour-ring],[data-tour-mark],[data-tour-card]";
 /** Layers that hide what is under them (a popover over the target does not: the ring sits beneath it). */
@@ -16,21 +17,58 @@ const APP_LAYERS = '[data-radix-popper-content-wrapper], [role="dialog"], [role=
 
 export const viewportRect = (): Rect => ({ left: 0, top: 0, right: document.documentElement.clientWidth, bottom: window.innerHeight });
 
-/** The viewport intersected with the padding box of every ancestor that clips overflow (up to a fixed layer). */
-export function clipRectOf(el: Element): Rect {
-  let r = viewportRect();
+const scrollsOn = (cs: CSSStyleDeclaration, axis: "x" | "y", el: Element): boolean =>
+  axis === "y"
+    ? /auto|scroll/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 1
+    : /auto|scroll/.test(cs.overflowX) && el.scrollWidth > el.clientWidth + 1;
+
+/** Whether the document itself scrolls on an axis (the portal does; the app shell never does). */
+function documentScrolls(axis: "x" | "y"): boolean {
+  const se = document.scrollingElement ?? document.documentElement;
+  const hidden = (cs: CSSStyleDeclaration) => /hidden|clip/.test(axis === "y" ? cs.overflowY : cs.overflowX);
+  if (hidden(getComputedStyle(document.documentElement)) || hidden(getComputedStyle(document.body))) return false;
+  return axis === "y" ? se.scrollHeight > window.innerHeight + 1 : se.scrollWidth > document.documentElement.clientWidth + 1;
+}
+
+/**
+ * Where an element can be seen: the viewport intersected with the padding box of every ancestor that clips overflow
+ * (up to a fixed layer), and for each side whether the container that set that edge scrolls on that side's axis. A
+ * target past a scrolling edge really continues out of view (the ring fades there); past any other edge (the window
+ * of the app shell, a scroll wrapper with nothing to scroll, an overflow-hidden card) it does not. When two edges
+ * meet (the main pane's bottom on the window's), the side scrolls if either container does.
+ */
+export function clipOf(el: Element): { rect: Rect; scrolls: ClipScrolls } {
+  const r = viewportRect();
+  const scrolls: Record<Side, boolean> = { top: false, right: false, bottom: false, left: false };
+  const take = (side: Side, edge: number, sc: boolean) => {
+    const tighter = side === "top" || side === "left" ? edge > r[side] + 0.5 : edge < r[side] - 0.5;
+    if (tighter) { r[side] = edge; scrolls[side] = sc; } else if (Math.abs(edge - r[side]) <= 0.5) { r[side] = side === "top" || side === "left" ? Math.max(r[side], edge) : Math.min(r[side], edge); scrolls[side] ||= sc; }
+  };
+  let fixed = getComputedStyle(el).position === "fixed";
   for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
     const cs = getComputedStyle(p);
     if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
       const b = p.getBoundingClientRect();
-      const inner = { left: b.left + p.clientLeft, top: b.top + p.clientTop, right: b.left + p.clientLeft + p.clientWidth, bottom: b.top + p.clientTop + p.clientHeight };
-      r = { left: Math.max(r.left, inner.left), top: Math.max(r.top, inner.top), right: Math.min(r.right, inner.right), bottom: Math.min(r.bottom, inner.bottom) };
+      const left = b.left + p.clientLeft, top = b.top + p.clientTop;
+      const sx = scrollsOn(cs, "x", p), sy = scrollsOn(cs, "y", p);
+      take("left", left, sx); take("right", left + p.clientWidth, sx);
+      take("top", top, sy); take("bottom", top + p.clientHeight, sy);
     }
-    // A fixed layer escapes its ancestors' overflow.
-    if (cs.position === "fixed") break;
+    // A fixed layer escapes its ancestors' overflow, and the document's scroll does not move it.
+    if (cs.position === "fixed") { fixed = true; break; }
   }
-  return r;
+  if (!fixed) {
+    const vp = viewportRect(), dx = documentScrolls("x"), dy = documentScrolls("y");
+    if (Math.abs(r.top - vp.top) <= 0.5) scrolls.top ||= dy;
+    if (Math.abs(r.bottom - vp.bottom) <= 0.5) scrolls.bottom ||= dy;
+    if (Math.abs(r.left - vp.left) <= 0.5) scrolls.left ||= dx;
+    if (Math.abs(r.right - vp.right) <= 0.5) scrolls.right ||= dx;
+  }
+  return { rect: r, scrolls };
 }
+
+/** The viewport intersected with the padding box of every ancestor that clips overflow (up to a fixed layer). */
+export const clipRectOf = (el: Element): Rect => clipOf(el).rect;
 
 /** The z-index of the outermost positioned ancestor that sets one: the layer the element paints in (0 for the page). */
 export function layerZOf(el: Element): number {
@@ -41,13 +79,6 @@ export function layerZOf(el: Element): number {
   }
   return z;
 }
-
-/**
- * The ring's z-index: just above the target's own layer, never below 45 (over sticky cells and the z-40 scrims) and
- * never at the card's 70. A target in the page gets 45, under every z-50 popover, menu and drawer, so a popover the
- * step opens over the target is never painted over.
- */
-export const ringZFor = (layerZ: number): number => Math.min(69, Math.max(45, layerZ + 1));
 
 const fullScreen = (el: Element): boolean => {
   const r = el.getBoundingClientRect();

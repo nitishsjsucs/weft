@@ -1,7 +1,8 @@
 /* Guided tour (owner: tour). tokens.css is frozen, so the tour's own keyframes live here; the card reuses weft-pop.
    The ring stays within 4 px of its target: a 2 px border plus a 2 px inset halo inside the 4 px pad, so it never
-   paints over the text next to the target. */
-/* The pulse fades the whole ring rather than its border color, so a side drawn halo only (data-tight) stays that way. */
+   paints over the text next to the target. Where a window edge or a clip took the pad away (data-inside), the same
+   border and halo sit just inside the target's edge, so every side is always drawn. */
+/* The pulse fades the whole ring, border and halo together. */
 @keyframes weft-tour-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: .5; }
@@ -11,7 +12,9 @@
   box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--accent-4) 70%, transparent);
   animation: weft-tour-pulse 1.2s ease-in-out 2;
 }
-.weft-tour-mark { outline: 1.5px dashed var(--accent-8); outline-offset: 0; }
+/* The dashed mark is drawn inside its box (the 2 px pad), so a window edge or a clip never hides an outline drawn
+   outside the box, and the mask of a faded side (which clips to the border box) never swallows it. */
+.weft-tour-mark { outline: 1.5px dashed var(--accent-8); outline-offset: -1.5px; }
 .weft-tour-card { animation: weft-pop .25s ease-out both; }
 @media (prefers-reduced-motion: reduce) {
   .weft-tour-ring { animation: none; }

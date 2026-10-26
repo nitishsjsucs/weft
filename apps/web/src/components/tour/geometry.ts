@@ -22,33 +22,46 @@ export function overlapArea(a: Rect, b: Rect): number {
 export const sameRect = (a: Rect | null, b: Rect | null, eps = 0.5): boolean =>
   a === b || (!!a && !!b && Math.abs(a.left - b.left) < eps && Math.abs(a.top - b.top) < eps && Math.abs(a.right - b.right) < eps && Math.abs(a.bottom - b.bottom) < eps);
 
+/** Per side of a clip rect: whether the container that set that edge scrolls along that side's axis. */
+export type ClipScrolls = Partial<Record<Side, boolean>>;
+
+/** What the ring draws: its box, the sides it fades (`clipped`) and the sides it draws just inside the target (`inside`). */
+export interface RingShape { box: Rect; clipped: Side[]; inside: Side[] }
+
+const SIDES = ["top", "right", "bottom", "left"] as const;
+
 /**
  * The ring's box: the target padded by `pad`, cut to the area where the target can be seen (`clip`, the viewport
- * intersected with every overflow-clipping ancestor). `clipped` names the sides where the target runs on past what
- * is visible, so the ring can fade that edge instead of drawing a border that reads as the target's end.
+ * intersected with every overflow-clipping ancestor), so the whole ring always sits where it can be seen.
+ * - `clipped`: sides where the target runs on past a container that scrolls on that axis (`scrolls`). Only there
+ *   does the ring fade its edge, since the target really continues out of view.
+ * - `inside`: every other side where the clip took the pad (or more) away: a window edge, a table's scroll wrapper
+ *   at rest, an overflow-hidden card or list. The ring keeps its full border there, drawn just inside the target at
+ *   the clip edge, so the outline stays complete instead of reading as if it slid under the page.
  */
-export function ringBox(target: Rect, clip: Rect, pad: number): { box: Rect; clipped: Side[] } | null {
+export function ringBox(target: Rect, clip: Rect, pad: number, scrolls: ClipScrolls = {}): RingShape | null {
   const visible = intersect(target, clip);
   if (!visible) return null;
   const box = intersect(inflate(target, pad), clip);
   if (!box) return null;
-  const clipped: Side[] = [];
-  if (target.top < clip.top - 0.5) clipped.push("top");
-  if (target.right > clip.right + 0.5) clipped.push("right");
-  if (target.bottom > clip.bottom + 0.5) clipped.push("bottom");
-  if (target.left < clip.left - 0.5) clipped.push("left");
-  return { box, clipped };
+  const past: Record<Side, boolean> = {
+    top: target.top < clip.top - 0.5, right: target.right > clip.right + 0.5,
+    bottom: target.bottom > clip.bottom + 0.5, left: target.left < clip.left - 0.5,
+  };
+  const room: Record<Side, number> = { top: target.top - box.top, right: box.right - target.right, bottom: box.bottom - target.bottom, left: target.left - box.left };
+  const clipped = SIDES.filter((sd) => past[sd] && !!scrolls[sd]);
+  const inside = SIDES.filter((sd) => !clipped.includes(sd) && room[sd] < pad - 1);
+  return { box, clipped, inside };
 }
 
 /**
- * Sides where an overflow-clipping parent took the ring's pad away although the target itself is fully visible there
- * (a matrix row at the scroll box's edge): a border drawn there would run along the target's own edge, so the ring
- * draws only its inset halo on those sides.
+ * The ring's z-index: just above the target's own layer, never below 45 and never at the card's 70. The app chrome
+ * (top bar, sidebar, docked agent panel, sticky table cells at 1 and 10, the z-40 scrims) sits below 45, so no
+ * unrelated part of the shell ever paints over the ring. A target in the page gets 45, under every z-50 popover,
+ * menu, dialog and drawer, so a layer the step opens over the target still covers the ring; a target inside such a
+ * layer gets that layer's z plus one; the tour card (70) and the assistant's own UI (71 and up) stay on top.
  */
-export function tightSides(target: Rect, box: Rect, clipped: Side[], pad: number): Side[] {
-  const room: Record<Side, number> = { top: target.top - box.top, right: box.right - target.right, bottom: box.bottom - target.bottom, left: target.left - box.left };
-  return (["top", "right", "bottom", "left"] as const).filter((sd) => !clipped.includes(sd) && room[sd] < pad - 1);
-}
+export const ringZFor = (layerZ: number): number => Math.min(69, Math.max(45, layerZ + 1));
 
 export interface PlaceInput {
   /** The visible part of the target, or null for an unanchored card. */

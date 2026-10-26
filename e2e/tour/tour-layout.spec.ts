@@ -230,7 +230,7 @@ for (const [width, height] of [[1280, 800], [1440, 900]] as const) {
             const body = document.querySelector("[data-tour-card][data-ready=true] p[id]");
             const target = body ? document.querySelector(`[aria-describedby~="${body.id}"]`) : null;
             // A drawer or a popover may still slide in after ready; the steps checked here have none.
-            if (ring && target && !ring.getAttribute("data-clip") && !ring.getAttribute("data-tight") && !document.querySelector('[role="dialog"]')) {
+            if (ring && target && !ring.getAttribute("data-clip") && !ring.getAttribute("data-inside") && !document.querySelector('[role="dialog"]')) {
               const a = ring.getBoundingClientRect(), b = target.getBoundingClientRect();
               tp.drift = Math.max(tp.drift, Math.abs(a.top + 4 - b.top), Math.abs(a.left + 4 - b.left));
             }
