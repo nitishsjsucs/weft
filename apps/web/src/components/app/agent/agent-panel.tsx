@@ -1,96 +1,371 @@
 "use client";
-import { useAppPathname } from "@/lib/pathname";
-import { useEffect, useRef, useState } from "react";
-import { ArrowUp, FileSearch, Plus, X } from "lucide-react";
+// The docked Weft agent panel (every app page): the conversation the cursor shares (the conversation spec 2.3 and
+// screens 1, 5 to 8 and 11). Each turn is an article with its question as the heading ("You asked: ..."), how it was
+// asked, and its run; turns asked at the pointer join it too. Runs that started on their own wait under one collapsed
+// "Background (N)" row. Every message is an assist turn about the page beside it, sent through the cursor assistant's
+// one ask path (useAssistAsk), so a "Show me" pressed here plays exactly as it would at the pointer. A screen reader
+// hears finished answers only ("Weft agent: <first sentence>").
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowUp, Maximize2, Mic, Plus, Square, X } from "lucide-react";
 import { Button } from "@weft/ui/components";
 import { cn } from "@weft/ui";
 import { TID } from "@weft/contracts";
-import { client, errorText } from "@/lib/api/hooks";
-import { useAgent } from "../agent-context";
+import { ASSIST_TID, CONVERSATION_TID } from "../../../../../../packages/contracts/src/ext/assist";
+import { client, getPrincipal, usePrincipal } from "@/lib/api/hooks";
+import { useAppPathname } from "@/lib/pathname";
+import { useAgent, type ThreadItem } from "../agent-context";
 import { PanelStart } from "./panel-start";
-import { HOSTED } from "@/lib/hosted/flags";
-import { appendDictation, DictateButton } from "../../hosted/dictate-button";
-import { RunFeed } from "./run-feed";
+import { RunFeed, type TurnReport } from "./run-feed";
+import { ASSIST_COPY, CONVERSATION_COPY as C } from "../../assist/copy";
+import { askedMeta, chipText, draftTurn, focusToPlay, listenCopy, logLine, spokenStopPlan } from "../../assist/conversation-core";
+import { chipLabel } from "../../assist/run-core";
+import { useAssistVoice } from "../../assist/prefs";
+import { useAssistAsk, useAssistNotes } from "../../assist/bridge";
+import { listen, useVoiceInMode, type Listening } from "../../assist/voice-in";
+import { CaptionsLine, LevelMeter, LiveWords, liveFieldClass, useMicTitle } from "../../assist/live-words";
+import { selectionHref } from "../agent-page/threads";
 
-/** The agent panel (every app page): thread, live step chips, composer, and "Ask about this page". */
-/** `overlay` is true when the panel covers the page (below 1280 px); only then does its header carry a close X. */
-export function AgentPanel({ id, className, overlay = false }: { id?: string; className?: string; overlay?: boolean }) {
+/** The key a "Pick one:" row's notes are kept under (a chip whose record is not on the page leaves one there). */
+const pickNotes = (id: string) => `pick:${id}`;
+function TurnNotes({ noteKey }: { noteKey: string }) {
+  const notes = useAssistNotes(noteKey);
+  return notes.length ? <ul role="status" className="flex flex-col gap-1">{notes.map((n) => <li key={n} data-testid={ASSIST_TID.note} className="text-1 text-amber-11">{n}</li>)}</ul> : null;
+}
+
+/** Runs whose finished answer the panel's log read out, kept across the panel's remounts for this page's life. */
+const ANNOUNCED = new Set<string>();
+
+/** A turn: the question and what answered it (a run, or an error with Retry). Items with no question stand alone. */
+interface Turn { key: string; user: ThreadItem | null; items: ThreadItem[] }
+export function turnsOf(thread: readonly ThreadItem[]): Turn[] {
+  const out: Turn[] = [];
+  for (const m of thread) {
+    if (m.kind === "user") { out.push({ key: m.id, user: m, items: [] }); continue; }
+    const last = out.at(-1);
+    if (last?.user && !m.background) last.items.push(m);
+    else out.push({ key: m.id, user: null, items: [m] });
+  }
+  return out;
+}
+
+/** `overlay` is true when the panel covers the page (below 1280 px); only then does its header carry a close X. `phone`: the full-screen overlay. */
+export function AgentPanel({ id, className, overlay = false, phone = false }: { id?: string; className?: string; overlay?: boolean; phone?: boolean }) {
   const agent = useAgent();
+  const assist = useAssistAsk();
   const pathname = useAppPathname();
   const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [withPage, setWithPage] = useState(false);
-  const endRef = useRef<HTMLDivElement>(null);
-  useEffect(() => { endRef.current?.scrollIntoView({ block: "end" }); }, [agent.thread.length]);
+  const [showBackground, setShowBackground] = useState(false);
+  const [reports, setReports] = useState<Record<string, TurnReport>>({});
+  const [said, setSaid] = useState<string[]>([]);
+  const scroller = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const turns = turnsOf(agent.thread);
+  const runs = agent.thread.filter((m) => m.kind === "run" && !m.background);
+  const lastRun = runs.at(-1)?.runId;
+  const lastWorking = !!lastRun && (reports[lastRun]?.working ?? true);
+  // Read at the end of a spoken turn, which may come after the turn that was working when the mic opened has finished.
+  const lastWorkingRef = useRef(lastWorking);
+  lastWorkingRef.current = lastWorking;
+  const lastItem = runs.at(-1);
+  // Read at the end of a spoken turn too: a spoken "stop" stops only a turn that works, never a task.
+  const stopRef = useRef({ lastRun, lastWorking, task: !!lastItem?.task });
+  stopRef.current = { lastRun, lastWorking, task: !!lastItem?.task };
+  const hasTurns = agent.thread.some((m) => m.kind === "user" || m.kind === "run");
+  const voiceOn = useAssistVoice();
 
-  async function send(prompt?: string) {
+  // New turns scroll into view at their top; an answer the cursor sent here asks for its turn (and, when focus was in
+  // the cursor card or Read it was pressed, moves focus to its heading).
+  // Earlier turns fill in as their runs load (a panel that just opened), which pushes the new turn down: the scroll is
+  // made again a moment later, unless the person scrolled meanwhile.
+  const settle = useCallback((find: () => HTMLElement | null, after?: (el: HTMLElement) => void) => {
+    const box = scroller.current;
+    if (!box) return () => undefined;
+    let mine = true;
+    const go = () => { const el = find(); if (el && mine) el.scrollIntoView({ block: "start" }); return el; };
+    const stopOnScroll = () => { mine = false; };
+    const r = requestAnimationFrame(() => { const el = go(); if (el) after?.(el); box.addEventListener("wheel", stopOnScroll, { once: true, passive: true }); box.addEventListener("touchmove", stopOnScroll, { once: true, passive: true }); });
+    const t = [setTimeout(go, 250), setTimeout(go, 700)];
+    return () => { cancelAnimationFrame(r); t.forEach(clearTimeout); box.removeEventListener("wheel", stopOnScroll); box.removeEventListener("touchmove", stopOnScroll); };
+  }, []);
+  const lastKey = turns.at(-1)?.key;
+  useEffect(() => {
+    if (!lastKey) return;
+    return settle(() => scroller.current?.querySelector<HTMLElement>(`[data-turn="${CSS.escape(lastKey)}"]`) ?? null);
+  }, [lastKey, settle]);
+  // Each request is acted on once: a later mount (the toggle, crossing 1280 px) or a visit to the Agent page never
+  // scrolls back to an old turn or moves focus to it. A request that arrives with an automatic open is acted on by the
+  // panel that mounts in the same render.
+  useEffect(() => {
+    const f = focusToPlay(agent.focusTurn, agent.usedFocus);
+    if (!f) return;
+    const used = requestAnimationFrame(() => agent.markFocusUsed(f.n));
+    const stop = settle(() => scroller.current?.querySelector<HTMLElement>(`[data-turn-run~="${CSS.escape(f.runId)}"]`) ?? null,
+      (el) => { if (f.focus) el.querySelector<HTMLElement>("[data-turn-heading]")?.focus({ preventScroll: true }); });
+    return () => { cancelAnimationFrame(used); stop(); };
+  }, [agent.focusTurn, settle]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The log announces each finished answer once (ANNOUNCED outlives a remount: opening the panel, crossing 1280 px),
+  // and only when it is news: one this mount saw working, or a turn of this session; a turn rebuilt from the runs list
+  // after a reload is not read out. A short answer asked at the pointer is the card's to announce, so a pointer turn
+  // waits for its shape; with voice out on, answers are spoken instead.
+  const sawWorking = useRef(new Map<string, boolean>());
+  const announced = useRef(ANNOUNCED);
+  const onReport = useCallback((r: TurnReport) => {
+    // The first status the run had here (before its first frame a feed reports no status, which says nothing).
+    if (r.status && !sawWorking.current.has(r.runId)) sawWorking.current.set(r.runId, r.working);
+    setReports((m) => (m[r.runId]?.status === r.status && m[r.runId]?.lead === r.lead ? m : { ...m, [r.runId]: r }));
+  }, []);
+  useEffect(() => {
+    const lines: string[] = [];
+    for (const [runId, r] of Object.entries(reports)) {
+      if (announced.current.has(runId) || r.working) continue;
+      const item = agent.thread.find((m) => m.runId === runId);
+      if (item?.source === "cursor" && !item.task && (item.shape === "pending" || !item.shape)) continue;
+      const line = logLine({ sawWorking: sawWorking.current.get(runId) === true, rebuilt: item ? !!item.rebuilt : true, working: r.working, lead: r.lead, source: item?.source, shape: item?.shape, voiceOn });
+      announced.current.add(runId);
+      if (line) lines.push(line);
+    }
+    if (lines.length) setSaid((s) => [...s, ...lines.filter((l) => !s.includes(l))].slice(-5));
+  }, [reports, agent.thread, voiceOn]);
+
+  // ---- the composer and its microphone ---------------------------------------------------------------------------
+  const listening = useRef<Listening | null>(null);
+  const typed = useRef(false);
+  const [voice, setVoice] = useState<"idle" | "listening" | "transcribing">("idle");
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  /** The live words' tentative tail, and whether the person clicked or typed in them (then they stay for Enter). */
+  const [tail, setTail] = useState("");
+  const [edited, setEdited] = useState(false);
+  const [level, setLevel] = useState<number | null>(null);
+  const micMode = useVoiceInMode();
+  const micTitle = useMicTitle(C.panelMic, micMode);
+  useEffect(() => () => { listening.current?.cancel(); listening.current = null; }, []);
+  // A "Viewing as" switch: what this panel kept of the previous person's conversation (its log lines, its reports, a
+  // draft, the microphone) goes with it.
+  const principal = usePrincipal();
+  const principalSeen = useRef(getPrincipal());
+  useEffect(() => {
+    const who = getPrincipal();
+    if (principalSeen.current === who) return;
+    principalSeen.current = who;
+    listening.current?.cancel(); listening.current = null;
+    setSaid([]); setReports({}); setText(""); setTail(""); setVoice("idle");
+    sawWorking.current.clear();
+  }, [principal]);
+  /** Escape while the mic listens: listening is cancelled and its words dropped (the hint line says so). */
+  const cancelListening = () => { listening.current?.cancel(); listening.current = null; typed.current = false; setEdited(false); setText(""); setTail(""); setLevel(null); setVoice("idle"); };
+  // Escape cancels listening wherever focus is: on the mic or Send (the composer's own keys), or on the page body (a
+  // browser that leaves focus there after the mic is pressed). The overlay's own Escape then leaves it open.
+  const onListeningKey = (e: React.KeyboardEvent) => {
+    if (e.key !== "Escape" || e.nativeEvent.isComposing || !listening.current) return;
+    e.preventDefault(); e.stopPropagation(); cancelListening();
+  };
+  useEffect(() => {
+    if (voice === "idle") return;
+    const on = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || !listening.current) return;
+      const a = document.activeElement;
+      if (a && a !== document.body && !a.closest("[data-agent-panel]")) return;
+      e.preventDefault(); cancelListening();
+    };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, [voice]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** The panel's Stop: the last turn's run is cancelled; when the cancel does not go through, the panel says so. */
+  const [stopFailed, setStopFailed] = useState(false);
+  const stopLast = (runId: string) => {
+    setStopFailed(false);
+    void client.post("/v1/agent/runs/:id/cancel", { params: { id: runId } }).catch(() => setStopFailed(true));
+  };
+
+  function send(prompt?: string, spoken = false) {
     const t = (prompt ?? text).trim();
-    if (!t || busy) return;
-    setBusy(true);
-    agent.push({ kind: "user", text: t });
+    if (!t) return;
+    if (lastWorking && prompt === undefined) return;
     setText("");
-    try {
-      const { runId } = await client.post("/v1/agent/runs", { body: { text: t, pageContext: withPage ? pathname : null, threadId: null } });
-      agent.push({ kind: "run", runId });
-    } catch (e) {
-      agent.push({ kind: "error", text: errorText(e) });
-    } finally { setBusy(false); setWithPage(false); }
+    // What the last voice turn left under the composer (its edit hint, a note) is not about this message.
+    setEdited(false);
+    setVoiceNote(null);
+    setStopFailed(false);
+    void assist.ask(t, { source: "panel", spoken });
   }
+  const startListening = () => {
+    // A typed draft is kept: the live words go after it, and the end of the turn leaves the whole for Enter.
+    const draft = draftTurn(text);
+    // Capture is closed while Weft speaks (its own voice would be heard and sent as the next question).
+    assist.stopSpeech();
+    setVoiceNote(null);
+    typed.current = false;
+    setEdited(false);
+    setTail("");
+    listening.current?.cancel();
+    let me: Listening | null = null;
+    const mine = () => listening.current === me;
+    me = listen({
+      onPartial: (t, tl) => { if (mine() && !typed.current) { setText(draft.text(t)); setTail(tl ?? ""); } },
+      onLevel: (l) => { if (mine()) setLevel(l); },
+      // End of turn sends, unless the person clicked into or typed in the words: then they stay for Enter.
+      onFinal: (t) => {
+        if (!mine()) return;
+        listening.current = null; setTail("");
+        if (typed.current) { setText((cur) => cur || draft.text(t)); return; }
+        // "Stop", "cancel", "never mind": the Stop path while the last turn works (not a task, which has its own Stop
+        // task); otherwise the words are dropped. Never sent, and never a cancel of a turn that is over or waits.
+        const s = stopRef.current;
+        const plan = spokenStopPlan({ text: t, working: s.lastWorking, task: s.task });
+        if (plan) { setText(draft.text("")); if (plan === "stop" && s.lastRun) stopLast(s.lastRun); return; }
+        // Added to a typed draft: the words join it, and the whole is sent with Enter.
+        if (draft.holds) { setText(draft.text(t)); setEdited(true); return; }
+        if (lastWorkingRef.current) { setText(t); return; }
+        setText(""); void assist.ask(t, { source: "panel", spoken: true });
+      },
+      onError: (m) => { if (!mine()) return; listening.current = null; setVoice("idle"); setTail(""); setVoiceNote(m); },
+      onState: (s) => { if (!mine()) return; setVoice(s); if (s !== "listening") setLevel(null); },
+    });
+    listening.current = me;
+  };
+  /** A click or a key in the live words: the end of the turn no longer sends them, and they can be edited. */
+  const editLive = () => { if (!listening.current || typed.current) return; typed.current = true; setEdited(true); setTail(""); listening.current.stop(); };
+
+  const newConversation = () => { listening.current?.cancel(); listening.current = null; setText(""); setTail(""); setReports({}); agent.newConversation(); requestAnimationFrame(() => field.current?.focus()); };
+  const pageHref = agent.activeThreadId ? selectionHref("/app/agent", { kind: "thread", threadId: agent.activeThreadId }) : null;
 
   return (
-    <aside id={id} aria-label="Agent" data-tour="agent-panel" className={cn("flex h-full min-h-0 flex-col border-l border-[var(--app-border)] bg-[var(--app-sidebar-bg)]", className)}>
+    <aside id={id} aria-label="Agent" data-agent-panel="" data-tour="agent-panel" onKeyDown={onListeningKey} className={cn("flex h-full min-h-0 flex-col border-l border-[var(--app-border)] bg-[var(--app-sidebar-bg)]", className)}>
       {/* The top bar is --tb-h tall with its 1 px rule below it (header.tsx), so this header is --tb-h plus that rule:
           the two bottom rules then sit on the same line. */}
       <div data-agent-panel-header="" className="flex h-[calc(var(--tb-h)+1px)] shrink-0 items-center gap-2 border-b border-[var(--app-border)] px-4">
-        <span className="flex-1 text-2 font-semibold">Weft agent</span>
-        <Button variant="ghost" size="icon" onClick={agent.clear} aria-label="New thread"><Plus strokeWidth={1.5} /></Button>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="text-2 leading-tight font-semibold">{C.panelTitle}</span>
+          {agent.conversationTitle ? <span data-testid={CONVERSATION_TID.title} className="truncate text-1 leading-tight text-gray-10" title={agent.conversationTitle}>{agent.conversationTitle}</span> : null}
+        </div>
+        {pageHref && hasTurns ? (
+          <Button asChild variant="ghost" size="icon">
+            <Link href={pageHref} data-testid={CONVERSATION_TID.openPage} aria-label={C.openPage} title={C.openPage}><Maximize2 strokeWidth={1.5} /></Link>
+          </Button>
+        ) : null}
+        <Button variant="ghost" size="icon" onClick={newConversation} aria-label={C.newConversation} title={C.newConversation} data-testid={CONVERSATION_TID.newConversation}><Plus strokeWidth={1.5} /></Button>
         {/* Docked, the top bar's agent toggle closes the panel; the X shows only when the panel overlays the page. */}
-        {overlay ? <Button variant="ghost" size="icon" onClick={() => agent.setOpen(false)} aria-label="Close agent panel"><X strokeWidth={1.5} /></Button> : null}
+        {overlay ? <Button variant="ghost" size="icon" onClick={() => agent.setOpen(false)} aria-label={phone ? C.backToPage : C.closePanel}><X strokeWidth={1.5} /></Button> : null}
       </div>
-      <div className="relative min-h-0 flex-1 overflow-y-auto px-4 py-4">
-        {agent.thread.length === 0 ? (
+      {agent.background.length ? (
+        <div data-testid={CONVERSATION_TID.background} className="shrink-0 border-b border-[var(--app-border)] px-4 py-2">
+          <div className="flex items-center gap-2">
+            <div className="flex min-w-0 flex-1 flex-col">
+              <span className="text-1 font-medium text-gray-11">{C.background(agent.background.length)}</span>
+              <span className="text-0 text-gray-10">{C.backgroundSub}</span>
+            </div>
+            <button type="button" data-testid={CONVERSATION_TID.backgroundToggle} aria-expanded={showBackground} onClick={() => setShowBackground((v) => !v)} className="inline-flex h-7 items-center rounded-md px-2 text-1 text-gray-11 shadow-[var(--shadow-border)] hover:bg-gray-2">{showBackground ? C.backgroundHide : C.backgroundShow}</button>
+          </div>
+          {showBackground ? (
+            <div className="mt-2 flex max-h-72 flex-col gap-3 overflow-y-auto">
+              {agent.background.map((m) => <RunFeed key={m.id} runId={m.runId!} label={m.label} background ownTask={m.task} latest={false} />)}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      <div ref={scroller} className="relative min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        {agent.note ? <p role="status" className="mb-3 rounded-lg bg-amber-3 px-3 py-2 text-1 text-amber-11">{agent.note}</p> : null}
+        {!hasTurns ? (
           <div className="flex flex-col gap-2 text-2 text-gray-11">
-            <p>Ask about payroll, people, taxes or anything on this page. The agent reads through the same tools you do and asks before it changes anything.</p>
-            <PanelStart pathname={pathname} onAsk={(p) => void send(p)} onOpen={(runId, label) => agent.watch(runId, label)} />
+            <p>{C.emptyBody}</p>
+            <PanelStart pathname={pathname} onAsk={(p) => send(p)} onOpen={(runId, label, threadId) => (threadId ? agent.adoptThread(threadId) : agent.watch(runId, label))} />
           </div>
         ) : null}
         <div className="flex flex-col gap-4">
-          {agent.thread.map((m, i) =>
-            m.kind === "user" ? (
-              <div key={m.id} className="ml-auto max-w-[85%] rounded-[16px_16px_6px_16px] bg-gray-3 px-3 py-2 text-2 break-words whitespace-pre-wrap">{m.text}</div>
-            ) : m.kind === "error" ? (
-              <div key={m.id} className="rounded-lg bg-red-3 px-3 py-2 text-1 text-red-11">{m.text}</div>
-            ) : (
-              <RunFeed key={m.id} runId={m.runId!} label={m.label} background={m.background} ownTask={m.task} latest={!m.background && !agent.thread.slice(i + 1).some((x) => x.kind === "run" && !x.background)} />
-            ),
-          )}
+          {turns.map((t) => (
+            <article key={t.key} data-turn={t.key} data-turn-run={t.items.map((i) => i.runId).filter(Boolean).join(" ")} className="flex scroll-mt-4 flex-col gap-2">
+              {t.user ? (
+                <>
+                  <h3 data-turn-heading="" tabIndex={-1} className="ml-auto flex max-w-[85%] items-start gap-1.5 rounded-[16px_16px_6px_16px] bg-gray-3 px-3 py-2 text-2 font-normal break-words whitespace-pre-wrap outline-none focus-visible:ring-2 focus-visible:ring-[var(--blue-9)]">
+                    <span className="sr-only">{C.youAsked("")}</span>
+                    {t.user.spoken ? <Mic className="mt-1 size-3.5 shrink-0 text-gray-10" role="img" aria-label={C.spokenQuestion} /> : null}
+                    <span className="min-w-0">{t.user.text}</span>
+                  </h3>
+                  {askedMeta(t.user.source, t.user.page) ? <span data-testid={CONVERSATION_TID.turnMeta} className="-mt-1 ml-auto text-0 text-gray-10">{askedMeta(t.user.source, t.user.page)}</span> : null}
+                </>
+              ) : null}
+              {t.items.map((m) =>
+                m.kind === "error" ? (
+                  <div key={m.id} role="alert" className="flex items-center gap-2 rounded-lg bg-red-3 px-3 py-2 text-1 text-red-11">
+                    <span className="min-w-0 flex-1" title={m.detail}>{m.text}</span>
+                    {m.retry ? <button type="button" data-testid={CONVERSATION_TID.retry} onClick={() => void assist.ask(m.retry!, { source: "panel" })} className="font-medium underline">{C.retry}</button> : null}
+                  </div>
+                ) : m.kind === "run" && m.runId ? (
+                  <RunFeed key={m.id} runId={m.runId} label={m.label} background={m.background} ownTask={m.task} woken={m.woken} latest={m.runId === lastRun} onReport={onReport} question={t.user?.text} />
+                ) : m.kind === "pick" && m.chips?.length ? (
+                  <div key={m.id} data-testid={CONVERSATION_TID.pick} className="flex flex-col gap-1.5" role="group" aria-label={ASSIST_COPY.choose}>
+                    <span className="text-1 text-gray-10">{ASSIST_COPY.choose}</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {/* A note the chip leaves (its record is not on the page) is written under this row. */}
+                      {m.chips.map((c) => <button key={c.id} type="button" data-testid={ASSIST_TID.chip} data-entity={c.id} onClick={() => assist.playChip(c, pickNotes(m.id))} className="rounded-full bg-gray-3 px-2.5 py-1 text-1 text-gray-12 hover:bg-gray-4">{chipText(c, pathname, chipLabel)}</button>)}
+                    </div>
+                    <TurnNotes noteKey={pickNotes(m.id)} />
+                  </div>
+                ) : null,
+              )}
+            </article>
+          ))}
         </div>
-        <div ref={endRef} />
       </div>
+      {/* Finished answers only, once each: the panel's log a screen reader follows. */}
+      <div role="log" aria-live="polite" className="sr-only" data-testid={CONVERSATION_TID.log}>{said.map((l, i) => <p key={`${i}:${l}`}>{l}</p>)}</div>
       <div className="shrink-0 p-3">
         <div data-tour="agent-composer" className="rounded-xl border border-[var(--app-border)] bg-card px-3 py-2.5 shadow-xs">
+          {voice === "listening" ? (
+            <div className="mb-1 flex items-center gap-1.5 text-1 text-gray-11">
+              <span className="size-2 rounded-full bg-red-9 motion-safe:animate-pulse" aria-hidden />
+              <LevelMeter level={level} />
+              <span>{edited ? C.editHint : listenCopy(micMode).hint}</span>
+            </div>
+          ) : null}
+          <div className="relative">
           <textarea
+            ref={field}
             data-testid={TID.agentComposer}
             value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }}
+            aria-live="off"
+            onPointerDown={editLive}
+            onChange={(e) => { if (listening.current) editLive(); setVoiceNote(null); setText(e.target.value); }}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              // Escape while listening is the aside's (onListeningKey): it cancels listening from the mic and Send too.
+              if (e.key !== "Enter" || e.shiftKey) return;
+              e.preventDefault();
+              // Enter while listening sends now (the words so far end the turn).
+              if (listening.current) { typed.current = false; listening.current.stop(); return; }
+              send();
+            }}
             rows={2}
-            placeholder="Ask the agent..."
-            aria-label="Message the agent"
-            className="w-full resize-none bg-transparent text-2 outline-none placeholder:text-gray-9"
+            placeholder={voice === "listening" ? listenCopy(micMode).placeholder : hasTurns ? C.followUp : C.placeholder}
+            aria-label={C.message}
+            className={cn("block w-full resize-none bg-transparent text-2 outline-none placeholder:text-gray-9", liveFieldClass(voice === "listening" && !edited, text))}
           />
+          <LiveWords live={voice === "listening" && !edited} text={text} tail={tail} field={field} className="text-2" />
+          </div>
+          {edited && voice !== "listening" && text ? <p className="text-1 text-gray-10">{C.editHint}</p> : null}
+          {voice !== "idle" ? <CaptionsLine mode={micMode} /> : null}
+          {voiceNote ? <p role="status" data-testid={CONVERSATION_TID.voiceNote} className="text-1 text-amber-11">{voiceNote}</p> : null}
+          {stopFailed ? <p role="alert" data-testid={ASSIST_TID.stopFailed} className="text-1 text-red-11">{ASSIST_COPY.stopFailed}</p> : null}
           <div className="mt-1 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setWithPage((v) => !v)}
-              aria-pressed={withPage}
-              className={cn("inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-1 text-gray-11 shadow-[var(--shadow-border)] hover:bg-gray-2", withPage && "bg-blue-3 text-blue-11")}
-            >
-              <FileSearch className="size-3.5" /> Ask about this page
-            </button>
-            {HOSTED ? <DictateButton onText={(t) => setText((cur) => appendDictation(cur, t))} /> : null}
+            {micMode !== "none" ? (
+              <button type="button" data-testid={CONVERSATION_TID.mic} data-mode={micMode} aria-label={C.panelMic} aria-pressed={voice === "listening"} title={micTitle}
+                onClick={() => (listening.current ? listening.current.stop() : startListening())}
+                className={cn("grid size-7 place-items-center rounded-full text-gray-11 hover:bg-gray-3", voice === "listening" && "bg-red-3 text-red-11")}>
+                {voice === "listening" ? <Square className="size-3" /> : <Mic className="size-3.5" />}
+              </button>
+            ) : null}
             <span className="flex-1" />
-            <Button data-testid={TID.agentSend} data-tour="agent-send" variant="primary" size="icon-sm" className="rounded-full" onClick={() => void send()} disabled={busy || !text.trim()} aria-label="Send">
+            {/* The last turn works: its Stop (a task has its own Stop task in its row). */}
+            {lastWorking && lastRun && !lastItem?.task ? (
+              <button type="button" data-testid={CONVERSATION_TID.stopTurn} onClick={() => stopLast(lastRun)}
+                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-1 text-gray-11 shadow-[var(--shadow-border)] hover:bg-gray-2"><Square className="size-3" aria-hidden /> {ASSIST_COPY.stop}</button>
+            ) : null}
+            {/* While the mic listens, Send ends the turn now (a recorded clip has no pause to end it). */}
+            <Button data-testid={TID.agentSend} data-tour="agent-send" variant="primary" size="icon-sm" className="rounded-full" onClick={() => { if (listening.current) { typed.current = false; listening.current.stop(); return; } send(); }}
+              disabled={!lastWorking && !text.trim() && voice !== "listening"} aria-disabled={lastWorking ? true : undefined} title={lastWorking ? C.sendWait : C.send} aria-label={C.send}>
               <ArrowUp />
             </Button>
           </div>

@@ -2,9 +2,10 @@
 // the app; a question asked there (typed, or spoken after a double right-click) goes to the agent as an `assist` run
 // with a compact picture of the page: a numbered table of the visible meaningful elements (the screen map), what the
 // pointer is on, the records the page already holds, the last few things that happened and the named non-mutating
-// intents the page offers. The agent answers by pointing at an element, moving to another page, showing something
-// through a typed intent, or a short grounded answer in a popover. Changes stay proposals: no intent, anchor or
-// presentation tool can approve, submit, save, delete, send or run anything.
+// intents the page offers. The agent answers in words (a short grounded answer at the pointer, a longer one in the
+// agent panel), and moves the page only when the request asked to be shown (the show tiers below): pointing at an
+// element, moving to another page or showing something through a typed intent. Changes stay proposals: no intent,
+// anchor or presentation tool can approve, submit, save, delete, send or run anything.
 //
 // This file is the one manifest the client, the executor (which validates every presentation call) and the agent
 // share. Types, constants and pure helpers only.
@@ -28,8 +29,38 @@ export const ASSIST_READS = [
 /** The presentation tools: R0, they write nothing, and the executor validates each against this manifest and the request's screen map. */
 export const ASSIST_UI_TOOLS = ["ui.point", "ui.navigate", "ui.show", "ui.say", "ui.handoff", "ui.steps"] as const;
 export type AssistUiTool = (typeof ASSIST_UI_TOOLS)[number];
-/** The run's frozen allowlist: exactly 16, the tool cap. */
+/** Every tool an assist run can have: 16, the tool cap. A run gets the named allowlist of its show tier (below). */
 export const ASSIST_TOOLS = [...ASSIST_READS, ...ASSIST_UI_TOOLS] as const;
+
+/**
+ * Show only when asked (the conversation spec, section 3): code reads each request (readsShowRequest) as a request to
+ * be shown ("show"), walked through ("walk"), pointed at something on this page ("locate") or none of these ("none"),
+ * once per run, and the run's allowlist is frozen by that tier. "none": the reads plus ui.say and ui.handoff (12), so
+ * the model cannot move anything; "locate": ui.point too (13), which rings a target already on this page; "show" and
+ * "walk": all 16. The client plays effects by the same tier (tierPlays), a second guard.
+ */
+export const SHOW_TIERS = ["show", "walk", "locate", "none"] as const;
+export type ShowTier = (typeof SHOW_TIERS)[number];
+export const isShowTier = (v: unknown): v is ShowTier => typeof v === "string" && (SHOW_TIERS as readonly string[]).includes(v);
+/** The presentation tools that move the page: navigate, show and steps; and point, which only rings. */
+const MOVING_TOOLS: readonly string[] = ["ui.point", "ui.navigate", "ui.show", "ui.steps"];
+export const ASSIST_TIER_TOOLS: Readonly<Record<ShowTier, readonly AssistTool[]>> = {
+  none: ASSIST_TOOLS.filter((t) => !MOVING_TOOLS.includes(t)),
+  locate: ASSIST_TOOLS.filter((t) => t === "ui.point" || !MOVING_TOOLS.includes(t)),
+  show: ASSIST_TOOLS,
+  walk: ASSIST_TOOLS,
+};
+export type AssistTool = (typeof ASSIST_TOOLS)[number];
+/** The allowlist of a tier; anything that is not a tier reads as "none". */
+export const assistToolsFor = (tier: ShowTier | null | undefined): readonly AssistTool[] => ASSIST_TIER_TOOLS[isShowTier(tier) ? tier : "none"];
+/** The effects the client plays for a run of each tier: nothing on "none", only a ring on "locate", everything else on "show" and "walk". */
+export const TIER_EFFECTS: Readonly<Record<ShowTier, readonly ("point" | "navigate" | "show" | "steps")[]>> = {
+  none: [], locate: ["point"], show: ["point", "navigate", "show", "steps"], walk: ["point", "navigate", "show", "steps"],
+};
+/** Whether a run of `tier` may play `effect` (a run with no tier recorded plays nothing on its own). */
+export function tierPlays(tier: ShowTier | null | undefined, effect: string): boolean {
+  return isShowTier(tier) && (TIER_EFFECTS[tier] as readonly string[]).includes(effect);
+}
 /** At most 4 model steps (the usual run cap still applies); a presentation-only step ends the run. */
 export const ASSIST_BUDGET = { steps: 4, usd: 0.1, minutes: 5, toolCallsPerStep: 4 } as const;
 
@@ -702,7 +733,7 @@ export interface AssistIntentDef {
  * for one is refused by the executor as an unknown intent.
  */
 export const ASSIST_INTENTS: readonly AssistIntentDef[] = [
-  { id: "people.open", title: "Open a person's record", hint: "people.open(workerId)", params: { workerId: { kind: "id", prefix: "wrk_" } }, scope: "global", route: "/app/people/{workerId}" },
+  { id: "people.open", title: "Open a person's record", hint: "people.open(workerId)", params: { workerId: { kind: "id", prefix: "wrk_" } }, scope: "global", route: "/app/people/{workerId}", anchor: "person-tabs" },
   { id: "people.openTab", title: "Open a tab of a person's record", hint: `people.openTab(workerId, tab: ${PAGE_TABS.person.join("|")})`, params: { workerId: { kind: "id", prefix: "wrk_" }, tab: { kind: "enum", values: PAGE_TABS.person } }, scope: "global", route: "/app/people/{workerId}?tab={tab}", anchor: "person-tabs" },
   { id: "payroll.open", title: "Open a payroll", hint: "payroll.open(payrollId)", params: { payrollId: { kind: "id", prefix: "pay_" } }, scope: "global", route: "/app/payroll/{payrollId}" },
   { id: "payroll.showNeedsReview", title: "Show the paychecks that need review", hint: "payroll.showNeedsReview(payrollId)", params: { payrollId: { kind: "id", prefix: "pay_" } }, scope: "global", route: "/app/payroll/{payrollId}?section=needs-review", anchor: "payroll-needs-review" },
@@ -1009,7 +1040,6 @@ export const ASSIST_TID = {
   status: "assist-status",
   step: "assist-step",
   card: "assist-card",
-  continue: "assist-continue",
   voiceOut: "assist-voice-out",
   voiceProgress: "assist-voice-progress",
   voiceNote: "assist-voice-note",
@@ -1019,25 +1049,44 @@ export const ASSIST_TID = {
   menuAsk: "assist-menu-ask",
   pointer: "assist-pointer",
   bubble: "assist-bubble",
-  /** Where the card's live region reads out a pointer's label (the bubble itself is visual only). */
+  /** The card's one polite status region (what was asked, Working, the short answer or where the long one is, a pointer's label). */
   pointed: "assist-pointed",
   toggle: "assist-toggle",
-  /** The handoff's progress card, its Stop and its Open in Agent. */
+  /** The card's "Working on it in the panel." line for a task or a handoff, and the working card's Stop. */
   progress: "assist-progress",
   stop: "assist-stop",
   stopFailed: "assist-stop-failed",
-  openInAgent: "assist-open-in-agent",
-  /** A closing "Show me" chip and an ambiguity choice button (data-entity carries the record id). */
+  /** While a spoken question works, the line that says saying stop cancels it. */
+  stopEar: "assist-stop-ear",
+  /** A "Show me" chip and an ambiguity choice button (data-entity carries the record id). */
   chip: "assist-chip",
   choice: "assist-choice",
+  /** "Take me there": the place a words-only answer names (closing.place; data-route carries its route). */
+  place: "assist-place",
+  /** A note an effect left ("Nothing on this page names Zed..."), on the card or on the panel's turn. */
+  note: "assist-note",
+  /** A short answer's "More in the panel", and the one-line pointer to a long answer with its Read it. */
+  toPanel: "assist-to-panel",
+  panelPointer: "assist-panel-pointer",
+  readIt: "assist-read-it",
+  /** The short answer's reply field, the "Continues: <title>" chip, Retry, and the opt-in follow-up window. */
+  reply: "assist-reply",
+  continues: "assist-continues",
+  retry: "assist-retry",
+  keepListening: "assist-keep-listening",
+  followWindow: "assist-follow-window",
+  /** Live words over a field while listening (the tentative tail is the span with data-tentative), the level meter, the captions line. */
+  liveWords: "assist-live-words",
+  level: "assist-level",
+  captions: "assist-captions",
   /** The walkthrough card and its controls (Next reads Done on the last step). */
   walk: "assist-walk",
   walkNext: "assist-walk-next",
   walkBack: "assist-walk-back",
   /**
-   * A narrated task's card (ext/present.ts): the scene's caption and grounded narration, its controls (Pause and
-   * Resume, Skip, Stop task, Watch quietly, Continue now), the "You have the screen" line, a finale beat, the replay,
-   * the phone's collapsed strip, and the task's pill on the icon.
+   * "Show me what happened": a narrated task's scenes replayed on the card (ext/present.ts): the scene's caption and
+   * grounded narration, Pause and Resume, Skip, Stop, Continue now, the "You have the screen" line, a finale beat, the
+   * replay button (also on the panel's task row) and the phone's collapsed strip.
    */
   task: "assist-task",
   taskCaption: "assist-task-caption",
@@ -1045,16 +1094,49 @@ export const ASSIST_TID = {
   taskPause: "assist-task-pause",
   taskSkip: "assist-task-skip",
   taskStop: "assist-task-stop",
-  taskQuiet: "assist-task-quiet",
   taskContinue: "assist-task-continue",
   taskTakeover: "assist-task-takeover",
   taskBeat: "assist-task-beat",
   taskReplay: "assist-task-replay",
   taskExpand: "assist-task-expand",
-  taskPill: "assist-task-pill",
   /** A task that ended on a question: its Reply button, and the composer's line when what is typed answers it. */
   taskReplyOpen: "assist-task-reply-open",
   taskReply: "assist-task-reply",
+} as const;
+
+/**
+ * Test ids of the docked Weft agent panel, the conversation the cursor shares (the conversation spec 2.3): its header
+ * (the title, Open on the Agent page, New conversation), the Background (N) row, each turn's meta line, Retry, the
+ * finished-answer log, the mic and its note, a task row's lines, state, Continue now and Stop task, a played effect's
+ * line, and the task dot on the top bar's panel toggle. The composer, Send, steps, status and answer keep TID's ids.
+ */
+export const CONVERSATION_TID = {
+  title: "agent-conversation-title",
+  openPage: "agent-open-page",
+  newConversation: "agent-new-conversation",
+  background: "agent-background",
+  backgroundToggle: "agent-background-toggle",
+  turnMeta: "agent-turn-meta",
+  retry: "agent-retry",
+  log: "agent-panel-log",
+  mic: "agent-mic",
+  voiceNote: "agent-voice-note",
+  taskLines: "agent-task-lines",
+  taskLine: "agent-task-line",
+  taskState: "agent-task-state",
+  taskContinue: "agent-task-continue",
+  taskStop: "agent-task-stop",
+  effectLines: "agent-effect-lines",
+  effectLine: "agent-effect-line",
+  taskDot: "agent-task-dot",
+  /** Stop for the panel's last turn while it works (the Send tooltip names it). */
+  stopTurn: "agent-stop-turn",
+  /** "Show me that" in the panel with several chips from the previous turn: "Pick one:". */
+  pick: "agent-pick",
+  woken: "agent-task-woken",
+  /** A conversation run that failed (a red row with Retry) or was stopped, in the cursor card's words. */
+  runFailed: "agent-run-failed",
+  stopped: "agent-run-stopped",
 } as const;
 
 // ---- the run, as the client starts it and reads it back -----------------------------------------------------
@@ -1062,14 +1144,22 @@ export const ASSIST_TID = {
 /**
  * POST /v1/agent/runs with recipe "assist". threadId is optional: the API mints one (thr_ and 20 hex characters) when
  * it is absent and returns it, so the exchange is always a conversation that Open in Agent can show and that a
- * handoff continues. The whole body is at most SCREEN_LIMITS.bodyBytes (413 past it).
+ * handoff continues. The whole body is at most SCREEN_LIMITS.bodyBytes (413 past it), `source` and `spoken` included
+ * (the client fits the body with them in it).
  */
-export interface AssistRunRequest { text: string; pageContext: string | null; threadId?: string | null; recipe: typeof ASSIST_RECIPE; assist: AssistInput }
+export interface AssistRunRequest { text: string; pageContext: string | null; threadId?: string | null; recipe: typeof ASSIST_RECIPE; source?: AskSource; spoken?: boolean; assist: AssistInput }
 /**
  * `lane` (additive, ext/present.ts): "task" when code read a task or a change in the request and opened a narrated
  * task (a chat run in mode task) instead of an assist run; "assist" otherwise.
  */
-export interface AssistRunAccepted { runId: string; chatMode: typeof ASSIST_RECIPE; threadId: string; lane?: "assist" | "task" }
+export interface AssistRunAccepted { runId: string; chatMode: typeof ASSIST_RECIPE; threadId: string; lane?: "assist" | "task"; show?: ShowTier }
+/**
+ * Optional fields of POST /v1/agent/runs (any recipe; additive): where the person asked (`source`, the pointer or the
+ * docked panel) and whether they spoke the request (`spoken`). Stored beside the run's pack, read back on the
+ * conversation rows (ConversationRunRow.asked); a spoken decision is refused in code (readsVoiceDecision).
+ */
+export const ASK_SOURCES = ["cursor", "panel"] as const;
+export type AskSource = (typeof ASK_SOURCES)[number];
 
 /** A closing "Show me" chip or an ambiguity option: a validated intent (and its route and ring) for one record. */
 export interface ClosingChip {
@@ -1088,7 +1178,14 @@ export interface ClosingChip {
  * the answer cites, or, when the answer is a question over a few candidates, those candidates to choose from.
  */
 /** `needsReply` (additive, ext/present.ts): a narrated task that ended on a question; the next message continues it. */
-export interface AssistClosing { chips: ClosingChip[]; choose: { question: string; options: ClosingChip[] } | null; proposals: string[]; needsReply?: boolean }
+/**
+ * `place` (additive, the conversation spec 3.2 and 3.4): a place the answer named in words instead of moving there (a
+ * "where is" or "how do I" question whose answer is on another page). Code builds it from the help corpus and the nav
+ * registry, never from model text; the person presses "Take me there" to go.
+ */
+export interface AssistClosing { chips: ClosingChip[]; choose: { question: string; options: ClosingChip[] } | null; proposals: string[]; needsReply?: boolean; place?: AssistPlace | null }
+/** A "Take me there" chip: a registry route (checkRoute), its page's name, and the anchor to ring once it is open. */
+export interface AssistPlace { label: string; page: string; route: string; anchor: string | null; selectors: string[] }
 export const CLOSING_CHIPS = 4;
 /**
  * The link between an assist run and the chat run it handed to, on both runs' traces: `to` on the assist run, `from`
@@ -1105,8 +1202,15 @@ export interface AssistHandoffLink { to: string | null; from: string | null; rea
  * the popover never shows a copy of a card the person is looking at. `scenes` holds a task run's scenes (code-derived
  * from its settled tool steps and checked for the viewer) and `finale` the Inbox finale of a task that is waiting.
  */
+/**
+ * The conversation spec (additive): `show` is the run's show tier as code read it (null on a run recorded before
+ * tiers, which plays nothing on its own); `shape` is where the answer belongs once the run is over, decided by code
+ * from the trace (answerShape without the client's DOM measure): "short" stays at the pointer, "long" opens the panel.
+ * Null while the run works and for a run that failed, was refused or was cancelled (its error line shows in both places).
+ */
 export interface AssistTraceExtras {
   handoff: AssistHandoffLink | null; closing: AssistClosing | null;
+  show?: ShowTier | null; shape?: AnswerShape | null;
   cardsFiled?: string[]; cardsShown?: string[];
   scenes?: import("./present").Scene[];
   finale?: import("./present").TaskFinale | null;
@@ -1133,6 +1237,9 @@ export const ASSIST_COPY = {
   alreadyOnScreen: "It is on the page. Point at it or answer with ui__say.",
   notVisible: "I cannot see that record from your access.",
   noReadYet: "No read for this kind of record yet.",
+  /** The conversation spec: the chip for a place an answer names in words, and code's answer to a spoken decision. */
+  takeMeThere: "Take me there",
+  voiceDecision: "I can't approve or deny by voice. Press Approve or Deny on the card in the panel.",
 } as const;
 export type ShownEffect = keyof typeof ASSIST_COPY.shown;
 /** The code line for a step that only moved the view: its moves in order, each kind once. */
@@ -1151,6 +1258,252 @@ export function readsExplain(text: string): boolean {
   const t = text.trim();
   return t.length > 0 && t.length <= 400 && EXPLAIN_RE.test(t);
 }
+
+// ---- show only when asked, and where an answer goes (the conversation spec) -----------------------------------
+
+/** Spoken fillers and polite openers before the words that matter: "um so can you show me...", "okay where is...". */
+const FILLERS_RE = /^(?:(?:um+|umm+|uh+|er+|erm|hmm+|like|so|okay|ok|alright|all right|hey|hi|hello|well|right|now|oh|no|nope|wait|actually|weft|hey weft|and)\s+)+/;
+const OPENERS_RE = /^(?:(?:please|kindly|just|can you|could you|would you|will you|can we|could we|would you mind|i want you to|i'd like you to|i would like you to|i need you to|i want to|i'd like to|i would like to|i need to|help me|let's|lets|go ahead and)\s+)+/;
+/** "Explain", "what is", "tell me about", "describe" lead the request: an explanation, answered in words. */
+const EXPLAIN_LEAD_RE = /^(?:explain|describe|tell me (?:about|what|why|how|who|when|if|whether)|what(?:'s|s)?\b|who(?:'s|s)?\b|why\b|summari[sz]e)/;
+const WALK_RE = /^(?:walk (?:me |us )?through|give me a walkthrough|walkthrough of)\b/;
+/** The verbs that ask to be shown, at the start of a clause. */
+const SHOW_RE = /^(?:show(?: me| us)?|open(?: up)?|pull up|bring up|bring me to|take me(?: to| there| back to)?|take us to|go(?: back)? to|go there|navigate(?: me)? to|jump(?: me)? to|head (?:over )?to|highlight|point(?: me)? (?:to|at|out)|point it out|display|can i see|could i see|may i see|let me see|i want to see|i'd like to see|i would like to see|i need to see)\b/;
+/**
+ * A show verb followed by a question that needs data: a figure, a reason, a time, a "what" or "which" clause ("show me
+ * what Lena earns", "show me which people are in NY"; "which button" is a place, not a question), or a sum, an average
+ * or a count ("show me the average salary", "show me the sum of all bonuses").
+ */
+const SHOW_NEEDS_DATA_RE = /^(?:me |us )?(?:(?:how many|how much|how long|how often|why|whether|if|the total|total|when|what|whats|what's|(?:the )?(?:sum|average|avg|mean|median|count)|the (?:number|amount) of)\b|which (?!(?:button|tab|link|menu|section|field|icon|control|page|card|row)s?\b)\S+ \S)/;
+/**
+ * A clause that asks for figures or a reading, not a move: it starts with a data verb ("count the people on this page",
+ * "add up the amounts", "list everyone", "compare the two paychecks") or says what is not there ("lena isn't on the
+ * page", "I can't find it").
+ */
+const DATA_VERB_RE = /^(?:count|add up|add|total|tally|sum(?: up)?|list|compare|calculate|compute|work out|figure out|find)\b/;
+const NEGATION_RE = /\b(?:not|never|isn't|isnt|aren't|arent|wasn't|wasnt|weren't|werent|doesn't|doesnt|don't|dont|didn't|didnt|can't|cant|cannot|couldn't|couldnt|won't|wont)\b/;
+/** A report shape after a show verb: "show me who...", "show me all ... with ...", "by month", a breakdown. */
+const SHOW_REPORT_RE = /^(?:me |us )?(?:who|whom|whose|everyone|everybody|anyone|anybody|a list|the list|list of|a breakdown|the breakdown|a summary|a report of|a chart|a graph)\b|^(?:me |us )?(?:all|every)\b.*\b(?:with|who|that|whose|where|over|under|above|below|more than|less than|by)\b|\b(?:by (?:month|quarter|year|week|department|team|location|state|person|manager|role)|per (?:month|person|department|team|employee)|breakdown|trend|over time|chart|graph)\b/;
+/** Where something is: pointed at only when it is on this page. */
+const LOCATE_RE = /^(?:(?:tell me |do you know )?where(?:'s|s| is| are| was| do| does| can| could| would| should| did| will)?|which (?:button|tab|link|menu|section|field|icon|control))\b/;
+/** A clause that asks to have something placed on the screen: a placement verb leads it ("put it on screen", "bring Lena's record up on the page"). */
+const ON_SCREEN_RE = /^(?:put|bring|get|pull|pin|keep|place)\b.*\bon (?:the |my |this )?(?:screen|page)\b/;
+const QUESTION_LEAD_RE = /^(?:what|whats|what's|how|why|when|who|whose|which|is|are|was|were|does|do|did|can|could|should|will|would|tell|explain|describe|where|wheres|where's)\b/;
+
+/**
+ * "Open", "display" and "go to" are also everyday nouns and adjectives ("open enrollment", "open requests", "display
+ * name", "go to market"): they ask to be shown only with an object after them. These say what that object is.
+ */
+const BARE_VERB_RE = /^(?:open(?: up)?|display|go(?: back)? to)\b/;
+const OBJECT_LEAD_RE = /^(?:up|the|my|our|your|this|that|these|those|a|an|it|them|him|her|his|their|its|one|there|here)\b|^[a-z]+(?:'s|s')(?:\s|$)|^[a-z]{2,5}_[a-z0-9_]+\b/;
+/** A place or a record kind named after the verb ("open Lena Brooks's record", "go to the expenses page"). */
+const OBJECT_NOUN_RE = /\b(?:record|records|page|profile|tab|row|card|run|pay run|paycheck|details|file|drawer|section|panel|calendar|dashboard)\b/;
+/** The sidebar's places by name ("go to payroll", "open time off"), from the nav registry's labels and slugs. */
+const PAGE_NAMES: readonly string[] = [...new Set(ASSIST_NAV.flatMap((n) => {
+  const label = n.label.toLowerCase();
+  return [label, label.replace(/\s*&\s*/g, " and "), ...label.split(/\s*&\s*/), n.slug.replace(/-/g, " ")];
+}))].sort((a, b) => b.length - a.length);
+const namesPage = (rest: string): boolean => PAGE_NAMES.some((p) => rest === p || rest.startsWith(`${p} `));
+/** Whether what follows a bare "open", "display" or "go to" is something to be shown. */
+const hasShowObject = (rest: string): boolean => OBJECT_LEAD_RE.test(rest) || namesPage(rest) || OBJECT_NOUN_RE.test(rest);
+
+/**
+ * The clauses of a request, lower case and unpunctuated, each with its fillers and polite openers removed. `question`:
+ * the clause ended in a question mark before the punctuation went (spoken transcripts never have one).
+ */
+function requestClauses(text: string): RequestClause[] {
+  const t = String(text ?? "").slice(0, 600).toLowerCase().replace(/[‘’`]/g, "'").replace(/[“”"]/g, " ");
+  const parts = t.split(/([.?!;,:\n]+)/);
+  const out: RequestClause[] = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const question = (parts[i + 1] ?? "").includes("?");
+    for (const raw of parts[i]!.split(/\s(?:and then|and also|and|then|also|but|or)\s/)) {
+      const c = raw.replace(/[^a-z0-9_' ]+/g, " ").replace(/\s+/g, " ").trim();
+      if (!c) continue;
+      let bare = c;
+      for (let prev = ""; prev !== bare;) { prev = bare; bare = bare.replace(FILLERS_RE, ""); }
+      let plain = bare;
+      for (let prev = ""; prev !== plain;) { prev = plain; plain = plain.replace(FILLERS_RE, "").replace(OPENERS_RE, ""); }
+      if (plain || bare) out.push({ bare, plain, question });
+    }
+  }
+  return out;
+}
+
+type RequestClause = { bare: string; plain: string; question: boolean };
+/** A clause's words with spoken fillers taken off its front ("um why", "uh how many"). */
+const unfilled = (s: string): string => `${s} `.replace(FILLERS_RE, "").trim();
+/** A clause that is only thanks or please says nothing to be shown. */
+const POLITE_ONLY_RE = /^(?:please|thanks|thank you(?: so much| very much)?|cheers)$/;
+/** Show verbs whose object is in the phrase itself ("take me there", "go there", "point it out"). */
+const SELF_CONTAINED_RE = /(?:\bthere|point it out)$/;
+/** A question after a show verb: "let me see what's the total", "show me is the run approved". */
+const REST_QUESTION_RE = /^(?:what(?:'s|s| is| are| was| were)|is|are|was|were|does|do|did)\b/;
+
+/** The verb's object decides: a figure, a reason, a report or a question is answered in words. */
+function objectTier(verb: string, rest: string): ShowTier {
+  if (BARE_VERB_RE.test(verb) && !hasShowObject(rest)) return "none";
+  return SHOW_NEEDS_DATA_RE.test(rest) || SHOW_REPORT_RE.test(rest) || REST_QUESTION_RE.test(rest) || DATA_VERB_RE.test(rest) ? "none" : "show";
+}
+
+/**
+ * `next`: the clause after this one with words in it (fillers and thanks skipped). A show verb with nothing after it in
+ * its own clause ("Let me see, how many...?", "Show me. What's the total?") takes that clause as its object, since
+ * spoken and typed text both put a comma or a full stop there; with nothing after it at all ("let me see", "show me")
+ * it asks to be shown nothing.
+ */
+function clauseTier(c: RequestClause, next: RequestClause | null): ShowTier {
+  // A question that leads with "open", "display" or "go" ("Open requests from Lena?") asks about something.
+  if (c.question && BARE_VERB_RE.test(c.bare)) return "none";
+  // A clause that asks for figures, or says what is not there, is answered in words ("count the people on this page",
+  // "lena isn't on the page", "don't open anything, just tell me").
+  if (DATA_VERB_RE.test(c.plain) || NEGATION_RE.test(c.plain)) return "none";
+  for (const s of [c.plain, c.bare]) {
+    if (WALK_RE.test(s)) return "walk";
+    const m = SHOW_RE.exec(s);
+    if (m) {
+      const after = unfilled(s.slice(m[0].length).trim());
+      // "Show me please", "let me see thanks": thanks is not an object.
+      const rest = POLITE_ONLY_RE.test(after) ? "" : after;
+      if (rest || SELF_CONTAINED_RE.test(m[0])) return objectTier(m[0], rest);
+      if (!next || c.question) return "none";
+      const n = next.plain || next.bare;
+      // The next clause is a question, or a request of its own (which then has its own tier).
+      if (next.question || (QUESTION_LEAD_RE.test(n) && !/^how to\b/.test(n)) || SHOW_RE.test(n) || WALK_RE.test(n) || LOCATE_RE.test(n) || EXPLAIN_LEAD_RE.test(n) || DATA_VERB_RE.test(n) || NEGATION_RE.test(n)) return "none";
+      return objectTier(m[0], n);
+    }
+  }
+  if (LOCATE_RE.test(c.plain)) return "locate";
+  if (ON_SCREEN_RE.test(c.plain) && !QUESTION_LEAD_RE.test(c.plain) && !SHOW_REPORT_RE.test(c.plain)) return "show";
+  return "none";
+}
+
+/** The clause after `i` with words in it: fillers and thanks are not an object. */
+function nextClause(clauses: readonly RequestClause[], i: number): RequestClause | null {
+  for (const c of clauses.slice(i + 1)) {
+    const words = unfilled(c.plain || c.bare);
+    if (words && !POLITE_ONLY_RE.test(words)) return { bare: unfilled(c.bare), plain: unfilled(c.plain), question: c.question };
+  }
+  return null;
+}
+
+/**
+ * The show tier of a request in the person's own words, typed or spoken (lower case and unpunctuated transcripts read
+ * the same): "walk" for "walk me through"; "show" for a clause that starts with show me, open, pull up, bring up, take
+ * me to, go to, navigate to, jump to, highlight, point me to or at, "can I see", or that names the screen ("open",
+ * "display" and "go to" only with an object after them, and never in a clause that ends in a question mark); "locate" for
+ * where is, where do I find, which button; "none" for everything else, including a show verb before a question that
+ * needs data ("show me how many", "show me why"), a report ("show me who...", "show me all ... with ...", "by month")
+ * and a request that leads with an explanation (explain, what is, tell me about, describe). What follows the verb is
+ * read across a comma or a full stop ("Let me see, how many...?" is a question), and a show verb with no object at all
+ * ("let me see", "show me") is "none". Pure.
+ */
+export function readsShowRequest(text: string): ShowTier {
+  const clauses = requestClauses(text);
+  if (!clauses.length || EXPLAIN_LEAD_RE.test(clauses[0]!.plain)) return "none";
+  const tiers = clauses.map((c, i) => clauseTier(c, nextClause(clauses, i)));
+  for (const t of ["walk", "show", "locate"] as const) if (tiers.includes(t)) return t;
+  return "none";
+}
+
+/**
+ * A spoken decision: approve, deny, reject, decline, accept, confirm, "yes do it", "go ahead", "go for it", "do it",
+ * "send it", "submit it", as a whole clause: the verb with at most a pronoun, a count or a card after it ("approve it",
+ * "deny the second one", "approve both", "approve all three", "approve them both", "approve the raise"), after short
+ * acknowledgements ("yes", "looks good", "perfect", "all right then", "that's right"). Any clause of the utterance counts
+ * ("Yes. Approve it.", "Thanks. Approve."). Voice never decides a card: when the thread has open proposals, code answers
+ * ASSIST_COPY.voiceDecision instead of sending it to the model. A question about a decision ("how do I approve this?")
+ * and a request that only starts with one of the verbs ("confirm the dates for Lena's leave", "send it to Hollis") are
+ * not one.
+ */
+const DECISION_ACK = String.raw`(?:yes|yeah|yep|yup|sure|okay|ok|alright|all right|fine|then|great|perfect|good|cool|nice|thanks|thank you|looks good|sounds good|that's fine|thats fine|that's good|thats good|that works|that's right|thats right|right|correct|that's correct|thats correct|i|we|i'll|i will|we'll|we will|let's|lets)`;
+/** Up to four words after "the" that name a card ("the raise", "the time off request"), never a clause ("the dates for Lena's leave"). */
+const DECISION_NOUNS = String.raw`(?:(?!(?:for|to|of|with|from|in|on|at|by|about|where|when|who|what|why|how|and|or|but|is|are|was|were|be|that|which|if|then)\b)[a-z0-9']+)(?:\s+(?!(?:for|to|of|with|from|in|on|at|by|about|where|when|who|what|why|how|and|or|but|is|are|was|were|be|that|which|if|then)\b)[a-z0-9']+){0,3}`;
+const DECISION_COUNT = String.raw`(?:two|three|four|five|2|3|4|5)`;
+const DECISION_OBJECT = String.raw`(?:it|this|that|them|these|those|all|both|everything|all of them|both of them|them all|them both|all ${DECISION_COUNT}(?: of them| cards| changes| proposals)?|the ${DECISION_COUNT}(?: of them)?|(?:this|that|the) (?:one|card|change|proposal)|the (?:first|second|third|fourth|last|other|top|bottom) (?:one|card|change)|all (?:the |of the )?(?:cards|changes|proposals)|both (?:the |of the )?(?:cards|changes|proposals)|the (?:cards|changes|proposals))`;
+// A card named by its noun ("approve the raise") counts only after a verb that decides; "confirm the start date" and
+// "accept the defaults" are about something else.
+const VOICE_DECISION_RE = new RegExp(String.raw`^(?:${DECISION_ACK}\s+)*(?:(?:approve|approved|deny|denied|reject|rejected|decline|declined)(?:\s+(?:${DECISION_OBJECT}|the ${DECISION_NOUNS}))?|(?:accept|confirm|sign off(?: on)?)(?:\s+${DECISION_OBJECT})?|go ahead|go for it|do it|ship it|send it|submit it|make it so)(?:\s+(?:please|now|then|thanks|thank you))?$`);
+export function readsVoiceDecision(text: string): boolean {
+  // "Yes, approve it": a comma after an affirmation does not end the utterance.
+  const clauses = requestClauses(String(text ?? "").replace(/,/g, " "));
+  // A clause that ends in a question mark counts only when it is a request ("Can you approve it?"), not a bare one.
+  return clauses.some((c) => (!c.question || c.plain !== c.bare) && VOICE_DECISION_RE.test(c.plain));
+}
+
+/** A follow-up that asks for more of the last answer ("tell me more", "more detail", "expand on that", "go on"): it runs as a turn whose answer is long. */
+const MORE_RE = /^(?:tell me more\b.*|(?:give me )?more details?(?: please)?|more(?: please)?|more about (?:that|it|this)|go on|keep going|expand(?: on)?(?: that| it| this)?|elaborate(?: on)?(?: that| it| this)?|say more|explain more|in more detail)$/;
+export function readsMore(text: string): boolean {
+  const c = requestClauses(text)[0];
+  return !!c && MORE_RE.test(c.plain);
+}
+
+/** A short answer stays at the pointer: one paragraph of at most 2 sentences, 160 visible characters and 2 lines of 22 px at the card's text width. */
+export const SHORT_ANSWER = { sentences: 2, chars: 160, lines: 2, linePx: 22, maxHeightPx: 44, cardTextPx: 336, chips: 1 } as const;
+export type AnswerShape = "short" | "long";
+
+/** Words whose full stop ends no sentence (sentenceCount, and the spoken lead sentence on the client). */
+export const ABBREVIATIONS: ReadonlySet<string> = new Set(["mr", "mrs", "ms", "dr", "st", "jr", "sr", "inc", "ltd", "co", "corp", "vs", "etc", "no", "approx", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "e.g", "i.e", "a.m", "p.m", "u.s"]);
+/** The text a person sees: no Markdown emphasis or code marks, no result citations, links as their words. */
+export function visibleAnswerText(text: string): string {
+  return String(text ?? "").replace(/\s*\[(?:res|art)_[A-Za-z0-9_]+(?:\s*,\s*(?:res|art)_[A-Za-z0-9_]+)*\]/g, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__|`)/g, "").replace(/[ \t]+/g, " ").trim();
+}
+/** The sentences of a line of text (an abbreviation's or a figure's full stop ends none). */
+export function sentenceCount(text: string): number {
+  const t = visibleAnswerText(text);
+  if (!t) return 0;
+  let n = 0;
+  let last = 0;
+  for (const m of t.matchAll(/[.!?]+(?=\s|$)/g)) {
+    const before = t.slice(last, m.index).trim().split(/\s+/).at(-1)?.toLowerCase() ?? "";
+    if (m[0] === "." && ABBREVIATIONS.has(before.replace(/[^a-z.]/g, ""))) continue;
+    n++;
+    last = m.index + m[0].length;
+  }
+  return n + (t.slice(last).trim() ? 1 : 0);
+}
+const LIST_LINE_RE = /^\s*(?:[-*+•]|\d{1,2}[.)])\s+/;
+/** Whether an answer's text alone fits at the pointer: one paragraph, no list, no line break, at most 2 sentences and 160 visible characters. */
+export function readsShortText(text: string): boolean {
+  const raw = String(text ?? "").replace(/\r\n/g, "\n").trim();
+  if (!raw || raw.includes("\n") || LIST_LINE_RE.test(raw) || /^#{1,6}\s/.test(raw) || /^\s*\|/.test(raw)) return false;
+  const visible = visibleAnswerText(raw);
+  return visible.length > 0 && visible.length <= SHORT_ANSWER.chars && sentenceCount(raw) <= SHORT_ANSWER.sentences;
+}
+
+export interface AnswerShapeInput {
+  /** assist: the assist run answered it; task and handoff are known at accept time (or from the handoff step) and are long. */
+  lane: "assist" | "task" | "handoff";
+  tainted: boolean;
+  /** Approval cards the trace carries (trace.cards). */
+  cards: number;
+  /** Closing "Show me" chips. */
+  chips: number;
+  /** The closing choice, when the answer is a question over a few candidates. */
+  choose: { question: string } | null;
+  /** The answer as the person reads it (answerForThread of the run's summary). */
+  answer: string;
+  /** "More in the panel" or a MORE_RE follow-up. */
+  forceLong?: boolean;
+}
+/**
+ * Where an answer goes: "short" only for an untainted assist answer with no card and at most one chip, whose text (or
+ * the choice's question, when it asks one) reads short (readsShortText), and, when the client measured it rendered at
+ * the card's text width, at most SHORT_ANSWER.maxHeightPx tall: the DOM measure has the final say. Everything else
+ * is "long" and opens the panel. Pure; the server decides it without a measure, the client again with one.
+ */
+export function answerShape(x: AnswerShapeInput, measured?: { heightPx: number } | null): AnswerShape {
+  if (x.forceLong || x.lane !== "assist" || x.tainted || x.cards > 0 || x.chips > SHORT_ANSWER.chips) return "long";
+  if (!readsShortText(x.choose ? x.choose.question : x.answer)) return "long";
+  if (measured && Number.isFinite(measured.heightPx) && measured.heightPx > SHORT_ANSWER.maxHeightPx) return "long";
+  return "short";
+}
+
+/** The text a choice posts (choiceText): the option's name and its id in parentheses. */
+export const CHOICE_TEXT_RE = /^(.{1,80}) \(((?:wrk|pay|prp)_[A-Za-z0-9_]{1,40})\)$/;
+/** Whether a request is a pick from an earlier question's options: it keeps that request's show tier. */
+export const readsChoice = (text: string): boolean => CHOICE_TEXT_RE.test(String(text ?? "").trim());
 
 /** How a choice continues the thread: the client posts this text (recipe assist, same threadId) for the option picked. */
 export const choiceText = (o: Pick<ClosingChip, "label" | "id">): string =>

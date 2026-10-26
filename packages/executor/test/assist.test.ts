@@ -124,6 +124,11 @@ describe("ui.navigate", () => {
     expect(await call("ui.navigate", { route: "/app/payroll/pay_2026_10_30?paycheck=wrk_0026" })).toMatchObject({ ok: true });
   });
 
+  it("a record page opened with no target rings what its open intent rings (a person's record tabs); a page without one rings nothing", async () => {
+    expect(await call("ui.navigate", { route: "/app/people/wrk_0026", label: "Lena Brooks", hint: "Lena's profile" })).toMatchObject({ ok: true, data: { effect: "navigate", route: "/app/people/wrk_0026", target: { kind: "anchor", anchor: "person-tabs" }, label: "Lena Brooks", selectors: ['[data-tour~="person-tabs"]'], hint: null } });
+    expect(await call("ui.navigate", { route: "/app/payroll" })).toMatchObject({ ok: true, data: { effect: "navigate", target: null, selectors: [] } });
+  });
+
   it("refuses a route outside the registry, a bad view state, an anchor of another page and a screen number after a move", async () => {
     expect(await call("ui.navigate", { route: "/portal" })).toMatchObject({ ok: false, code: "UNKNOWN_REFERENCE" });
     expect(await call("ui.navigate", { route: "https://example.com" })).toMatchObject({ ok: false, code: "UNKNOWN_REFERENCE" });

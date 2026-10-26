@@ -5,6 +5,7 @@ import { askAgent, eventually, expect, openApp, test, TID, tid, viewAs, type Pro
 import { W2_ONBOARDING_TID as T } from "../../packages/contracts/src/w2/testids-onboarding";
 import { W2_OFFBOARDING_TID as OT, W2_BENEFITS_TID as BT, W3_CHAT_TID, W3_EXPENSES_TID as XT, W3_INTEGRATIONS_TID as IT, W3_SHELL_TID as S, W3_TIMEOFF_TID as TT } from "../../packages/contracts/src/index";
 import { ASSIST_TID as A } from "../../packages/contracts/src/ext/assist";
+import { stubbedCaptions } from "../assist-stubs";
 import type { Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 
@@ -208,8 +209,11 @@ test("screens wave 3 integrations and chart", async ({ page }) => {
   await shot(page, "25-chat-chart");
 });
 
-// The cursor assistant (README "The cursor assistant"): point, go there and answer, each with its card next to the
-// pointer. The assistant's own card stays open in the shot; rest() only moves focus and the pointer away.
+// The cursor assistant (README "The cursor assistant"), the quick way into the conversation the docked Weft agent panel
+// holds: a ring in place, a show asked for, a short answer at the pointer, a long one in the panel with the card's
+// pointer to it, a handoff and a change held in the panel, a walkthrough asked for, live words while listening (a
+// stubbed recognizer, no model downloaded), a follow-up that continues the conversation, and the phone's full-screen
+// panel. The assistant's own card stays open in the shot; rest() only moves focus and the pointer away.
 test("screens cursor assistant", async ({ page, weft }) => {
   await weft.post("/v1/routines/rt_time_off_requests/trigger", {});
   const prp = await eventually(() => weft.proposals("pending"), (ps) => ps.find((p: Proposal) => p.command === "time_off.decide"), "Ruth's time-off decision in the Inbox");
@@ -223,31 +227,97 @@ test("screens cursor assistant", async ({ page, weft }) => {
   await openApp(page, "/app/inbox");
   await viewAs(page, "dana");
   await expect(page.getByTestId(tid.inboxCard(prp.id))).toBeVisible();
-  await ask("Where do I approve Ruth's time off?", { x: 980, y: 140 });
+  // Where: the Approve control on this page is ringed; the answer is long for the card, so the panel holds it.
+  await ask("Where do I approve Ruth's time off?", { x: 760, y: 140 });
   await expect(page.getByTestId(A.bubble)).toHaveText("Approve it here");
+  await expect(page.getByTestId(A.panelPointer)).toBeVisible();
   await shot(page, "42-assist-point");
   await page.keyboard.press("Escape");
-  await ask("Show me the Oct 30 payroll flags", { x: 980, y: 140 });
+  // Asked to be shown: the draft opens with Needs review ringed.
+  await ask("Show me the Oct 30 payroll flags", { x: 760, y: 140 });
   await expect(page).toHaveURL(/\/app\/payroll\/pay_2026_10_30/);
   await expect(page.getByTestId(A.bubble)).toHaveText("Needs review");
+  await expect(page.getByTestId(A.answer)).toBeVisible();
   await shot(page, "43-assist-navigate");
   await page.keyboard.press("Escape");
-  await ask("How many paychecks need review on this draft?", { x: 760, y: 120 });
-  await expect(page.getByTestId(A.answer)).toContainText("paychecks need review on this draft");
-  await expect(page.getByTestId(A.continue)).toBeVisible();
+  // A short answer at the pointer: the words, Take me there, More in the panel and the reply row.
+  await openApp(page, "/app/payroll");
+  await ask("Where is the audit log?", { x: 700, y: 160 });
+  await expect(page.getByTestId(A.answer)).toContainText("Every change is a row in the audit log");
+  await expect(page.getByTestId(A.popover).getByTestId(A.place)).toBeVisible();
   await shot(page, "44-assist-answer");
+  // A follow-up at the pointer within 10 minutes: the composer continues the conversation.
   await page.keyboard.press("Escape");
-  // The handoff to the full agent: the progress card with the chat run's steps, the cited answer and its Show me chips.
+  await page.mouse.move(700, 160);
+  await page.keyboard.press("ControlOrMeta+KeyJ");
+  await expect(page.getByTestId(A.continues)).toContainText("Continues: Where do I approve Ruth");
+  await page.getByTestId(A.input).fill("Where is the clock?");
+  await page.waitForTimeout(600);
+  await page.evaluate(() => document.documentElement.dispatchEvent(new PointerEvent("pointerleave")));
+  await page.screenshot({ path: `${OUT}/50-assist-follow-up.png` });
+  await page.keyboard.press("Escape");
+  // A long answer: the steps of a how-to are a list, so the panel holds it and the card points there.
+  await openApp(page, "/app/payroll/pay_2026_10_30");
+  await ask("How do I run payroll end to end?", { x: 760, y: 140 });
+  await expect(page.getByTestId(A.panelPointer)).toContainText("The answer is in the panel.");
+  await expect(page.locator("[data-agent-panel] article").last().getByTestId(TID.agentAnswer)).toContainText("say walk me through it");
+  await shot(page, "47-assist-long-answer");
+  await page.keyboard.press("Escape");
+  // The handoff to the full agent: the card says where the work is, and the panel holds the cited answer and its chips.
   await openApp(page, "/app");
-  await ask("Compare the last three pay runs and show me the outliers", { x: 980, y: 140 });
-  await expect(page.getByTestId(A.progress)).toHaveAttribute("data-status", "done");
-  await expect(page.getByTestId(A.answer)).toContainText("the open draft stands out");
-  await expect(page.getByTestId(A.chip).first()).toBeVisible();
-  await shot(page, "45-assist-handoff");
+  await ask("Compare the last three pay runs and show me the outliers", { x: 760, y: 140 });
+  await expect(page.getByTestId(A.progress)).toHaveText("Working on it in the panel.");
+  await expect(page.locator("[data-agent-panel] [data-tour=agent-run]").last()).toHaveAttribute("data-status", "done");
+  await expect(page.locator("[data-agent-panel]").getByTestId(A.chip).first()).toBeVisible();
+  await page.screenshot({ path: `${OUT}/45-assist-handoff.png` });
   await page.keyboard.press("Escape");
-  // A walkthrough from the help corpus, on the tour's ring.
-  await ask("How do I run payroll end to end?", { x: 980, y: 140 });
+  // A walkthrough asked for, on the tour's ring.
+  await ask("Walk me through running payroll end to end", { x: 760, y: 140 });
   await expect(page.getByTestId(A.walk)).toContainText("Step 1 of 5");
   await expect(page).toHaveURL(/\/app\/payroll$/);
   await shot(page, "46-assist-walkthrough");
+  await page.keyboard.press("Escape");
+});
+
+test("screens cursor assistant change in the panel", async ({ page, weft }) => {
+  await page.request.put("/api/v1/settings/agent", { data: { chatCanPropose: true }, headers: { "x-weft-principal": "usr_dana" } });
+  try {
+    await openApp(page, "/app");
+    await viewAs(page, "dana");
+    await page.mouse.move(760, 140);
+    await page.keyboard.press("ControlOrMeta+KeyJ");
+    await page.getByTestId(A.input).fill("Pay Hollis Grey an off-cycle bonus of $1,500.00 with payday Oct 27");
+    await page.getByTestId(A.input).press("Enter");
+    const p = await eventually(() => weft.proposals("pending"), (ps) => ps.find((x: Proposal) => x.command === "payroll.propose_off_cycle"), "the task files the off-cycle proposal");
+    await expect(page.locator("[data-agent-panel]").getByTestId(W3_CHAT_TID.card(p.id))).toBeVisible();
+    await expect(page.getByTestId(A.popover)).toHaveCount(0, { timeout: 10_000 });
+    await shot(page, "49-assist-proposal");
+  } finally {
+    await page.request.put("/api/v1/settings/agent", { data: { chatCanPropose: false }, headers: { "x-weft-principal": "usr_dana" } });
+  }
+});
+
+test("screens cursor assistant live words", async ({ page }) => {
+  await stubbedCaptions(page, ["Where is the audit log on this page?"], { finalAfterMs: 8_000 });
+  await openApp(page, "/app/payroll");
+  await viewAs(page, "dana");
+  // A double right-click in the empty part of the page, under the pay runs.
+  await page.mouse.click(560, 520, { button: "right" });
+  await page.mouse.click(560, 520, { button: "right" });
+  await expect(page.getByTestId(A.liveWords).locator("[data-tentative]")).toHaveText("page?");
+  await page.evaluate(() => document.documentElement.dispatchEvent(new PointerEvent("pointerleave")));
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: `${OUT}/48-assist-live-words.png` });
+  await page.keyboard.press("Escape");
+});
+
+test("screens cursor assistant phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp(page, "/app");
+  await page.keyboard.press("ControlOrMeta+KeyJ");
+  await page.getByTestId(A.input).fill("How do I run payroll end to end?");
+  await page.getByTestId(A.input).press("Enter");
+  await expect(page.locator("[data-agent-panel]").getByTestId(TID.agentAnswer).last()).toContainText("say walk me through it");
+  await expect(page.getByTestId(A.popover)).toHaveCount(0, { timeout: 10_000 });
+  await shot(page, "51-assist-phone");
 });

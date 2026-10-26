@@ -2,8 +2,8 @@
 // no ring target is ever found and every scene is a route move plus its caption): it opens each scene's route in
 // order, never when mayShowNow says the person moved on (then they have the screen), stops moving on take-over while
 // the captions keep coming, moves again from where the person is once they press Resume, replays a segment one move
-// per route, and opens the Inbox for the finale (or leaves it as a chip). The card under reduced motion offers Watch
-// quietly on its first scene, and on a phone the expanded sheet keeps every control a 44 px target.
+// per route, and opens the Inbox for the finale (or leaves it as a chip). On a phone the expanded sheet keeps every
+// control a 44 px target, and Watch quietly is gone.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ApprovalCardW3 } from "@weft/contracts";
@@ -247,30 +247,20 @@ const trace = (): AssistTrace => ({
 const props = (over: Partial<TaskCardProps> = {}): TaskCardProps => ({
   runId: "run_0042", trace: trace(), status: "running", view: { ...IDLE_VIEW, scene: scene(3, "/app/people/wrk_0026", { caption: "Reading Lena Brooks's record" }), played: 1 },
   threadId: "thr_0123456789abcdef0123", sheet: false, collapsed: false, onExpand: () => undefined, stop: "idle", continueState: "idle", onInbox: false, canProposeSetting: null, admin: false,
-  reducedMotion: false, onPause: () => undefined, onResume: () => undefined, onSkip: () => undefined, onStop: () => undefined, onQuiet: () => undefined, onContinue: () => undefined,
+  reducedMotion: false, onPause: () => undefined, onResume: () => undefined, onSkip: () => undefined, onStop: () => undefined, onContinue: () => undefined,
   onReplay: () => undefined, onShowFinale: () => undefined, onChip: () => undefined, onReply: () => undefined, ...over,
 });
 const words = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;|&#39;/g, "'").replace(/\s+/g, " ").trim();
 
 describe("the task card under reduced motion and on a phone", () => {
-  it("reduced motion offers Watch quietly on the first scene only, and not once captions only is on", () => {
-    expect(words(renderToStaticMarkup(<TaskCard {...props({ reducedMotion: true })} />))).toContain(TASK_COPY.reducedMotion);
-    const second = props({ reducedMotion: true, view: { ...props().view, played: 2 } });
-    expect(words(renderToStaticMarkup(<TaskCard {...second} />))).not.toContain(TASK_COPY.reducedMotion);
-    const quiet = props({ reducedMotion: true, view: { ...props().view, quiet: true } });
-    expect(words(renderToStaticMarkup(<TaskCard {...quiet} />))).not.toContain(TASK_COPY.reducedMotion);
-    expect(words(renderToStaticMarkup(<TaskCard {...props()} />))).not.toContain(TASK_COPY.reducedMotion);
-  });
-
   it("the expanded phone sheet shows the whole card with Show less, and every control as a 44 px target", () => {
     const html = renderToStaticMarkup(<TaskCard {...props({ sheet: true, collapsed: false })} />);
     expect(html).not.toContain('data-collapsed="true"');
     expect(words(html)).toContain(TASK_COPY.collapse);
-    for (const t of [ASSIST_TID.taskPause, ASSIST_TID.taskSkip, ASSIST_TID.taskStop, ASSIST_TID.openInAgent]) {
+    for (const t of [ASSIST_TID.taskPause, ASSIST_TID.taskSkip, ASSIST_TID.taskStop]) {
       const tag = html.match(new RegExp(`<[^>]*data-testid="${t}"[^>]*>`))?.[0] ?? "";
       expect(tag, t).toMatch(/min-h-11|h-11/);
     }
-    // Watch quietly's target is its whole label.
-    expect(html).toMatch(new RegExp(`<label class="[^"]*min-h-11[^"]*"><input type="checkbox" data-testid="${ASSIST_TID.taskQuiet}"`));
+    expect(html).not.toContain(`data-testid="assist-task-quiet"`);
   });
 });

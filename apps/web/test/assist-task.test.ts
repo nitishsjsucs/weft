@@ -11,8 +11,8 @@ import { describe, expect, it } from "vitest";
 import type { ApprovalCardW3, RunStepRow } from "@weft/contracts";
 import { dwellFor, FINALE_COPY, HOLD_CAPTION, lastRound, moreCaption, SCENE_MOVES_MAX, type Scene, type TaskFinale } from "../../../packages/contracts/src/ext/present";
 import {
-  acceptScenes, CATCH_UP_AT, condenseReplay, continueEndsRound, emptyQueue, finaleBeats, finaleKey, followsInBackground, isTakeOver, lastSegment, movesPage, narrationFor, PILL_WORDS,
-  pillState, QUIET_KEY, readQuiet, replyThread, ringSelectors, roundLabel, runOfKey, sceneDwell, skipScenes, spokenAnswer, spokenCaption, takeScene, taskOver, watching, WATCH_IDLE_MS, writeQuiet,
+  acceptScenes, CATCH_UP_AT, condenseReplay, continueEndsRound, emptyQueue, finaleBeats, finaleKey, isTakeOver, lastSegment, movesPage, narrationFor, PILL_WORDS,
+  pillState, ringSelectors, roundLabel, runOfKey, sceneDwell, skipScenes, spokenAnswer, spokenCaption, takeScene, taskOver, watching, WATCH_IDLE_MS,
 } from "../src/components/assist/presenter-core";
 import { TASK_COPY } from "../src/components/assist/copy";
 import { classifyFrame, isScene, mergeScenes } from "../src/lib/api/sse";
@@ -230,20 +230,6 @@ describe("the person has the screen", () => {
     expect(movesPage({ quiet: true, tookOver: false })).toBe(false);
     expect(movesPage({ quiet: false, tookOver: true })).toBe(false);
   });
-
-  it("Watch quietly is remembered for this viewer, and storage that throws or is missing reads as off", () => {
-    const mem = new Map<string, string>();
-    const store = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v), removeItem: (k: string) => void mem.delete(k) } as unknown as Storage;
-    writeQuiet(() => store, true);
-    expect(mem.get(QUIET_KEY)).toBe("1");
-    expect(readQuiet(() => store)).toBe(true);
-    writeQuiet(() => store, false);
-    expect(readQuiet(() => store)).toBe(false);
-    const broken = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); }, removeItem: () => { throw new Error("blocked"); } } as unknown as Storage;
-    expect(readQuiet(() => broken)).toBe(false);
-    expect(() => writeQuiet(() => broken, true)).not.toThrow();
-    expect(readQuiet(() => null)).toBe(false);
-  });
 });
 
 describe("a task's step frames", () => {
@@ -315,34 +301,10 @@ describe("the Inbox's task links", () => {
 
 const srcOf = (rel: string) => readFileSync(fileURLToPath(new URL(`../src/components/${rel}`, import.meta.url)), "utf8").replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
 
-describe("a task after its card closes", () => {
-  it("the pill follows a task that goes on, and one that ended on a question; never one that is over or stopped", () => {
-    expect(followsInBackground({ task: true, status: "running", state: "working", stopped: false })).toBe(true);
-    expect(followsInBackground({ task: true, status: "waiting", state: "waiting", stopped: false })).toBe(true);
-    // Escape on a card that asks which record was meant: the pill says Needs your reply, and the reply is not lost.
-    expect(followsInBackground({ task: true, status: "done", state: "needs_reply", stopped: false })).toBe(true);
-    expect(PILL_WORDS.needs_reply).toBe("Needs your reply");
-    expect(followsInBackground({ task: true, status: "done", state: "done", stopped: false })).toBe(false);
-    expect(followsInBackground({ task: true, status: "escalated", state: "stopped", stopped: false })).toBe(false);
-    expect(followsInBackground({ task: true, status: "running", state: "working", stopped: true })).toBe(false);
-    expect(followsInBackground({ task: false, status: "running", state: null, stopped: false })).toBe(false);
-  });
-
-  it("the next thing typed answers the question: the open card's, else the one the pill follows", () => {
-    expect(replyThread({ threadId: "thr_open", state: "needs_reply" }, { threadId: "thr_pill", state: "needs_reply" })).toBe("thr_open");
-    expect(replyThread(null, { threadId: "thr_pill", state: "needs_reply" })).toBe("thr_pill");
-    expect(replyThread({ threadId: "thr_open", state: "done" }, { threadId: "thr_pill", state: "waiting" })).toBeNull();
-    expect(replyThread(null, null)).toBeNull();
-  });
-
+describe("a task's Continue now", () => {
   it("Continue now ends the round on the card only once the server requeued the task", () => {
     expect(continueEndsRound("requeued")).toBe(true);
     for (const o of ["paused", "ignored", "escalated", undefined, null]) expect(continueEndsRound(o), String(o)).toBe(false);
-    // The press itself drops nothing: the presenter hears of it only from the answer.
-    const src = srcOf("assist/assistant.tsx");
-    const body = src.slice(src.indexOf("const continueTask = () => {"), src.indexOf("const setQuiet = "));
-    expect(body.indexOf("continued()")).toBeGreaterThan(body.indexOf("client.post(\"/v1/agent/runs/:id/continue\""));
-    expect(body).toMatch(/if \(continueEndsRound\(.*\)\) presenter\.current\?\.continued\(\);/);
   });
 });
 
@@ -352,11 +314,14 @@ describe("spoken answers on a task", () => {
     expect(spokenAnswer({ summary: "Lena's expense is approved.", tainted: false })).toBe("Lena's expense is approved.");
     expect(spokenAnswer({ summary: null, tainted: true })).toBeNull();
     expect(spokenAnswer(null)).toBeNull();
-    // Every place the assistant speaks an answer goes through it (the run's end and the voice toggle alike).
+    // Every place the assistant speaks after a run says a code-chosen line: turnVoiceLine (spokenLine over the trace,
+    // which never reads a tainted answer), the filed notice's fixed words, or the task's fixed "Working on it in the
+    // panel." (below, on the Agent page) (conversation-core.ts).
     const src = srcOf("assist/assistant.tsx");
-    const calls = [...src.matchAll(/speakAnswer\(([^)]*)\)/g)].map((m) => m[1]!.trim()).filter((a) => !a.startsWith("async"));
-    expect(calls.length).toBeGreaterThanOrEqual(2);
-    for (const a of calls) expect(a, a).toBe("said");
+    const calls = [...src.matchAll(/void say\(([^)]*\)?)\)/g)].map((m) => m[1]!.trim());
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    for (const a of calls) expect(a, a).toMatch(/^(?:line|notice\.voice|C\.working|taskLine\(\)|turnVoiceLine\(t, shape\)|turnVoiceLine\(t, "long", onAgentPage\(\))$/);
+    expect(src).toContain("const line = turnVoiceLine(t, shape, agentPage);");
   });
 
   it("a scene's caption is said in the card's words, and never once the task is over (the answer is heard whole)", () => {

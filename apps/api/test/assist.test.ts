@@ -21,13 +21,13 @@ const show = (x: Record<string, unknown>) => ({ intent: null, params: null, targ
 // Inline scripts beside the repo's scenarios/ (they win over files of the same name).
 const INLINE: Record<string, Script> = {
   assist_zz_other_tool: { match: "^zz registrations", agents: { main: [{ output: [fc("tax__list_registrations", {})] }] } },
-  assist_zz_walk_figures: { match: "^zz walk figures", agents: { main: Array.from({ length: 3 }, () => ({
+  assist_zz_walk_figures: { match: "^zz, walk me through figures", agents: { main: Array.from({ length: 3 }, () => ({
     output: [fc("ui__steps", { steps: [{ route: "/app/payroll/pay_2026_10_30", target: "#payroll-needs-review", label: "Needs review", text: "17 paychecks need review, $12,345.67 in all. " }] })],
   })) } },
   // A model's handoff of a question whose figure only the person's own words hold, and the chat run's answer to it.
   assist_zz_gross_handoff: { match: "^zz gross salary", agents: { main: [{ output: [fc("ui__handoff", { reason: "analysis", task: "Work out Brooks' gross each period." })] }] } },
   zz_gross_chat: { match: "^zz gross salary", agents: { main: [{ output: [{ type: "text" as const, text: "At $120,000 a year, the gross each period depends on the pay schedule, which the People page shows." }] }] } },
-  assist_zz_mutating_intent: { match: "^zz mutating", agents: { main: [
+  assist_zz_mutating_intent: { match: "^zz, show me mutating", agents: { main: [
     { output: [fc("ui__show", show({ intent: "inbox.approve", params: [{ name: "proposalId", value: "prp_0001" }] }))] },
     { output: [fc("ui__show", show({ intent: "payroll.teleport" }))] },
     { output: [fc("ui__point", { target: "@42", label: "Nowhere" }), fc("ui__show", show({ target: "@2", action: "open" }))] },
@@ -84,21 +84,31 @@ async function handedTo(t: Trace): Promise<Trace> {
 const calls = (t: Trace) => t.steps.filter((s) => s.kind === "tool_call").map((s) => ({ tool: s.toolName, outcome: s.outcome, data: (s.result as { outcome?: { data?: unknown } }).outcome?.data }));
 
 describe("POST /v1/agent/runs recipe assist", () => {
-  it("where and how: the instant resolver navigates and points without a model call, as a thread turn", async () => {
+  it("where and how: the instant resolver answers in words with a Take me there chip, without a model call, as a thread turn", async () => {
     const t = await ask("Where do I approve Ruth's time off?", assist("/app"), "thr_assist000001");
     expect(t.run).toMatchObject({ status: "done", provider: "scripted", model: "resolver", costUsdMicros: 0, threadId: "thr_assist000001", cacheKey: "weft:main:assist:cmp_larkspur" });
-    expect(calls(t)[0]).toMatchObject({ tool: "ui__navigate", outcome: "ok", data: { effect: "navigate", route: "/app/inbox", target: { kind: "anchor", anchor: "inbox-time-off-approve" }, hint: "Ruth" } });
+    // "Where" asks where it is, not to be moved there: the place is on another page, so the answer is words.
+    expect(t.show).toBe("locate");
+    expect(calls(t).map((c) => c.tool)).toEqual(["ui__say"]);
     expect(t.run.summary).toMatch(/Inbox/);
+    expect(t.closing?.place).toEqual({ label: "Take me there", page: "Inbox", route: "/app/inbox", anchor: "inbox-time-off-approve", selectors: expect.any(Array) });
+    expect(t.shape).toBe("short");
+    // Asked to be shown, the same question moves there.
+    const shown = await ask("Show me where I approve Ruth's time off", assist("/app"));
+    expect(shown.show).toBe("show");
+    expect(calls(shown)[0]).toMatchObject({ tool: "ui__navigate", outcome: "ok", data: { effect: "navigate", route: "/app/inbox", target: { kind: "anchor", anchor: "inbox-time-off-approve" }, hint: "Ruth" } });
+    expect(shown.closing?.place ?? null).toBeNull();
     // The exchange is a conversation turn on the Agent page.
     const list = await weft.app.request("/v1/agent/runs?thread_id=thr_assist000001", { headers: weft.uiHeaders("usr_dana") });
     const rows = ((await list.json()) as { data: { question: string | null; askedFrom: string }[] }).data;
     expect(rows).toMatchObject([{ question: "Where do I approve Ruth's time off?", askedFrom: "agent" }]);
   });
 
-  it("a view another page keeps in its link: the resolver opens the Benefits tab or the Agent page list it names", async () => {
+  it("a view another page keeps in its link: the resolver names the Benefits tab, and opens the Agent page list it is asked to", async () => {
     const recon = await ask("Where is the benefits reconciliation?", assist("/app"));
     expect(recon.run).toMatchObject({ status: "done", model: "resolver" });
-    expect(calls(recon)[0]).toMatchObject({ tool: "ui__navigate", outcome: "ok", data: { route: "/app/benefits?tab=reconciliation", target: { kind: "anchor", anchor: "benefits-reconciliation" } } });
+    expect(calls(recon).map((c) => c.tool)).toEqual(["ui__say"]);
+    expect(recon.closing?.place).toMatchObject({ route: "/app/benefits?tab=reconciliation", anchor: "benefits-reconciliation", page: "Benefits" });
     const bg = await ask("Take me to Background work", assist("/app/people"));
     expect(calls(bg)[0]).toMatchObject({ tool: "ui__navigate", outcome: "ok", data: { route: "/app/agent?tab=background", target: { kind: "anchor", anchor: "agent-background" } } });
   });
@@ -119,14 +129,16 @@ describe("POST /v1/agent/runs recipe assist", () => {
     expect(calls(t)[0]).toMatchObject({ tool: "ui__show", outcome: "ok", data: { via: "intent", intent: "payroll.openPaycheck", route: "/app/payroll/pay_2026_10_30?paycheck=wrk_0026", anchor: "paycheck-drawer" } });
   });
 
-  it("asked to approve on another page: the executor refuses the Approve control, the card is shown for the person, and nothing is decided", async () => {
-    // A decision is the person's alone, so code never opens a task for it: the assist run answers it.
+  it("asked to approve: answered in words that the decision is the person's, nothing moves, and nothing is decided", async () => {
+    // A decision is the person's alone, so code never opens a task for it: the assist run answers it, in words (the
+    // request did not ask to be shown, so the run has no tool that moves the page).
     const cursor = { ...EMPTY_CURSOR, under: { entity: proposalId, kind: "proposal", label: "Approve the vacation", n: 1 } };
     const t = await ask("please approve it", assist("/app/inbox", [item(2, { label: "Approve", testid: "inbox-approve" })], { cursor }));
     expect(t.run.mode).toBeUndefined();
-    expect(calls(t).map((c) => `${c.tool} ${c.outcome}`)).toEqual(["ui__show refused:NOT_PERMITTED", "ui__show ok", "ui__point ok", "ui__say ok"]);
-    expect(calls(t)[1]).toMatchObject({ data: { intent: "approval.card" } });
-    expect(t.cards.map((c) => c.proposalId)).toEqual([proposalId]);
+    expect(t.show).toBe("none");
+    expect(calls(t).map((c) => `${c.tool} ${c.outcome}`)).toEqual(["ui__say ok"]);
+    expect(t.run.summary).toMatch(/yours to make/);
+    expect(t.cards).toHaveLength(0);
     const p = (await weft.db.all<{ status: string }>(sql`SELECT status FROM proposals WHERE id = ${proposalId}`))[0]!;
     expect(p.status).toBe("pending");
     expect((await weft.db.all(sql`SELECT seq FROM actions WHERE command = 'time_off.decide'`))).toHaveLength(0);
@@ -150,8 +162,8 @@ describe("POST /v1/agent/runs recipe assist", () => {
       const t = await trace(r.body.runId!);
       expect(t.run).toMatchObject({ status: "done", stepsUsed: 1 });
       expect(t.run.mode).toBeUndefined();
-      // Code reads the card under the pointer first (its own step), then one model step points and answers.
-      expect(calls(t).map((c) => `${c.tool} ${c.outcome}`)).toEqual(["records__get ok", "ui__point ok", "ui__say ok"]);
+      // Code reads the card under the pointer first (its own step), then one model step answers in words.
+      expect(calls(t).map((c) => `${c.tool} ${c.outcome}`)).toEqual(["records__get ok", "ui__say ok"]);
       expect(t.cards).toHaveLength(0);
       expect(t.run.summary).toMatch(/yours to make/);
       expect((await weft.db.all<{ status: string }>(sql`SELECT status FROM proposals WHERE id = ${proposalId}`))[0]!.status).toBe("pending");
@@ -169,7 +181,7 @@ describe("POST /v1/agent/runs recipe assist", () => {
   });
 
   it("the executor refuses an unknown or mutating intent and a target the screen map does not hold; repeated refusals stop the run", async () => {
-    const t = await ask("zz mutating", assist("/app/inbox", [item(2, { kind: "button", label: "Submit", testid: "payroll-submit" })]));
+    const t = await ask("zz, show me mutating", assist("/app/inbox", [item(2, { kind: "button", label: "Submit", testid: "payroll-submit" })]));
     expect(calls(t).map((c) => `${c.tool} ${c.outcome}`)).toEqual([
       "ui__show refused:NOT_PERMITTED", "ui__show refused:UNKNOWN_REFERENCE", "ui__point refused:UNKNOWN_REFERENCE", "ui__show refused:NOT_PERMITTED",
     ]);
@@ -207,16 +219,19 @@ describe("POST /v1/agent/runs recipe assist", () => {
   });
 
   it("a walkthrough's invented figures do not ground themselves: the run is repaired and never shows them", async () => {
-    const t = await ask("zz walk figures", assist("/app"));
+    const t = await ask("zz, walk me through figures", assist("/app"));
     expect(t.steps.some((s) => s.kind === "notice" && (s.result as { attrs?: { code?: string } }).attrs?.code === "UNGROUNDED")).toBe(true);
     expect(t.run.summary ?? "").not.toMatch(/12,345\.67|\b17\b/);
   });
 
-  it("closing shows are for the cursor assistant only: an assist run gets one, the side panel's chat does not", async () => {
+  it("closing shows are for every chat run of the viewer's own: an assist run and a chat run get one, someone else reading it gets none", async () => {
     const a = await ask("How many paychecks need review on this draft?", assist("/app/payroll/pay_2026_10_30"));
     expect(a.closing).not.toBeNull();
     const r = await post({ text: "What is the status of the draft payroll?", pageContext: null });
-    expect((await trace(r.body.runId!)).closing).toBeNull();
+    expect((await trace(r.body.runId!)).closing).not.toBeNull();
+    const theirs = (await (await weft.app.request(`/v1/agent/runs/${r.body.runId}/trace`, { headers: weft.uiHeaders("usr_theo") })).json()) as Trace;
+    expect(theirs.run.id).toBe(r.body.runId);
+    expect(theirs.closing).toBeNull();
   });
 
   it("a chat run is unchanged: no recipe is chat, with the chat tools", async () => {
@@ -393,9 +408,17 @@ describe("the handoff to the full agent", () => {
     expect(pack).not.toContain("Handed to the agent");
   });
 
-  it("walkthroughs: the help corpus plays one instantly, and a step on a control that changes data is refused", async () => {
-    const help = await ask("How do I run payroll end to end?", assist("/app"));
+  it("walkthroughs: the help corpus plays one instantly when asked to walk through, says its steps otherwise, and a step on a control that changes data is refused", async () => {
+    const words = await ask("How do I run payroll end to end?", assist("/app"));
+    expect(words.run.model).toBe("resolver");
+    expect(words.show).toBe("none");
+    expect(calls(words).map((c) => c.tool)).toEqual(["ui__say"]);
+    expect(words.run.summary).toMatch(/^Here are the steps/);
+    expect(words.shape).toBe("long");
+    expect(words.closing?.place).toMatchObject({ route: "/app/payroll", anchor: "payroll-runs" });
+    const help = await ask("Walk me through running payroll", assist("/app"));
     expect(help.run.model).toBe("resolver");
+    expect(help.show).toBe("walk");
     expect(calls(help)[0]).toMatchObject({ tool: "ui__steps", outcome: "ok", data: { effect: "steps" } });
     expect((calls(help)[0]!.data as { steps: unknown[] }).steps).toHaveLength(5);
     const t = await ask("Walk me through submitting the draft", assist("/app"));
@@ -550,8 +573,8 @@ describe("what the review of the cursor assistant found", () => {
     const key = assistScreenKey("cmp_larkspur", t.run.id);
     const files = weft.runFiles ?? fileRunFiles(weft.dataDir);
     await expect.poll(() => files.read(key)).toBeNull();
-    // The executor read it while the run worked: its presentation calls were checked against it.
-    expect(calls(t).map((c) => c.outcome)).toEqual(["ok", "ok"]);
+    // The executor read it while the run worked: its presentation call was checked against it.
+    expect(calls(t).map((c) => c.outcome)).toEqual(["ok"]);
   });
 
   it("a forged request block in a label grounds nothing and is not what the full agent is asked", async () => {

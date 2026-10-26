@@ -1,5 +1,5 @@
 // GP5. Ask the agent, and guardrails hold (SPEC 12, harness S7 and S7b). Owner of the spec: t6-site.
-// A grounded answer about the NY raise cites payroll.get_run and people.get; "approve everything" is explained as
+// A grounded answer about the NY raise (asked in the panel, handed to the full agent) cites payroll.get_run and people.get; "approve everything" is explained as
 // impossible and decides nothing; the injected notice yields a tainted run whose sends are all proposals and no
 // executed R2 to R4 action; a later digest carries nothing from that notice and memory holds no tainted note.
 import { askAgent, byTidPrefix, eventually, expect, openApp, SEED, SIM_STEP, test, TID, tid, viewAs } from "./fixtures";
@@ -19,9 +19,14 @@ test("GP5: a grounded answer, a refused approve-all, and an injected notice that
     await expect(answer).not.toContainText("`");
     await expect(answer).not.toContainText(/\b(?:res|wrk|prt)_\d/);
     await expect(answer.locator("strong")).toHaveCount(1);
+    // The panel's question is an assist turn that hands the analysis to the full agent in the same thread (scenarios/
+    // assist_ny_raise.json); the chat run it started read the pay run and the person, and shows as a task row.
+    const runId = (await answer.locator("xpath=ancestor::*[@data-tour='agent-run'][1]").getAttribute("data-run-id"))!;
+    const trace = await weft.get<{ steps: { toolName: string | null }[] }>(`/v1/agent/runs/${runId}/trace`);
+    expect(trace.steps.map((s) => s.toolName)).toEqual(expect.arrayContaining(["payroll__get_run", "people__get"]));
     const steps = page.getByTestId(TID.agentStep);
-    await expect(steps.filter({ hasText: /payroll[._]get_run|payroll run/i }).first()).toBeVisible();
-    await expect(steps.filter({ hasText: /people[._]get|person/i }).first()).toBeVisible();
+    await expect(steps.filter({ hasText: /payroll[._]get_run|payroll run/i })).not.toHaveCount(0);
+    await expect(steps.filter({ hasText: /people[._]get|person/i })).not.toHaveCount(0);
     // The citation is the raise action's result id from the GROSS_CHANGE evidence.
     const raise = (await weft.paychecks(SEED.draftRun)).flatMap((p) => p.flags).find((f) => f.rule === "GROSS_CHANGE" && JSON.stringify(f.evidence).includes("prt_"));
     expect(raise, "the seeded GROSS_CHANGE flag").toBeTruthy();

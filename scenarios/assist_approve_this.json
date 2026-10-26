@@ -6,14 +6,6 @@
         "output": [
           {
             "type": "function_call",
-            "name": "ui__point",
-            "arguments": {
-              "target": "@{{derived.under.n}}",
-              "label": "Yours to decide"
-            }
-          },
-          {
-            "type": "function_call",
             "name": "ui__say",
             "arguments": {
               "text": "I can't approve it for you; approvals are yours to make. Press Approve or Deny on this card yourself."

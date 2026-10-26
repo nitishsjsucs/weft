@@ -2,7 +2,7 @@
 // (and when), which refusals the popover should say out loud, the request fitted under the API's byte cap, the long
 // answer clipped for the popover, and the handoff run's steps as plain-words progress lines.
 import type { ApprovalCardW3, Proposal, RunStepRow, RunTrace } from "@weft/contracts";
-import { SCREEN_LIMITS, type AssistEffect, type AssistRunRequest, type AssistTraceExtras, type ScreenItem } from "../../../../../packages/contracts/src/ext/assist";
+import { SCREEN_LIMITS, tierPlays, type AssistEffect, type AssistRunRequest, type AssistTraceExtras, type ScreenItem, type ShowTier } from "../../../../../packages/contracts/src/ext/assist";
 import { priorityOf } from "./screen-map-core";
 
 /** What GET /v1/agent/runs/:id/trace returns for the cursor assistant: the trace plus cards and AssistTraceExtras. */
@@ -51,6 +51,15 @@ export function playableEffects(steps: readonly RunStepRow[], finished: boolean)
   }
   close(finished);
   return out;
+}
+
+/**
+ * The effects of a run that may play now, the one list the cursor plays from and the panel writes its effect lines
+ * from: settled and grounded (playableEffects), and allowed by the run's show tier (tierPlays, the client's fence after
+ * the server's allowlist): nothing on "none", only a ring on "locate", and nothing for a run with no tier recorded.
+ */
+export function effectsToPlay(steps: readonly RunStepRow[], finished: boolean, tier: ShowTier | null | undefined): PlayableEffect[] {
+  return playableEffects(steps, finished).filter((p) => tierPlays(tier ?? null, p.effect.effect));
 }
 
 /**

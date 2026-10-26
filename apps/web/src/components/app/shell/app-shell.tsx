@@ -1,6 +1,10 @@
 "use client";
 import { useAppPathname } from "@/lib/pathname";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { TID } from "@weft/contracts";
+import { AGENT_PAGE_TID } from "../../../../../../packages/contracts/src/ext/agent-page";
+import { isPanelHotkey, panelHotkeyTarget } from "../../assist/conversation-core";
+import { CONVERSATION_COPY } from "../../assist/copy";
 import { cn } from "@weft/ui";
 import { AgentProvider, useAgent } from "../agent-context";
 import { AgentPanel } from "../agent/agent-panel";
@@ -13,6 +17,7 @@ import { HOSTED } from "@/lib/hosted/flags";
 import { HostedBanner } from "../../hosted/hosted-banner";
 import { TourShellBridge } from "../../tour/shell-bridge";
 import { CursorAssistant } from "../../assist/assistant";
+import { AssistProvider } from "../../assist/bridge";
 
 function useMedia(q: string): boolean {
   const [m, setM] = useState(false);
@@ -31,6 +36,7 @@ function Frame({ children }: { children: ReactNode }) {
   const pathname = useAppPathname();
   const desktop = useMedia("(min-width: 80rem)");
   const laptop = useMedia("(min-width: 64rem)");
+  const phone = useMedia("(max-width: 39.99rem)");
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
   const [search, setSearch] = useState(false);
@@ -46,7 +52,9 @@ function Frame({ children }: { children: ReactNode }) {
     else if (prefLoaded && desktop) agent.setOpen(readPref());
   }, [onAgentPage]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setMobileNav(false); }, [pathname]);
-  useEffect(() => { if (prefLoaded && !onAgentPage) try { window.localStorage.setItem("weft.agentOpen", agent.open ? "1" : "0"); } catch { /* blocked */ } }, [agent.open, prefLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Only the person's own toggle is their preference: a panel an answer opened (autoOpen) leaves it as it was.
+  useEffect(() => { if (prefLoaded && !onAgentPage && !agent.autoOpen) try { window.localStorage.setItem("weft.agentOpen", agent.open ? "1" : "0"); } catch { /* blocked */ } }, [agent.open, prefLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
+  usePanelHotkey(onAgentPage);
 
   const showSidebar = laptop && !sidebarHidden;
   const dockAgent = desktop && agent.open;
@@ -67,9 +75,10 @@ function Frame({ children }: { children: ReactNode }) {
       </div>
       {dockAgent ? <AgentPanel id={AGENT_PANEL_ID} className="min-h-0" /> : null}
       {!desktop && agent.open ? (
-        <div className="fixed inset-0 z-40 flex justify-end bg-black/20" onClick={(e) => { if (e.target === e.currentTarget) agent.setOpen(false); }}>
-          <AgentPanel id={AGENT_PANEL_ID} overlay className="w-full max-w-[var(--app-agent-w)] shadow-[var(--shadow-modal)]" />
-        </div>
+        <PanelOverlay onClose={() => agent.setOpen(false)}>
+          {/* On a phone the overlay is the whole screen (the conversation spec 9). */}
+          <AgentPanel id={AGENT_PANEL_ID} overlay phone={phone} className="w-full max-w-[var(--app-agent-w)] shadow-[var(--shadow-modal)] max-mobile:max-w-none" />
+        </PanelOverlay>
       ) : null}
       {!laptop && mobileNav ? (
         <div className="fixed inset-0 z-40 bg-black/20" onClick={(e) => { if (e.target === e.currentTarget) setMobileNav(false); }}>
@@ -84,6 +93,104 @@ function Frame({ children }: { children: ReactNode }) {
   );
 }
 
+const FOCUSABLE = "a[href],button:not([disabled]),textarea:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex='-1'])";
+/**
+ * The panel over the page (below 1280 px): a modal dialog. Escape closes it (after the panel's own layers: listening is
+ * cancelled first), Tab stays inside it while it is open, and focus goes back to what had it before (or the top bar's
+ * panel toggle) when it closes. A press on the backdrop closes it too.
+ */
+function PanelOverlay({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const before = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const el = box.current;
+    const a = document.activeElement;
+    before.current = a instanceof HTMLElement && a !== document.body && !el?.contains(a) ? a : null;
+    return () => {
+      // Only when focus was in the overlay (or fell to the page body as it went): a field the person moved to keeps it.
+      const now = document.activeElement;
+      if (now && now !== document.body && !el?.contains(now) && now.isConnected) return;
+      requestAnimationFrame(() => {
+        const back = before.current?.isConnected ? before.current : document.querySelector<HTMLElement>(`[aria-controls="${AGENT_PANEL_ID}"]`);
+        back?.focus({ preventScroll: true });
+      });
+    };
+  }, []);
+  return (
+    <div ref={box} role="dialog" aria-modal="true" aria-label={CONVERSATION_COPY.panelTitle} className="fixed inset-0 z-40 flex justify-end bg-black/20"
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); onClose(); return; }
+        if (e.key !== "Tab") return;
+        const items = [...(box.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].filter((el) => el.offsetParent !== null || el === document.activeElement);
+        if (!items.length) return;
+        const first = items[0]!;
+        const last = items[items.length - 1]!;
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }}>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * Ctrl or Cmd Shift J moves focus between the page and the panel, opening the panel when it is closed (the person's
+ * own open, so it is saved as their preference). From the page it goes to the newest turn's heading when that answer is
+ * news (the panel has not had focus since it arrived: the card told a screen reader "Press Ctrl or Cmd Shift J to read
+ * it"), else to the composer; from a turn's heading to the composer; from anywhere else in the panel back to the page.
+ * On the Agent page the page's own composer takes it.
+ */
+function usePanelHotkey(onAgentPage: boolean) {
+  const agent = useAgent();
+  const live = useRef({ agent, onAgentPage });
+  live.current = { agent, onAgentPage };
+  const back = useRef<HTMLElement | null>(null);
+  /** The newest turn when the panel last had focus: its answer is no longer news. */
+  const visited = useRef<string | null>(null);
+  useEffect(() => {
+    const latest = (): string | null => [...live.current.agent.thread].reverse().find((x) => x.kind === "run" && x.runId && !x.background)?.runId ?? null;
+    const headingOf = (panel: HTMLElement | null, runId: string | null) => (panel && runId ? panel.querySelector<HTMLElement>(`[data-turn-run~="${CSS.escape(runId)}"] [data-turn-heading]`) : null);
+    const onFocus = (e: FocusEvent) => {
+      const panel = document.getElementById(AGENT_PANEL_ID);
+      if (panel && e.target instanceof Node && panel.contains(e.target)) visited.current = latest();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (!isPanelHotkey(e)) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      const { agent: a, onAgentPage: page } = live.current;
+      const panel = document.getElementById(AGENT_PANEL_ID);
+      const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const composer = page ? `[data-testid="${AGENT_PAGE_TID.composer}"]` : `[data-testid="${TID.agentComposer}"]`;
+      const newest = page ? null : latest();
+      const target = panelHotkeyTarget({
+        inPanel: !!(panel && focused && panel.contains(focused)), onHeading: !!focused?.hasAttribute("data-turn-heading"),
+        // A closed panel's turns are not drawn yet: the heading is looked for once it opens.
+        latestRunId: newest, visitedRunId: visited.current, headingThere: !panel || !!headingOf(panel, newest),
+      });
+      if (target === "composer" && panel && focused && panel.contains(focused)) { document.querySelector<HTMLElement>(composer)?.focus({ preventScroll: true }); return; }
+      if (target === "back") {
+        // Back to what had focus on the page; with nothing to go back to, focus leaves the panel for the page body.
+        if (back.current?.isConnected) back.current.focus({ preventScroll: true });
+        else focused?.blur();
+        return;
+      }
+      back.current = focused && focused !== document.body ? focused : null;
+      if (!page && !a.open) a.setOpen(true);
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const heading = target === "heading" ? headingOf(document.getElementById(AGENT_PANEL_ID), newest) : null;
+        if (heading) { heading.scrollIntoView({ block: "start" }); heading.focus({ preventScroll: true }); return; }
+        document.querySelector<HTMLElement>(composer)?.focus({ preventScroll: true });
+      }));
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    document.addEventListener("focusin", onFocus);
+    return () => { window.removeEventListener("keydown", onKey, { capture: true }); document.removeEventListener("focusin", onFocus); };
+  }, []);
+}
+
 /** The full-page agent (/app/agent, any query). */
 export function isAgentPage(pathname: string): boolean {
   return pathname === "/app/agent";
@@ -94,5 +201,5 @@ function readPref(): boolean {
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
-  return <AgentProvider><BreadcrumbProvider><Frame>{children}</Frame></BreadcrumbProvider></AgentProvider>;
+  return <AgentProvider><AssistProvider><BreadcrumbProvider><Frame>{children}</Frame></BreadcrumbProvider></AssistProvider></AgentProvider>;
 }

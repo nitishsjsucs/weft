@@ -6,7 +6,7 @@
 // that read untrusted content shows the Inbox's warning and is not approvable from the card: approve it in the Inbox,
 // where the full content is on screen (Deny stays, since denying never executes anything).
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Check, ExternalLink, ShieldAlert, X } from "lucide-react";
 import { formatCents, W3_CHAT_TID, type ApprovalCardW3, type DecisionResult, type ProposalStatus, type RiskClass } from "@weft/contracts";
 import { Button } from "@weft/ui/components";
@@ -44,16 +44,25 @@ export function ApprovalCard({ card, status, taintedBy = null, known = true, com
   const live: ProposalStatus = (result?.ok ? result.proposal.status : undefined) ?? status ?? (card.status === "approved" ? "approved" : card.status);
   const pending = live === "pending";
   const outcome = OUTCOME[live];
+  const box = useRef<HTMLDivElement>(null);
   async function decide(d: "approve" | "deny") {
     const r = await m.run(d);
-    if (r) { setResult(r); onDecided?.(r); }
+    if (r) {
+      setResult(r);
+      onDecided?.(r);
+      // Approve and Deny go once it is decided: focus stays on the card (its outcome line is announced), not the page body.
+      requestAnimationFrame(() => {
+        const a = document.activeElement;
+        if (box.current && (!a || a === document.body || box.current.contains(a))) box.current.focus({ preventScroll: true });
+      });
+    }
   }
   const refusal = result && !result.ok ? result : null;
   // A row that changes nothing a person decides on ("not scheduled" to "not paid") is left out.
   const fields = card.fields.map((f) => cardField(f.label, f.value)).filter((c) => { const p = splitChange(c.value); return !(p && idleMoneyRow(p[0], p[1].replace(/^(?:to|→) /, ""))); });
 
   return (
-    <div data-testid={W3_CHAT_TID.card(card.proposalId)} data-status={live} className={cn("flex flex-col gap-2 rounded-xl border border-gray-a4 bg-card p-3 shadow-[var(--shadow-xs)]", compact && "p-2.5")}>
+    <div ref={box} tabIndex={-1} data-testid={W3_CHAT_TID.card(card.proposalId)} data-status={live} className={cn("flex flex-col gap-2 rounded-xl border border-gray-a4 bg-card p-3 shadow-[var(--shadow-xs)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--blue-9)]", compact && "p-2.5")}>
       <div className="flex flex-wrap items-center gap-1.5">
         <span data-tour="proposal-risk" className="inline-flex"><RiskChip risk={card.risk as RiskClass} /></span>
         {/* A return or a decline moves nothing: no "$0.00" chip beside the amount the headline names. */}
@@ -83,7 +92,8 @@ export function ApprovalCard({ card, status, taintedBy = null, known = true, com
           ))}
         </dl>
       ) : null}
-      {outcome ? <p className={cn("text-1 font-medium", outcome.tone)}>{outcome.text}</p> : null}
+      {/* Mounted before the decision, so "Approved" or "Denied" is announced when it is written. */}
+      <p role="status" aria-live="polite" data-card-outcome="" className={cn("text-1 font-medium", outcome ? outcome.tone : "sr-only")}>{outcome?.text ?? ""}</p>
       {refusal ? <p role="alert" title={refusal.code} className="text-1 text-red-11">{refusal.message}</p> : null}
       {m.error ? <p role="alert" className="text-1 text-red-11">{errorText(m.error)}</p> : null}
       <div className="flex flex-wrap items-center gap-1.5">

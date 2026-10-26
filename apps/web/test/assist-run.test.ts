@@ -137,6 +137,21 @@ describe("fitAssistRequest", () => {
     expect(fitAssistRequest(r, 200)).toBeNull();
     expect(bodyBytes(req(items))).toBeLessThan(SCREEN_LIMITS.bodyBytes);
   });
+  it("fits the body that is posted: where it was asked and whether it was spoken are measured with it", () => {
+    // A heavy page (a long People list): screen items until the body is over the cap.
+    const items = Array.from({ length: 400 }, (_, i) => item(i, { label: `Person ${i} `.padEnd(60, "x") }));
+    const r: AssistRunRequest = { ...req(items), source: "cursor", spoken: false };
+    expect(bodyBytes(r)).toBeGreaterThan(SCREEN_LIMITS.bodyBytes);
+    const out = fitAssistRequest(r)!;
+    expect(out.source).toBe("cursor");
+    expect(out.spoken).toBe(false);
+    expect(bodyBytes(out)).toBeLessThanOrEqual(SCREEN_LIMITS.bodyBytes);
+    // The client posts exactly the fitted body: nothing is spread onto it after the fit.
+    const assistant = readFileSync(fileURLToPath(new URL("../src/components/assist/assistant.tsx", import.meta.url)), "utf8");
+    const build = assistant.slice(assistant.indexOf("const buildRequest = "), assistant.indexOf("const threadFor = "));
+    expect(build).toMatch(/fitAssistRequest\(\{ text: q, pageContext: path, threadId, recipe: "assist", source: opts\.source, spoken: opts\.spoken, assist:/);
+    expect(build).toContain("return { req, registry: read.registry");
+  });
 });
 
 describe("clipAnswer", () => {

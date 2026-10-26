@@ -9,8 +9,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SimClock, ToolOutcome } from "@weft/contracts";
 import { agentRuns as agentRunsTable, closeDb, migrate, openDb, runSteps as runStepsTable, type Db } from "@weft/db";
-import { ASSIST_TOOLS, EMPTY_CURSOR, type AssistInput, type ScreenItem } from "../../contracts/src/ext/assist";
-import { assistPack, assistUntrustedSource, createAgentRuntime, createSpendLedger, frozenPrompt, readsAsChange, resolveAssist, scriptedProvider, type ChatContextSource, type Script, type WeftAgentRuntime } from "../src/index";
+import { ASSIST_COPY, ASSIST_TIER_TOOLS, ASSIST_TOOLS, EMPTY_CURSOR, type AssistInput, type ScreenItem, type ShowTier } from "../../contracts/src/ext/assist";
+import { approxTokens, ASSIST_BUDGET_TOKENS, assistPack, assistUntrustedSource, createAgentRuntime, earlierConversationBlock, createSpendLedger, frozenPrompt, readsAsChange, resolveAssist as resolveAssistAt, scriptedProvider, type ChatContextSource, type Script, type WeftAgentRuntime } from "../src/index";
 import { check, runEvidence } from "@weft/grounding";
 import { presentationText, SAY_HELD, SAY_NOT_SHOWN } from "../src/loop";
 import { createFakeExecutor, type FakeExecutor } from "./fake-executor";
@@ -40,7 +40,8 @@ describe("the assist context pack", () => {
     expect(text).toContain("any page: people.open(workerId)");
     expect(text).not.toContain("no.such");
     expect(text).toContain('under: [2] paycheck "Lena Brooks" pay_2026_10_30:wrk_0026');
-    expect(text).toContain('<derived>{"intents":["tab.select"],"route":"/app/payroll/pay_2026_10_30","selected":null,"tab":null,"under":{"entity":"pay_2026_10_30:wrk_0026","kind":"paycheck","n":2}}</derived>');
+    expect(text).toContain('<derived>{"intents":["tab.select"],"route":"/app/payroll/pay_2026_10_30","selected":null,"show":"none","tab":null,"under":{"entity":"pay_2026_10_30:wrk_0026","kind":"paycheck","n":2}}</derived>');
+    expect(text).toContain("<show_tier>show: none. The person did not ask to be shown");
     expect(text).toContain("pyc_0026 workerName=Lena Brooks status=needs_review");
     expect(text).toContain("- 12s ago navigate: Payroll");
     expect(text).toContain("<request>Where is the needs review section?</request>");
@@ -85,6 +86,26 @@ describe("the assist context pack", () => {
     expect(text.indexOf("<earlier_conversation")).toBeLessThan(text.indexOf("<request>"));
   });
 
+  it("counts the earlier turns in its budget: a page full of records and five long earlier turns stay within it", () => {
+    const records = Array.from({ length: 6 }, (_, s) => ({
+      source: `/v1/source_${s}`, count: 400,
+      rows: Array.from({ length: 10 }, (_, r) => ({ id: `wrk_${String(s * 10 + r).padStart(4, "0")}`, fields: Array.from({ length: 6 }, (_, f) => ({ name: `field${f}`, value: "v".repeat(60) })) })),
+    }));
+    const trail = Array.from({ length: 12 }, (_, i) => ({ kind: "navigate" as const, label: `Page ${i} ${"t".repeat(60)}`, route: "/app/people", agoS: i * 10 }));
+    const earlier = earlierConversationBlock(Array.from({ length: 5 }, (_, i) => ({ question: `Question ${i} ${"q".repeat(300)}`, answer: `Answer ${i} ${"a".repeat(900)}` })));
+    const request = "And what about the September run?";
+    const base = { nonce: "n", now: clock.now(), actingFor: "x", grants: {}, request, assist: { ...input({ route: "/app/people", title: "People" }), records, trail } };
+    const alone = assistPack(base);
+    const followUp = assistPack({ ...base, earlier });
+    expect(approxTokens(earlier)).toBeGreaterThan(800);
+    // On its own the page fills the budget; with the earlier turns, the records and trail give their room up.
+    expect(approxTokens(alone)).toBeGreaterThan(ASSIST_BUDGET_TOKENS * 0.8);
+    // Uncounted, the earlier turns would sit on top of a full page (about 1,000 tokens over).
+    expect(approxTokens(alone) + approxTokens(earlier)).toBeGreaterThan(ASSIST_BUDGET_TOKENS + approxTokens(request));
+    expect(approxTokens(followUp)).toBeLessThanOrEqual(ASSIST_BUDGET_TOKENS + approxTokens(request));
+    expect(followUp).toContain(earlier);
+  });
+
   it("stays within the screen map budget however large the page", () => {
     const items = Array.from({ length: 80 }, (_, i) => item(i + 1, { kind: "row", label: "x".repeat(60), entity: `wrk_${String(i).padStart(4, "0")}` }));
     const text = assistPack({ nonce: "n", now: clock.now(), actingFor: "x", grants: {}, request: "q", assist: input({ items }) });
@@ -105,6 +126,8 @@ describe("the assist context pack", () => {
 });
 
 describe("the instant resolver", () => {
+  // The matching itself, under the "show" tier (the person asked to be shown); the tiers are pinned below.
+  const resolveAssist = (q: string, i: AssistInput, o: Parameters<typeof resolveAssistAt>[2] = {}) => resolveAssistAt(q, i, { show: "show", ...o });
   it("answers where and how questions from the help corpus: navigate there, then point", () => {
     const r = resolveAssist("Where do I approve Ruth's time off?", input());
     expect(r).toMatchObject({ via: "help", id: "approve-time-off" });
@@ -328,14 +351,130 @@ const SCRIPTS: Record<string, Script> = {
   chat_catch_all: { match: ".", agents: { main: [{ output: [{ type: "text", text: "Chat answered." }] }] } },
 };
 
-async function ask(rt: WeftAgentRuntime, text: string, a: AssistInput = input()) {
+/** An assist run as the API starts it: with the show tier it read. These grounding tests run with every tool ("show"). */
+async function ask(rt: WeftAgentRuntime, text: string, a: AssistInput = input(), show: ShowTier | null = "show") {
   const h = handle();
-  await rt.startChat(h, { text, recipe: "assist", pageContext: null, assist: a });
+  await rt.startChat(h, { text, recipe: "assist", pageContext: null, assist: a, ...(show ? { show } : {}) });
   const row = await rt.settled(h.runId);
   return { row, steps: await rt.store.steps(h.runId), h };
 }
 
 const marks = (steps: { kind: string; stage: string; result: unknown }[]) => steps.filter((s) => s.kind === "verify" && s.stage === "post").map((s) => (s.result as { presentation?: string }).presentation);
+
+describe("show only when asked: the resolver by tier (the conversation spec 3.4)", () => {
+  it("none: a where or how answer is words with the place for a Take me there chip, never a move", () => {
+    const r = resolveAssistAt("How do I request time off?", input());
+    expect(r).toMatchObject({ via: "help", id: "request-time-off", calls: [{ name: "ui__say" }], place: { route: "/app/time-off", anchor: "time-off-requests" } });
+    expect(r!.calls).toHaveLength(1);
+    // On this page too: named in words, not pointed at.
+    const here = resolveAssistAt("How do I change Tax rates?", input({ route: "/app/compliance" }), { show: "none" });
+    expect(here!.calls.map((c) => c.name)).toEqual(["ui__say"]);
+    expect(here!.place).toBeUndefined();
+    // A page it names: in words, with the page as the place.
+    expect(resolveAssistAt("How do I find the contractors page?", input())).toMatchObject({ via: "nav", calls: [{ name: "ui__say", args: { text: "Contractors is in the sidebar." } }], place: { route: "/app/contractors" } });
+    expect(resolveAssistAt("Where is IT?", input(), { show: "none" })).toMatchObject({ via: "nav", calls: [{ name: "ui__say", args: { text: "IT is in the sidebar." } }], place: { route: "/app/it" } });
+  });
+
+  it("locate: points at what is on this page, and names a place elsewhere in words with its chip", () => {
+    const elsewhere = resolveAssistAt("Where is the audit log?", input());
+    expect(elsewhere).toMatchObject({ via: "help", id: "undo", place: { route: "/app/audit", anchor: "audit-chain", label: "Audit log" } });
+    expect(elsewhere!.calls.map((c) => c.name)).toEqual(["ui__say"]);
+    const here = resolveAssistAt("Where is the audit log?", input({ route: "/app/audit" }));
+    expect(here!.calls.map((c) => c.name)).toEqual(["ui__point", "ui__say"]);
+    expect(here!.place).toBeUndefined();
+    const label = resolveAssistAt("Where is run review now?", input({ route: "/app/payroll/pay_2026_10_30", items: [item(1, { label: "Run review now" })] }));
+    expect(label).toMatchObject({ via: "screen", calls: [{ name: "ui__point", args: { target: "@1" } }, { name: "ui__say" }] });
+    expect(resolveAssistAt("Where is IT?", input())).toMatchObject({ via: "nav", calls: [{ name: "ui__say", args: { text: "IT is in the sidebar." } }], place: { route: "/app/it", anchor: null } });
+  });
+
+  it("show opens the page and points; walk plays the walkthrough; a walkthrough nobody asked for is its steps in words", () => {
+    expect(resolveAssistAt("Take me to the contractors page", input())).toMatchObject({ via: "nav", calls: [{ name: "ui__navigate", args: { route: "/app/contractors" } }, { name: "ui__say" }] });
+    expect(resolveAssistAt("Show me where I approve Ruth's time off", input())!.calls[0]).toMatchObject({ name: "ui__navigate", args: { route: "/app/inbox" } });
+    expect(resolveAssistAt("Walk me through payroll", input())).toMatchObject({ via: "help", id: "run-payroll", calls: [{ name: "ui__steps" }, { name: "ui__say" }] });
+    const words = resolveAssistAt("How do I run payroll end to end?", input());
+    expect(words).toMatchObject({ via: "help", id: "run-payroll", calls: [{ name: "ui__say" }], place: { route: "/app/payroll" } });
+    const text = (words!.calls[0]!.args as { text: string }).text;
+    expect(text.split("\n")).toHaveLength(6);
+    expect(text.length).toBeLessThanOrEqual(600);
+    expect(text).toMatch(/^Here are the steps/);
+  });
+
+  it("a choice moves only under a tier that moves; a change is handed off under any tier", () => {
+    expect(resolveAssistAt("Lena Brooks (wrk_0026)", input(), { show: "show" })).toMatchObject({ via: "choice" });
+    expect(resolveAssistAt("Lena Brooks (wrk_0026)", input(), { show: "none", earlier: "Who is the account executive?" })).toBeNull();
+    expect(resolveAssistAt("Lena Brooks (wrk_0026)", input(), { show: "none", earlier: "Give the account executive a raise" })).toMatchObject({ via: "handoff" });
+    expect(resolveAssistAt("Give Lena a raise", input())).toMatchObject({ via: "handoff" });
+  });
+});
+
+describe("show only when asked: the run's tools are its tier's", () => {
+  const MOVER: Record<string, Script> = {
+    assist_mover: { match: "move it", agents: { main: [{ output: [fc("ui__navigate", { route: "/app/payroll" }), fc("ui__say", { text: "Here is payroll." })] }] } },
+    assist_pointer_only: { match: "ring it", agents: { main: [{ output: [fc("ui__point", { target: "@1", label: "Needs review" }), fc("ui__say", { text: "The flagged paychecks are here." })] }] } },
+    assist_words: { match: "say it", agents: { main: [{ output: [fc("ui__say", { text: "Payroll is in the sidebar." })] }] } },
+  };
+  const setupOf = (steps: { kind: string; result: unknown }[]) => steps.find((x) => x.kind === "context" && (x.result as { pack?: boolean })?.pack)!.result as { allowlist: string[]; show?: string; text: string };
+
+  it("named allowlists: none 12, locate 13, show and walk 16", () => {
+    expect(ASSIST_TIER_TOOLS.none).toHaveLength(12);
+    expect(ASSIST_TIER_TOOLS.locate).toHaveLength(13);
+    expect(ASSIST_TIER_TOOLS.show).toEqual([...ASSIST_TOOLS]);
+    expect(ASSIST_TIER_TOOLS.walk).toEqual([...ASSIST_TOOLS]);
+  });
+
+  it("a request that did not ask to be shown cannot move the page: the model's move is not offered and the request goes to the full agent", async () => {
+    const fake = executor();
+    const rt = runtime(fake, { ...SCRIPTS, ...MOVER });
+    const { row, steps } = await ask(rt, "please move it", input(), null);
+    const setup = setupOf(steps);
+    expect(setup.show).toBe("none");
+    expect(setup.allowlist).toEqual([...ASSIST_TIER_TOOLS.none]);
+    expect(setup.text).toContain('"show":"none"');
+    expect(fake.calls.some((c) => c.command === "ui.navigate")).toBe(false);
+    // With no handoff port here, the run ends with its own grounded words instead.
+    expect(row.status).toBe("done");
+    expect(row.summary).not.toBe("Here is payroll.");
+    await rt.idle();
+  });
+
+  it("the tier caps whatever allowlist the caller passes, and locate keeps the ring", async () => {
+    const fake = executor();
+    const rt = runtime(fake, { ...SCRIPTS, ...MOVER });
+    const h = handle();
+    await rt.startChat(h, { text: "ring it", recipe: "assist", pageContext: null, assist: input({ items: [item(1, { kind: "section", label: "Needs review" })] }), allowlist: [...ASSIST_TOOLS], show: "locate" });
+    const row = await rt.settled(h.runId);
+    const setup = setupOf(await rt.store.steps(h.runId));
+    expect(setup.allowlist).toEqual([...ASSIST_TIER_TOOLS.locate]);
+    expect(row).toMatchObject({ status: "done", summary: "The flagged paychecks are here." });
+    expect(fake.calls.map((c) => c.command)).toEqual(["ui.point", "ui.say"]);
+    // A run with every tool keeps them all.
+    const shown = await ask(rt, "move it");
+    expect(setupOf(shown.steps)).toMatchObject({ show: "show", allowlist: [...ASSIST_TOOLS] });
+    expect(shown.row.summary).toBe("Here is payroll.");
+    await rt.idle();
+  });
+
+  it("a words answer under none is one step", async () => {
+    const rt = runtime(executor(), { ...SCRIPTS, ...MOVER });
+    const { row } = await ask(rt, "say it", input(), "none");
+    expect(row).toMatchObject({ status: "done", stepsUsed: 1, summary: "Payroll is in the sidebar." });
+    await rt.idle();
+  });
+
+  it("a spoken decision the API refused is answered in code words, with no model call", async () => {
+    const fake = executor();
+    const rt = runtime(fake, SCRIPTS);
+    const h = handle();
+    await rt.startChat(h, { text: "approve it", recipe: "assist", pageContext: null, assist: input(), show: "none", codeAnswer: "voice_decision", asked: { source: "cursor", spoken: true } });
+    const row = await rt.settled(h.runId);
+    expect(row).toMatchObject({ status: "done", model: "resolver", costUsdMicros: 0, summary: ASSIST_COPY.voiceDecision });
+    const setup = setupOf(await rt.store.steps(h.runId)) as unknown as { asked: unknown; resolved: { via: string } };
+    expect(setup.asked).toEqual({ source: "cursor", spoken: true, route: "/app" });
+    expect(setup.resolved.via).toBe("voice");
+    expect(fake.proposals).toHaveLength(0);
+    await rt.idle();
+  });
+});
 
 describe("presentation words are grounded wherever they appear", () => {
   it("a read and an invented walkthrough in one batch: the batch is marked withheld, the plain line after it grounded", async () => {
@@ -655,7 +794,8 @@ describe("assist runs", () => {
       const rt = runtime(fake, SCRIPTS);
       const h = handle();
       fake.taint(h.runId, by);
-      await rt.startChat(h, { text, recipe: "assist", pageContext: null, assist: page });
+      // A pick with no earlier request in the thread is the person's own press: the API reads it as "show".
+      await rt.startChat(h, { text, recipe: "assist", pageContext: null, assist: page, show: "show" });
       const row = await rt.settled(h.runId);
       expect(row, by).toMatchObject({ status: "done", model: "resolver", summary });
       await rt.idle();

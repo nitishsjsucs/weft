@@ -5,7 +5,8 @@
 // each through the same validated intents and routes the presentation tools use; and an answer that ends in a
 // question while a read returned a few candidates offers them as choices, so the person picks one instead of typing.
 // Pure: the trace route calls it on read.
-import { ASSIST_ANCHORS, checkIntent, checkRoute, CLOSING_CHIPS, ENTITY_RE, fillSelectors, type AssistClosing, type ClosingChip } from "../../../contracts/src/ext/assist";
+import { answerForThread } from "../../../contracts/src/ext/agent-page";
+import { ASSIST_ANCHORS, checkIntent, checkRoute, CLOSING_CHIPS, ENTITY_RE, fillSelectors, readsShortText, type AssistClosing, type ClosingChip } from "../../../contracts/src/ext/assist";
 
 export { CLOSING_CHIPS, type AssistClosing, type ClosingChip };
 interface StepLike { kind: string; toolName?: string | null; outcome?: string | null; result?: unknown }
@@ -87,8 +88,11 @@ export function chipFor(id: string, label: string, opts: { hosted?: boolean } = 
 
 const outcomeOf = (s: StepLike) => (s.result as { outcome?: { ok?: boolean; status?: string; resultId?: string; data?: unknown } } | null)?.outcome;
 
-/** `here`: the records the person is already looking at (the one under the pointer, the page's own record): no chip. */
-export function closingShow(steps: readonly StepLike[], summary: string | null, opts: { hosted?: boolean; here?: ReadonlySet<string> } = {}): AssistClosing {
+/**
+ * `here`: the records the person is already looking at (the one under the pointer, the page's own record): no chip.
+ * `atPointer`: an assist run's own answer, which stays at the pointer when it is short.
+ */
+export function closingShow(steps: readonly StepLike[], summary: string | null, opts: { hosted?: boolean; here?: ReadonlySet<string>; atPointer?: boolean } = {}): AssistClosing {
   const reads = steps.filter((s) => s.kind === "tool_call" && !(s.toolName ?? "").startsWith("ui__") && outcomeOf(s)?.ok && outcomeOf(s)?.status === "done");
   const proposals = [...new Set(steps.flatMap((s) => (s.kind === "tool_call" && s.outcome?.startsWith("pending:") ? [s.outcome.slice("pending:".length)] : [])))].filter((p) => ENTITY_RE.test(p));
   const cited = new Set((summary ?? "").match(/\bres_[A-Za-z0-9_]+\b/g) ?? []);
@@ -106,7 +110,12 @@ export function closingShow(steps: readonly StepLike[], summary: string | null, 
   const word = (t: string) => new RegExp(`(?<![a-z0-9_])${t.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9_])`).test(said);
   const named = ([id, label]: [string, string]) => word(id) || (!FALLBACK.has(label) && label.length > 2 && word(label));
   const cands = sources.flatMap((s) => [...entitiesIn(outcomeOf(s)!.data)]);
-  for (const [id, label] of [...cands.filter(named), ...cands.filter((c) => !named(c))]) add(id, label);
+  // A short answer at the pointer (one paragraph of at most two sentences) is about the records it names. The rest of
+  // what its read returned (a pay run's flagged rows, a search's other matches) is offered only under a longer answer:
+  // as chips they would make a one-fact answer leave the pointer for the panel (measured on the live model, as.r6).
+  // The answer is read as the person reads it (answerForThread): a "(res_0041)" after the last full stop is no sentence.
+  const rest = opts.atPointer && readsShortText(answerForThread(summary)) ? [] : cands.filter((c) => !named(c));
+  for (const [id, label] of [...cands.filter(named), ...rest]) add(id, label);
   // A question with a few candidates from one read: the person picks one (people first, then any list).
   let choose: AssistClosing["choose"] = null;
   const text = (summary ?? "").trim();

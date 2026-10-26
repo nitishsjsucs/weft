@@ -82,7 +82,7 @@ test("GP26: the Agent page lists conversations and background work, threads a fo
     await expect(page.getByTestId(T.model)).toHaveText("openai gpt-5.6-luna (live)");
     await expect(page.getByTestId(T.cost)).toHaveText(/^\$\d/);
     await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toContainText("Which paychecks are flagged");
-    await expect(page.getByTestId(T.composerNote)).toContainText("A follow-up sees the last three turns");
+    await expect(page.getByTestId(T.composerNote)).toContainText("A follow-up sees the last five turns");
     await expect(page.getByTestId(T.composer)).toHaveAttribute("placeholder", "Ask a follow-up...");
   });
 

@@ -7,7 +7,7 @@
 // tainted by apps/api before it starts). The <derived> block repeats the code-read facts as JSON, as routine packs
 // do, for the scripted stand-in.
 import {
-  ASSIST_INTENTS, intentDef, screenTable, SCREEN_LIMITS, type AssistInput, type RecordSummary, type TrailEvent,
+  ASSIST_INTENTS, intentDef, screenTable, SCREEN_LIMITS, type AssistInput, type RecordSummary, type ShowTier, type TrailEvent,
 } from "../../../contracts/src/ext/assist";
 import { canonicalJson, escapeTagText } from "../canonical";
 import { approxTokens } from "../context";
@@ -30,7 +30,20 @@ export interface AssistPackInput {
    * only says how to read it.
    */
   pointer?: { id: string; outcome: unknown };
+  /**
+   * The request's show tier as code read it (contracts readsShowRequest): the <derived> block's `show` and the line
+   * that says which presentation tools the run has. Absent reads as "none".
+   */
+  show?: ShowTier;
 }
+
+/** What the run may do on the page, by its show tier, in the words the prompt's rule 1 refers to. */
+export const SHOW_LINES: Readonly<Record<ShowTier, string>> = {
+  none: "show: none. The person did not ask to be shown: answer in words with ui__say and name where things are; nothing on the page moves.",
+  locate: "show: locate. The person asked where something is: ui__point at it when it is on this page; otherwise say in words where it is.",
+  show: "show: show. The person asked to be shown: ui__navigate, ui__show and ui__point are yours, with ui__say in the same step.",
+  walk: "show: walk. The person asked to be walked through: ui__steps, with ui__say in the same step.",
+};
 
 /** The pack's hint for a question about what is under the pointer. */
 export const POINTER_HINT = "Read what is under the pointer with records__get, then answer with ui__say. Do not show what is already on the page.";
@@ -100,15 +113,17 @@ export function assistPack(p: AssistPackInput): string {
     `view: tab ${c.view.tab ?? "none"}${c.view.selected ? `, selected ${c.view.selected}` : ""}${c.view.filters.length ? `, filters ${c.view.filters.map((f) => `${f.name}=${f.value}`).join(" ")}` : ""}`,
     c.selection?.text.trim() ? "selection: the person selected text on the page (below, untrusted)" : null,
   ].filter(Boolean).map((l) => escapeTagText(l!)).join("\n");
+  const show: ShowTier = p.show ?? "none";
   const derived = {
     route: s.route, tab: s.tab, under: c.under ? { entity: c.under.entity, kind: c.under.kind, n: c.under.n ?? null } : null,
-    selected: c.view.selected, intents: s.intents.filter((id) => !!intentDef(id)),
+    selected: c.view.selected, intents: s.intents.filter((id) => !!intentDef(id)), show,
   };
   const head = [
     `now: ${p.now}`,
     `acting_for: ${p.actingFor}`,
     `grants: ${grants}`,
-    `page: ${escapeTagText(s.route)} | ${escapeTagText(s.title)}${s.tab ? ` | tab ${escapeTagText(s.tab)}` : ""} | window ${s.viewport[0]}x${s.viewport[1]}`,
+    // One line: a title or tab the client sent can never start a head line of its own ("page:", "acting_for:").
+    `page: ${escapeTagText(s.route)} | ${escapeTagText(s.title.replace(/\s+/g, " "))}${s.tab ? ` | tab ${escapeTagText(s.tab.replace(/\s+/g, " "))}` : ""} | window ${s.viewport[0]}x${s.viewport[1]}`,
   ].join("\n");
   // Every line is escaped like the other blocks: a label, a state or an anchor the client sent can never close
   // <screen> or forge a <request> (harness 6.3). The derived JSON keeps its brackets
@@ -119,9 +134,10 @@ export function assistPack(p: AssistPackInput): string {
   const pointer = p.pointer
     ? `<pointer_record id="${escapeTagText(p.pointer.id)}">\n${POINTER_READ_HINT}\n${jsonInTag(p.pointer.outcome)}\n</pointer_record>`
     : c.under ? `<pointer_hint>${POINTER_HINT}</pointer_hint>` : "";
-  const fixed = [head, screen, intents, `<cursor>\n${cursor}\n</cursor>`, `<derived>${jsonInTag(derived)}</derived>`, pointer].filter(Boolean).join("\n");
-  // Records and the trail fill what is left of the budget; the request and the screen map are never cut here.
-  const room = Math.max(400, (ASSIST_BUDGET_TOKENS - approxTokens(fixed) - approxTokens(request)) * 4);
+  const fixed = [head, screen, intents, `<cursor>\n${cursor}\n</cursor>`, `<derived>${jsonInTag(derived)}</derived>`, `<show_tier>${SHOW_LINES[show]}</show_tier>`, pointer].filter(Boolean).join("\n");
+  // Records and the trail fill what is left of the budget once the earlier turns are counted (as chatPack counts
+  // them); the request, the screen map and the earlier turns are never cut here.
+  const room = Math.max(400, (ASSIST_BUDGET_TOKENS - approxTokens(fixed) - approxTokens(request) - approxTokens(p.earlier ?? "")) * 4);
   const records = a.records.length ? `<records>\n${recordsBlock(a.records, Math.floor(room * 0.75))}\n</records>` : "";
   const trail = a.trail.length ? `<trail>\n${trailBlock(a.trail).slice(0, Math.floor(room * 0.25))}\n</trail>` : "";
   // What people typed, each source in its own untrusted element: never in the table, the cursor block, records or the trail.

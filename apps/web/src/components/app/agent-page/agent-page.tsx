@@ -19,6 +19,8 @@ import { oneOf, URL_STATE_EVENT, useUrlState } from "@/lib/url-state";
 import { PAGE_TABS } from "../../../../../../packages/contracts/src/ext/assist";
 import { appendDictation, DictateButton } from "../../hosted/dictate-button";
 import { RunFeed } from "../agent/run-feed";
+import { useAgent } from "../agent-context";
+import { focusToPlay } from "../../assist/conversation-core";
 import { PanelStart } from "../agent/panel-start";
 import { routineIdOf } from "../agent/follow";
 import { CrumbLabel } from "../shell/crumbs";
@@ -132,7 +134,7 @@ function Turn({ run, question, last }: { run: { id: string; createdAt: string };
   return (
     <div data-testid={T.turn} data-run-id={run.id} className="flex flex-col gap-3">
       {question ? (
-        <div data-testid={T.question} className="ml-auto max-w-[85%] rounded-[16px_16px_6px_16px] bg-gray-3 px-3.5 py-2.5 text-2 leading-[22px] break-words whitespace-pre-wrap">{question}</div>
+        <div data-testid={T.question} data-turn-heading="" tabIndex={-1} className="ml-auto max-w-[85%] rounded-[16px_16px_6px_16px] bg-gray-3 px-3.5 py-2.5 text-2 leading-[22px] break-words whitespace-pre-wrap outline-none focus-visible:ring-2 focus-visible:ring-[var(--blue-9)]">{question}</div>
       ) : (
         <p className="text-1 text-gray-10">Asked {fmtDateTime(run.createdAt)}. This earlier run did not keep its question.</p>
       )}
@@ -211,6 +213,32 @@ export function AgentPage() {
     if (runs.length === 0) return null;
     return groupConversations(runs)[0] ?? null;
   }, [sel, threadQ.data, conversations, pending, single.data]);
+  // The selected conversation is the active one (the conversation spec 1.2): the side panel on other pages, and the
+  // pointer here, continue it.
+  const agent = useAgent();
+  const selThread = sel.kind === "thread" ? sel.threadId : current?.threadId ?? null;
+  useEffect(() => { if (selThread) agent.adoptThread(selThread, current?.title); }, [selThread, current?.title]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The panel is closed here, so "Read it", "More in the panel" and a task started at the pointer bring the turn into
+  // view in this page's feed (and, when asked, move focus to its question). The turn may still be on its way.
+  // Each request is acted on once (by this page or the panel): a later visit never scrolls back to an old turn.
+  useEffect(() => {
+    const f = focusToPlay(agent.focusTurn, agent.usedFocus);
+    if (!f) return;
+    let tries = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const go = () => {
+      const turn = contentRef.current?.querySelector<HTMLElement>(`[data-testid="${T.turn}"][data-run-id="${CSS.escape(f.runId)}"]`);
+      if (turn) {
+        agent.markFocusUsed(f.n);
+        turn.scrollIntoView({ block: "start" });
+        if (f.focus) (turn.querySelector<HTMLElement>("[data-turn-heading]") ?? turn).focus({ preventScroll: true });
+        return;
+      }
+      if (++tries < 30) timer = setTimeout(go, 150);
+    };
+    go();
+    return () => clearTimeout(timer);
+  }, [agent.focusTurn]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const latest = current?.runs[current.runs.length - 1];
   const working = !!latest && isWorking(latest.status);
@@ -291,7 +319,7 @@ export function AgentPage() {
 
   const note = working ? "The agent is still working on the last question."
     : sel.kind === "run" && current && !current.threadId ? "This answer is not part of a thread, so a message here starts a new conversation."
-    : current?.threadId ? "A follow-up sees the last three turns of this conversation."
+    : current?.threadId ? "A follow-up sees the last five turns of this conversation."
     : null;
 
   return (

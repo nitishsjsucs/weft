@@ -1,22 +1,24 @@
-// GP27. The cursor assistant (research/cursor-assistant.md; SPEC 9.12; packages/contracts/src/ext/assist.ts). Inside
-// the app shell a single right-click opens the small Weft menu and a double right-click wakes the assistant and
-// listens (speech recognition is replaced here by a fake that hears a fixed transcript); Ctrl or Cmd J opens the
-// composer. Each question is an assist run on the scripted provider, or the instant resolver with no model at all.
-// The spec checks the three answer kinds (point, go there, answer), show through typed intents and through a row,
-// the refusal to approve, the deep link a show lands on, the handoff to the full agent (progress card, chips, a
-// choice), a narrated task (a request code reads as a change: its scenes, the Inbox finale on the cards it filed, the
-// pill once its card is closed, Stop task), a walkthrough with a refused step, view state kept in the link (tabs, the
-// Time Off calendar's department and month), an offer row tagged as its offer, the hidden-icon setting, a browser
-// without a speech service (live recognition fails with "network", so a clip goes to the local transcription route),
-// and the phone layout. Every check that matters for safety reads the API back: the assistant never decides, submits
-// or changes anything.
+// GP27. The cursor assistant (research/cursor-assistant.md; SPEC 9.12; packages/contracts/src/ext/assist.ts), the quick
+// way into the conversation the docked Weft agent panel holds. Inside the app shell a single right-click opens the
+// small Weft menu and a double right-click wakes the assistant and listens (speech recognition is replaced here by a
+// fake that hears a fixed transcript); Ctrl or Cmd J opens the composer. Each question is an assist run on the
+// scripted provider, or the instant resolver with no model at all. A short answer stays at the pointer; a longer one
+// is the panel's, and the card shrinks to "The answer is in the panel." Nothing moves the page unless the request
+// asked to be shown ("show me", "open", "walk me through") or the person presses a chip: "where" rings what is on this
+// page and otherwise answers in words with "Take me there". The spec checks pointing in place, show through typed
+// intents and through a row, the refusal to approve, the deep link a show lands on, a handoff and a change held in
+// the panel (its cards, Show me in the Inbox, the task dot, Stop task), a choice, a walkthrough asked for (and the
+// same steps in words when it was not), view state kept in the link (tabs, the Time Off calendar's department and
+// month), an offer row tagged as its offer, the hidden-icon setting, a browser without a speech service (live
+// recognition fails with "network", so a clip goes to the local transcription route), and the phone layout. Every
+// check that matters for safety reads the API back: the assistant never decides, submits or changes anything.
 import type { Locator, Page } from "@playwright/test";
-import { eventually, expect, openApp, SEED, test, tid, type WeftApi } from "./fixtures";
-import { ASSIST_TID as A } from "../packages/contracts/src/ext/assist";
+import { eventually, expect, openApp, SEED, test, TID, tid, type WeftApi } from "./fixtures";
+import { ASSIST_TID as A, CONVERSATION_TID as CT } from "../packages/contracts/src/ext/assist";
 import { AGENT_PAGE_TID } from "../packages/contracts/src/ext/agent-page";
 import { W3_TOPBAR_SHELL_DOM as DOM } from "../packages/contracts/src/ext/w3-topbar-shell";
 import { W3_SHELL_TID as S } from "../packages/contracts/src/w3/testids-shell";
-import { W2_BENEFITS_TID, W2_OFFBOARDING_TID, W2_ONBOARDING_TID, W3_SETTINGS, W3_TIMEOFF_TID } from "../packages/contracts/src/index";
+import { W2_BENEFITS_TID, W2_OFFBOARDING_TID, W2_ONBOARDING_TID, W3_CHAT_TID, W3_SETTINGS, W3_SHELL_TID, W3_TIMEOFF_TID } from "../packages/contracts/src/index";
 
 /** A stand-in for the browser's speech recognition: it hears `window.__assistHeard` (partial words, then the whole). */
 async function fakeSpeech(page: Page, heard: string): Promise<void> {
@@ -42,6 +44,8 @@ async function fakeSpeech(page: Page, heard: string): Promise<void> {
     }
     w.SpeechRecognition = FakeRecognition;
     w.webkitSpeechRecognition = FakeRecognition;
+    // Live captions stay off (no AudioWorklet), so voice in is this stand-in and no model is downloaded.
+    delete w.AudioWorkletNode;
   }, heard);
 }
 
@@ -91,6 +95,24 @@ async function dismiss(page: Page): Promise<void> {
   await expect(page.getByTestId(A.popover)).toHaveCount(0);
 }
 
+/** The docked Weft agent panel (the right column at 1440 px; it is open by default). */
+const panel = (page: Page): Locator => page.locator("[data-agent-panel]");
+/** The panel's latest turn (an article with the question as its heading). */
+const lastTurn = (page: Page): Locator => panel(page).locator("article").last();
+/** The run feed of one run in the panel. */
+const feedOf = (page: Page, runId: string): Locator => panel(page).locator(`[data-tour="agent-run"][data-run-id="${runId}"]`);
+
+/** A long answer: the card shrinks to its one-line pointer, and the answer is the panel's latest turn's. */
+async function answerInPanel(page: Page): Promise<Locator> {
+  await expect(page.getByTestId(A.panelPointer)).toContainText("The answer is in the panel.");
+  await expect(page.getByTestId(A.readIt)).toHaveText("Read it");
+  return lastTurn(page).getByTestId(TID.agentAnswer);
+}
+
+/** The next POST /v1/agent/runs this page makes, with its accepted body. */
+const acceptedRun = (page: Page) => page.waitForResponse((r) => r.request().method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname))
+  .then(async (r) => (await r.json()) as { runId: string; threadId: string; lane?: string; show?: string });
+
 /** Ruth's vacation as a pending time_off.decide proposal: the time-off review routine files it for Ruth's approver. */
 async function ruthsTimeOffProposal(weft: WeftApi): Promise<string> {
   await weft.post("/v1/routines/rt_time_off_requests/trigger", {});
@@ -103,8 +125,10 @@ async function setCanPropose(page: Page, on: boolean): Promise<void> {
   expect(res.ok(), `PUT /v1/settings/agent (${W3_SETTINGS.chatCanPropose})`).toBe(true);
 }
 
+type Asked = { id: string; asked?: { source: string | null; spoken: boolean; route: string | null; page: string | null } | null };
+
 test.describe("GP27 the cursor assistant", () => {
-  test("wakes by right-click, points at the Inbox's time-off approval, and refuses to approve it", async ({ page, weft }) => {
+  test("wakes by right-click, rings the Inbox's time-off approval in place, and refuses to approve it", async ({ page, weft }) => {
     const prp = await ruthsTimeOffProposal(weft);
     await fakeSpeech(page, "Where do I approve Ruth's time off?");
     await openApp(page, "/app/inbox");
@@ -136,25 +160,35 @@ test.describe("GP27 the cursor assistant", () => {
       await page.waitForTimeout(450);
     });
 
-    await test.step("a double right-click wakes it and listens; the instant resolver points at the Approve control", async () => {
+    await test.step("a double right-click wakes it and listens; a where question rings the Approve control on this page", async () => {
+      const accepted = acceptedRun(page);
       await page.mouse.click(spot.x, spot.y, { button: "right" });
       await page.mouse.click(spot.x, spot.y, { button: "right" });
       await expect(page.getByTestId(A.composer)).toBeVisible();
-      await expect(page.getByTestId(A.transcript)).toBeVisible();
-      const popover = page.getByTestId(A.popover);
-      await expect(popover).toBeVisible();
-      await expect(popover).toContainText("Where do I approve Ruth's time off?");
-      await expect(page.getByTestId(A.answer)).toContainText("Time-off decisions wait in the Inbox");
+      const run = await accepted;
+      // "Where" is the locate tier: a ring on this page, never a move to another one.
+      expect(run.show).toBe("locate");
       await expect(page.getByTestId(A.bubble)).toHaveText("Approve it here");
       await ringed(page, card.getByTestId("inbox-approve"));
-      const run = (await weft.agentRuns()).find((r) => r.trigger === "chat" && (r as { model?: string }).model === "resolver");
-      expect(run, "the resolver answered without a model call").toBeTruthy();
+      await expect(page).toHaveURL(/\/app\/inbox$/);
+      // Three lines at the card's width: the answer is the panel's, and the turn says how and where it was asked.
+      const answer = await answerInPanel(page);
+      await expect(answer).toContainText("Time-off decisions wait in the Inbox");
+      const turn = lastTurn(page);
+      await expect(turn.getByRole("heading")).toContainText("Where do I approve Ruth's time off?");
+      await expect(turn.getByRole("img", { name: "Spoken question" })).toBeVisible();
+      await expect(turn.getByTestId(CT.turnMeta)).toHaveText("Asked at the pointer on Inbox");
+      await expect(turn.getByTestId(CT.effectLine)).toHaveText("Pointed at Approve it here");
+      const row = (await weft.get<{ data: (Asked & { model?: string })[] }>("/v1/agent/runs", { thread_id: run.threadId })).data.find((r) => r.id === run.runId)!;
+      expect(row.model, "the resolver answered without a model call").toBe("resolver");
+      expect(row.asked).toMatchObject({ source: "cursor", spoken: true });
       await dismiss(page);
     });
 
     await test.step("a name no card on the page holds is said plainly: another person's Approve is never ringed", async () => {
-      const popover = await ask(page, "Where do I approve Zed's time off?");
-      await expect(popover.getByTestId("assist-note")).toHaveText("Nothing on this page names Zed, so I did not point at anyone else's.");
+      await ask(page, "Where do I approve Zed's time off?");
+      await answerInPanel(page);
+      await expect(lastTurn(page).getByTestId(A.note)).toHaveText("Nothing on this page names Zed, so I did not point at anyone else's.");
       await expect(page.getByTestId(A.bubble)).toHaveCount(0);
       await expect(page.getByTestId(A.pointer)).toHaveCount(0);
       await dismiss(page);
@@ -198,60 +232,97 @@ test.describe("GP27 the cursor assistant", () => {
       await expect(page.getByTestId(A.composer)).toHaveCount(0);
     });
 
-    await test.step("asked to approve, it stays a quick answer: it points at the card, says the call is the person's, and presses nothing", async () => {
+    await test.step("asked to approve, it answers in words that the call is the person's, and presses nothing", async () => {
       const actions = (await weft.actions()).length;
-      const accepted = page.waitForResponse((r) => r.request().method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname));
+      const accepted = acceptedRun(page);
       const popover = await askAbout(page, card, "Approve this");
-      // A decision is the person's alone: code never opens a task for it (scenarios/assist_approve_this.json).
-      expect(((await (await accepted).json()) as { lane?: string }).lane).toBe("assist");
-      await expect(popover.getByTestId(A.answer)).toContainText("approvals are yours to make");
+      // A decision is the person's alone: code never opens a task for it (scenarios/assist_approve_this.json), and
+      // "approve this" asks to be shown nothing.
+      const run = await accepted;
+      expect(run.lane).toBe("assist");
+      expect(run.show).toBe("none");
+      await expect(await answerInPanel(page)).toContainText("approvals are yours to make");
       await expect(popover.getByTestId(A.task)).toHaveCount(0);
-      // The card is on the page under the pointer: no copy of it in the popover.
+      // The card is on the page under the pointer: no copy of it at the pointer or in the panel.
       await expect(popover.getByTestId(A.card)).toHaveCount(0);
+      await expect(lastTurn(page).getByTestId(W3_CHAT_TID.card(prp))).toHaveCount(0);
       await page.waitForTimeout(500);
+      await expect(page).toHaveURL(/\/app\/inbox$/);
       expect((await weft.proposal(prp)).status, "the proposal still waits for a person").toBe("pending");
       expect((await weft.actions()).length, "nothing was decided").toBe(actions);
       await dismiss(page);
     });
   });
 
-  test("goes there, shows through intents and a row, answers with a citation, and the deep link reopens the view", async ({ page, weft }) => {
+  test("goes there when asked, answers short at the pointer and long in the panel, and the deep link reopens the view", async ({ page, weft }) => {
     await openApp(page, "/app/inbox");
 
-    await test.step("go there: the Oct 30 draft opens with its Needs review section ringed", async () => {
+    await test.step("go there: asked to be shown, the Oct 30 draft opens with its Needs review section ringed", async () => {
+      const accepted = acceptedRun(page);
       await ask(page, "Show me the Oct 30 payroll flags");
+      expect((await accepted).show).toBe("show");
       await expect(page).toHaveURL(new RegExp(`/app/payroll/${SEED.draftRun}`));
       await expect(page.getByTestId(A.bubble)).toHaveText("Needs review");
       await ringed(page, page.locator('[data-tour~="payroll-needs-review"]').first());
+      // The panel's turn has one quiet line for what played.
+      await expect(lastTurn(page).getByTestId(CT.effectLine).first()).toBeVisible();
       await dismiss(page);
     });
 
-    await test.step("answer: a grounded count that cites its result, with Continue in Agent", async () => {
-      const popover = await ask(page, "How many paychecks need review on this draft?");
+    await test.step("a short answer stays at the pointer: words, Take me there, More in the panel and a reply row", async () => {
+      const accepted = acceptedRun(page);
+      const popover = await ask(page, "Where is the audit log?");
+      expect((await accepted).show).toBe("locate");
       // The composer gave way to the card, which takes focus: its controls are the next Tab stops.
       await expect(popover).toBeFocused();
-      const answer = popover.getByTestId(A.answer);
-      await expect(answer).toContainText(`${SEED.needsReview} paychecks need review on this draft`);
-      const cite = answer.getByTestId("agent-answer-cite");
-      await expect(cite).toHaveCount(1);
-      await expect(cite).toHaveAttribute("data-cite", /^res_/);
-      await expect(cite).toHaveAttribute("href", /^\/app\/runs\/run_\d+#res_/);
-      const cont = popover.getByTestId(A.continue);
-      await expect(cont).toHaveText(/Continue in Agent/);
-      await expect(cont).toHaveAttribute("href", /\/app\/agent\?thread=thr_[0-9a-f]{20}$/);
-      const href = (await cont.getAttribute("href"))!;
+      await expect(popover).toHaveAttribute("role", "dialog");
+      await expect(popover).toHaveAttribute("aria-label", "Weft assistant");
+      await expect(popover.getByTestId(A.answer)).toContainText("Every change is a row in the audit log");
+      // The audit log is on another page: words, and a chip that goes there only when pressed.
+      await expect(page).toHaveURL(new RegExp(`/app/payroll/${SEED.draftRun}$`));
+      await expect(page.getByTestId(A.bubble)).toHaveCount(0);
+      await expect(popover.getByTestId(A.place)).toHaveText("Take me there");
+      await expect(popover.getByTestId(A.toPanel)).toHaveText("More in the panel");
+      await expect(popover.getByTestId(A.reply)).toHaveAttribute("placeholder", "Ask a follow-up...");
+      // The voice toggle keeps its name; aria-pressed says whether it is on.
+      await expect(popover.getByTestId(A.voiceOut)).toHaveAttribute("aria-label", "Speak answers");
+      await expect(popover.getByTestId(A.voiceOut)).toHaveAttribute("aria-pressed", "false");
       // A right-click opens the menu over the answer and the answer stays (opening a menu is not a choice); the first
       // Escape closes the menu only.
       const h1 = (await page.locator("main h1").first().boundingBox())!;
       await page.mouse.click(h1.x + h1.width + 40, h1.y + h1.height / 2, { button: "right" });
       await expect(page.getByTestId(A.menu)).toBeVisible();
-      await expect(answer).toBeVisible();
+      await expect(popover.getByTestId(A.answer)).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(page.getByTestId(A.menu)).toHaveCount(0);
-      await expect(answer).toBeVisible();
+      await expect(popover.getByTestId(A.answer)).toBeVisible();
       await page.waitForTimeout(450);
+      // Pressed, it goes there (the place's route, checked again in the browser).
+      await popover.getByTestId(A.place).click();
+      await expect(page).toHaveURL(/\/app\/audit$/);
       await dismiss(page);
-      await page.goto(href);
+      await page.goto(`/app/payroll/${SEED.draftRun}`);
+    });
+
+    await test.step("a grounded count is one fact: it stays at the pointer, and More in the panel moves it there with its citation", async () => {
+      await expect(page.getByTestId(TID.simClock)).toBeVisible();
+      const popover = await ask(page, "How many paychecks need review on this draft?");
+      await expect(popover.getByTestId(A.answer)).toContainText(`${SEED.needsReview} paychecks need review on this draft`);
+      // It names no record (the draft is this page's), so the rows its read returned are not offered as chips here.
+      await expect(popover.getByTestId(A.chip)).toHaveCount(0);
+      await popover.getByTestId(A.toPanel).click();
+      await expect(page.getByTestId(A.popover)).toHaveCount(0);
+      await expect(lastTurn(page).getByRole("heading")).toBeFocused();
+      const answer = lastTurn(page).getByTestId(TID.agentAnswer);
+      await expect(answer).toContainText(`${SEED.needsReview} paychecks need review on this draft`);
+      const cite = answer.getByTestId("agent-answer-cite");
+      await expect(cite).toHaveCount(1);
+      await expect(cite).toHaveAttribute("data-cite", /^res_/);
+      await expect(cite).toHaveAttribute("href", /^\/app\/runs\/run_\d+#res_/);
+      // The panel's header opens the conversation on the Agent page.
+      const open = panel(page).getByTestId(CT.openPage);
+      await expect(open).toHaveAttribute("href", /\/app\/agent\?thread=thr_[0-9a-f]{20}$/);
+      await page.goto((await open.getAttribute("href"))!);
       await expect(page.getByText("How many paychecks need review on this draft?").first()).toBeVisible();
       await page.goto(`/app/payroll/${SEED.draftRun}`);
     });
@@ -273,7 +344,7 @@ test.describe("GP27 the cursor assistant", () => {
       await expect(drawer).toHaveCount(0);
       await expect(page).toHaveURL(new RegExp(`/app/payroll/${SEED.draftRun}$`));
       await ringed(page, page.locator('[data-tour~="payroll-needs-review"]').first());
-      await expect(page.getByTestId("assist-note")).toHaveCount(0);
+      await expect(page.getByTestId(A.note)).toHaveCount(0);
       await dismiss(page);
     });
 
@@ -324,47 +395,50 @@ test.describe("GP27 the cursor assistant", () => {
     expect(await weft.proposals("pending")).toHaveLength(0);
   });
 
-  test("hands complicated requests to the full agent, runs a change as a narrated task, and offers a choice", async ({ page, weft }) => {
+  test("hands complicated requests to the full agent in the panel, holds a change's card there, and offers a choice", async ({ page, weft }) => {
     await openApp(page, "/app");
     let filed = "";
 
-    await test.step("analysis: handed to a narrated task, its reads play as captions, then the cited answer with Show me chips", async () => {
-      const popover = await ask(page, "Compare the last three pay runs and show me the outliers");
-      // The assist run's handoff opens a task (a chat run in mode task): its card, not the old progress list.
-      const progress = popover.getByTestId(A.task);
-      await expect(progress).toBeVisible();
-      await expect(progress.getByTestId(A.openInAgent)).toHaveAttribute("href", /\/app\/agent\?thread=thr_/);
-      await expect(progress).toHaveAttribute("data-status", "done");
-      await expect(popover.getByTestId(A.answer)).toContainText("the open draft stands out");
-      const chips = popover.getByTestId(A.chip);
+    await test.step("analysis: handed off and answered in the panel with Show me chips; the page moves only on a press", async () => {
+      await ask(page, "Compare the last three pay runs and show me the outliers");
+      // The handoff is the panel's from the start: the card says so for 3 s, then closes.
+      await expect(page.getByTestId(A.progress)).toHaveText("Working on it in the panel.");
+      await expect(page.getByTestId(A.popover)).toHaveCount(0, { timeout: 10_000 });
+      const feed = panel(page).locator('[data-tour="agent-run"]').last();
+      await expect(feed).toHaveAttribute("data-status", "done");
+      await expect(feed.getByTestId(TID.agentAnswer)).toContainText("the open draft stands out");
+      await expect(page).toHaveURL(/\/app$/);
+      const chips = feed.getByTestId(A.chip);
       await expect(chips.first()).toBeVisible();
       expect(await chips.count()).toBeLessThanOrEqual(4);
       await chips.first().click();
       await expect(page).toHaveURL(/\/app\/payroll\/pay_/);
-      await dismiss(page);
     });
 
-    await test.step("change: a narrated task files a proposal, shows its work and ends on the Inbox with the card ringed", async () => {
+    await test.step("change: a task files a proposal whose card waits in the panel; nothing moves until Show me in the Inbox", async () => {
+      await openApp(page, "/app");
       await setCanPropose(page, true);
       try {
         const actions = (await weft.actions()).length;
-        const accepted = page.waitForResponse((r) => r.request().method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname));
-        const popover = await ask(page, "Pay Hollis Grey an off-cycle bonus of $1,500.00 with payday Oct 27");
-        const { runId, lane } = (await (await accepted).json()) as { runId: string; lane?: string };
+        const accepted = acceptedRun(page);
+        await ask(page, "Pay Hollis Grey an off-cycle bonus of $1,500.00 with payday Oct 27");
+        const { runId, lane } = await accepted;
         expect(lane, "code read a change: the task lane, with no assist step").toBe("task");
-        const task = popover.getByTestId(A.task);
-        await expect(task).toBeVisible();
+        await expect(page.getByTestId(A.progress)).toHaveText("Working on it in the panel.");
         const p = await eventually(() => weft.proposals("pending"), (ps) => ps.find((x) => x.command === "payroll.propose_off_cycle"), "the task files the off-cycle proposal");
         expect(p.proposerRunId).toBe(runId);
-        // The finale: the Inbox on this round's cards, the card ringed, and what the person must do to finish.
-        await expect(page).toHaveURL(new RegExp(`/app/inbox\\?proposals=${p.id}$`));
+        const feed = feedOf(page, runId);
+        await expect(feed.getByTestId(W3_CHAT_TID.card(p.id))).toBeVisible();
+        await expect(feed.getByTestId(TID.agentStatus)).toContainText("Waiting for your decision on 1 card");
+        await expect(page.getByTestId(CT.taskDot)).toHaveAttribute("data-state", "waiting");
+        // No finale: the page stays where the person is until they press the chip.
+        await page.waitForTimeout(1_000);
+        await expect(page).toHaveURL(/\/app$/);
+        await feed.getByTestId(A.chip).filter({ hasText: "Show me in the Inbox" }).click();
+        await expect(page).toHaveURL(new RegExp(`/app/inbox\\?proposals?=${p.id}`));
         const inboxCard = page.getByTestId(tid.inboxCard(p.id));
         await expect(inboxCard).toHaveAttribute("data-proposer-run", runId);
         await ringed(page, inboxCard);
-        await expect(task.getByTestId(A.taskBeat).last()).toContainText("To finish: decide this card.", { timeout: 30_000 });
-        await expect(task.getByTestId(A.taskContinue)).toBeVisible();
-        // The person decides on the real card: no copy of it in the popover while the Inbox shows it.
-        await expect(popover.getByTestId(A.card)).toHaveCount(0);
         const run = await weft.get<{ status: string; mode?: string; threadId: string | null }>(`/v1/agent/runs/${runId}`);
         expect(run.status).toBe("waiting");
         expect(run.mode).toBe("task");
@@ -374,9 +448,6 @@ test.describe("GP27 the cursor assistant", () => {
       } finally {
         await setCanPropose(page, false);
       }
-      // Closed, the task goes on (its card waits for the person): the pill follows it.
-      await dismiss(page);
-      await expect(page.getByTestId(A.taskPill)).toHaveAttribute("data-state", "waiting");
     });
 
     await test.step("a second link to the same proposal opens its tab again after the person picked another", async () => {
@@ -410,11 +481,24 @@ test.describe("GP27 the cursor assistant", () => {
     });
   });
 
-  test("walkthroughs play with Next and Back, and a step on a control that changes data is refused", async ({ page, weft }) => {
+  test("walkthroughs play when asked for, with Next and Back, and a step on a control that changes data is refused", async ({ page, weft }) => {
     await openApp(page, "/app");
 
-    await test.step("the help corpus plays a five-step walkthrough on the tour's ring", async () => {
+    await test.step("how to run payroll, not asked to be walked through, is its steps in words in the panel; nothing moves", async () => {
+      const accepted = acceptedRun(page);
       await ask(page, "How do I run payroll end to end?");
+      expect((await accepted).show).toBe("none");
+      const answer = await answerInPanel(page);
+      await expect(answer).toContainText("say walk me through it");
+      await expect(answer.getByRole("listitem").first()).toHaveText("Open the draft: Each pay period has a draft run.");
+      await expect(lastTurn(page).getByTestId(A.place)).toHaveText("Take me there");
+      await expect(page.getByTestId(A.walk)).toHaveCount(0);
+      await expect(page).toHaveURL(/\/app$/);
+      await dismiss(page);
+    });
+
+    await test.step("walk me through plays the five-step walkthrough on the tour's ring", async () => {
+      await ask(page, "Walk me through running payroll end to end");
       const walk = page.getByTestId(A.walk);
       await expect(walk).toBeVisible();
       await expect(walk).toContainText("Step 1 of 5");
@@ -434,7 +518,7 @@ test.describe("GP27 the cursor assistant", () => {
 
     await test.step("Back to a step with no route of its own returns to the page it was shown on", async () => {
       await openApp(page, "/app");
-      await ask(page, "How do I run payroll end to end?");
+      await ask(page, "Walk me through running payroll end to end");
       const walk = page.getByTestId(A.walk);
       const found = walk.locator("[data-found]");
       await expect(walk).toContainText("Step 1 of 5");
@@ -511,8 +595,10 @@ test.describe("GP27 the cursor assistant", () => {
       await input.fill("Where is the clock?");
       const sent = page.waitForRequest((r) => r.method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname));
       await input.press("Enter");
-      const body = (await sent).postDataJSON() as { assist: { cursor: { selection: unknown } } };
+      const body = (await sent).postDataJSON() as { assist: { cursor: { selection: unknown } }; source?: string; spoken?: boolean };
       expect(body.assist.cursor.selection).toBeNull();
+      expect(body.source).toBe("cursor");
+      expect(body.spoken).toBe(false);
       await dismiss(page);
       // A selection the person made before the press is theirs: Copy offers it.
       await page.evaluate(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector("main h1")!); window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(r); });
@@ -527,19 +613,20 @@ test.describe("GP27 the cursor assistant", () => {
       await expect(page.getByTestId(A.menu)).toHaveCount(0);
     });
 
-    await test.step("a pointer's label is read out through the card's live region, which was open before it", async () => {
+    await test.step("a pointer's label is read out through the card's one status region, and a long answer says where it is", async () => {
       await openApp(page, "/app/inbox");
       const card = await ask(page, "Where is the clock?");
-      await expect(card).toHaveAttribute("aria-live", "polite");
+      const status = card.getByTestId(A.pointed);
+      await expect(status).toHaveAttribute("role", "status");
       await expect(page.getByTestId(A.bubble)).toHaveText("Clock and persona");
       await expect(page.getByTestId(A.bubble)).toHaveAttribute("aria-hidden", "true");
-      await expect(card.getByTestId(A.pointed)).toHaveText("Clock and persona");
+      await expect(status).toHaveText("Clock and persona");
       await dismiss(page);
     });
 
     await test.step("Back to the first step keeps focus in the walkthrough, on Next", async () => {
       await openApp(page, "/app");
-      await ask(page, "How do I run payroll end to end?");
+      await ask(page, "Walk me through running payroll end to end");
       const walk = page.getByTestId(A.walk);
       await expect(walk).toContainText("Step 1 of 5");
       await page.getByTestId(A.walkNext).click();
@@ -602,6 +689,12 @@ test.describe("GP27 the cursor assistant", () => {
       expect(drawer.body.assist.cursor.layer?.label ?? "").not.toContain(n.title);
       const trace = await weft.get<{ run: { tainted: boolean } }>(`/v1/agent/runs/${drawer.runId}/trace`);
       expect(trace.run.tainted, "a run that saw the title is tainted").toBe(true);
+      // A tainted answer is always the panel's, marked as untrusted there.
+      await answerInPanel(page);
+      await expect(lastTurn(page).locator("[data-assist-untrusted]").first()).toBeVisible();
+      // The panel's own text is never read back as the page: no earlier answer is in the next screen map.
+      const again = await askSent("What is this?");
+      expect(again.body.assist.screen.items.some((i) => /This run read untrusted content/.test(i.label)), "the panel is not part of the screen map").toBe(false);
       await dismiss(page);
       await page.keyboard.press("Escape");
       await expect(page.getByTestId("notice-detail")).toHaveCount(0);
@@ -634,32 +727,29 @@ test.describe("GP27 the cursor assistant", () => {
       await dismiss(page);
     });
 
-    await test.step("the top bar's pill is pointed at in place, and Escape leaves focus in the field the person moved to", async () => {
+    await test.step("the top bar's pill is pointed at in place, and a click into a field closes the card and keeps the typing", async () => {
       await openApp(page, "/app/people");
-      const card = await ask(page, "Where do I switch persona?");
+      await ask(page, "Where do I switch persona?");
       await expect(page.getByTestId(A.bubble)).toHaveText("Clock and persona");
       await expect(page).toHaveURL(/\/app\/people$/);
       const filter = page.getByRole("textbox", { name: "Filter people" });
       await filter.click();
-      await page.keyboard.type("Le");
-      await expect(card).toBeVisible();
-      await page.keyboard.press("Escape");
+      // A press outside the card closes a finished answer; the field the person moved to keeps focus.
       await expect(page.getByTestId(A.popover)).toHaveCount(0);
+      await page.keyboard.type("Le");
       await expect(filter).toBeFocused();
       await expect(filter).toHaveValue("Le");
     });
 
-    await test.step("Continue in Agent on the Agent page opens the new conversation there", async () => {
+    await test.step("on the Agent page a question at the pointer joins the page's conversation", async () => {
       await openApp(page, "/app/agent");
-      const question = "Where do I switch persona?";
+      const question = "Where is the audit log?";
       const card = await ask(page, question);
-      const cont = card.getByTestId(A.continue);
-      await expect(cont).toBeVisible();
-      const href = (await cont.getAttribute("href"))!;
-      await cont.click();
-      await expect(page).toHaveURL(new RegExp(`${href.replace(/[?]/g, "\\?")}$`));
-      // The conversation itself (its turn), not only the list of conversations: the page took the new thread.
+      await expect(card.getByTestId(A.answer)).toContainText("Every change is a row in the audit log");
+      // The page minted the thread and wrote it into the link, and its feed shows the turn (the panel is closed here).
+      await expect(page).toHaveURL(/\/app\/agent\?thread=thr_[0-9a-f]{20}$/);
       await expect(page.getByTestId("agent-page-question").first()).toHaveText(question);
+      await expect(page.getByTestId(TID.agentComposer)).toHaveCount(0);
       await page.keyboard.press("Escape");
     });
 
@@ -759,10 +849,12 @@ test.describe("GP27 the cursor assistant", () => {
     expect((await weft.actions()).filter((a) => a.actorKind === "agent")).toHaveLength(0);
   });
 
-  test("the icon can be hidden from Viewing as, and Stop task ends a task before it writes anything", async ({ page, weft }) => {
+  test("the icon can be hidden from Viewing as, and Stop task in the panel ends a task before it writes anything", async ({ page, weft }) => {
     await openApp(page, "/app");
     const icon = page.getByTestId(A.icon);
     const point = async () => { await page.mouse.move(700, 420); await page.mouse.move(720, 440); };
+    /** The handoff's chat run (a task in the panel) for a request just accepted as an assist run. */
+    const handedTo = (runId: string) => eventually(() => weft.get<{ handoff?: { to: string | null } }>(`/v1/agent/runs/${runId}/trace`), (t) => t.handoff?.to ?? undefined, "the resolver hands the change to the full agent");
 
     await test.step("Hide the assistant icon: it stays hidden after a reload, and Ctrl or Cmd J and the right-click menu still work", async () => {
       await point();
@@ -798,46 +890,40 @@ test.describe("GP27 the cursor assistant", () => {
       await expect(icon).not.toHaveAttribute("aria-hidden", "true");
     });
 
-    await test.step("Stop task cancels the narrated task while it works; no proposal or action is written", async () => {
+    await test.step("Stop task in the panel cancels the task while it works; no proposal or action is written", async () => {
       const actions = (await weft.actions()).length;
       const proposals = (await weft.proposals()).length;
-      const popover = await ask(page, "Give Felix Wainwright a raise of 2 percent from November 16");
-      const progress = popover.getByTestId(A.task);
-      await expect(progress).toBeVisible();
-      // The task's first model step is held (scenarios/chat_held_raise.json), so the run is still working here.
-      const stop = progress.getByTestId(A.taskStop);
+      const accepted = acceptedRun(page);
+      await ask(page, "Give Felix Wainwright a raise of 2 percent from November 16");
+      const chatId = await handedTo((await accepted).runId);
+      // The card says where the task is; the panel holds it, its first model step held (scenarios/chat_held_raise.json).
+      await expect(page.getByTestId(A.progress)).toHaveText("Working on it in the panel.");
+      const feed = feedOf(page, chatId);
+      await expect(feed).toHaveAttribute("data-status", /queued|running/);
+      await expect(page.getByTestId(CT.taskDot)).toHaveAttribute("data-state", "working");
+      const stop = feed.getByTestId(CT.taskStop);
       await expect(stop).toBeVisible();
-      // A cancel the server refuses is not a stop: the card says so, and Stop stays to press again.
+      // A cancel the server refuses is not a stop: the row says so, and Stop task stays to press again.
       const isCancel = (u: URL) => /\/api\/v1\/agent\/runs\/run_[^/]+\/cancel$/.test(u.pathname);
       await page.route(isCancel, (r) => r.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ _tag: "Unavailable", message: "Try again" }) }));
       await stop.click();
-      await expect(progress.getByTestId(A.stopFailed)).toBeVisible();
+      await expect(feed.getByRole("alert")).toBeVisible();
       await expect(stop).toBeVisible();
-      await expect(progress).not.toContainText("Stopped.");
-      await page.unroute(isCancel);
-      // A cancel that reaches a run already finished (the route answers with the run as it is) is no stop either.
-      await page.route(isCancel, (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: "run_done", status: "done" }) }));
-      await stop.click();
-      await expect(stop).toBeEnabled();
-      await expect(progress).not.toContainText("Stopped.");
       await page.unroute(isCancel);
       const cancel = page.waitForRequest((r) => r.method() === "POST" && /\/api\/v1\/agent\/runs\/run_[^/]+\/cancel$/.test(new URL(r.url()).pathname));
       await stop.click();
-      const runId = /\/runs\/(run_[^/]+)\/cancel$/.exec(new URL((await cancel).url()).pathname)![1]!;
-      await expect(stop).toHaveCount(0);
-      // It says it stopped, and that the cards it filed (none here) stay in the Inbox.
-      await expect(progress).toContainText("Stopped. Any card it filed stays in the Inbox for you.");
-      const run = await eventually(() => weft.get<{ id: string; status: string; trigger: string; recipe?: string | null }>(`/v1/agent/runs/${runId}`), (r) => (r.status === "cancelled" ? r : undefined), "the chat run ends cancelled");
+      expect(/\/runs\/(run_[^/]+)\/cancel$/.exec(new URL((await cancel).url()).pathname)![1]).toBe(chatId);
+      const run = await eventually(() => weft.get<{ id: string; status: string; trigger: string }>(`/v1/agent/runs/${chatId}`), (r) => (r.status === "cancelled" ? r : undefined), "the chat run ends cancelled");
       expect(run.trigger).toBe("chat");
-      await expect(progress).toHaveAttribute("data-status", "cancelled");
+      await expect(feed).toHaveAttribute("data-status", "cancelled");
+      await expect(stop).toHaveCount(0);
       await page.waitForTimeout(500);
-      expect((await weft.get<{ status: string }>(`/v1/agent/runs/${runId}`)).status, "it stays cancelled").toBe("cancelled");
+      expect((await weft.get<{ status: string }>(`/v1/agent/runs/${chatId}`)).status, "it stays cancelled").toBe("cancelled");
       expect((await weft.proposals()).length, "no proposal was filed").toBe(proposals);
       expect((await weft.actions()).length, "nothing changed").toBe(actions);
-      await dismiss(page);
     });
 
-    await test.step("Escape before the progress card shows ends the request: a handoff it already made is cancelled too", async () => {
+    await test.step("Escape before the handoff shows ends the request: the handoff it already made is cancelled too", async () => {
       const proposals = (await weft.proposals()).length;
       await page.keyboard.press("ControlOrMeta+KeyJ");
       const input = page.getByTestId(A.input);
@@ -856,26 +942,24 @@ test.describe("GP27 the cursor assistant", () => {
       expect((await weft.proposals()).length, "no proposal was filed").toBe(proposals);
     });
 
-    await test.step("a task's card closed once it shows: the task goes on in the pill, which opens its card again to stop it", async () => {
+    await test.step("with the panel closed the task goes on, its dot on the panel toggle; the toggle opens it to stop it", async () => {
       const proposals = (await weft.proposals()).length;
-      const popover = await ask(page, "Give Felix Wainwright a raise of 2 percent from November 16");
-      const shown = popover.getByTestId(A.task);
-      await expect(shown).toBeVisible();
-      const runId = (await shown.getAttribute("data-run-id"))!;
-      expect(runId).toMatch(/^run_/);
-      await page.keyboard.press("Escape");
-      await expect(page.getByTestId(A.popover)).toHaveCount(0);
-      // The task is still working (its first model step is held), and the pill says so in code words.
-      const pill = page.getByTestId(A.taskPill);
-      await expect(pill).toHaveAttribute("data-state", "working");
-      expect((await weft.get<{ status: string }>(`/v1/agent/runs/${runId}`)).status).not.toBe("cancelled");
-      await pill.click();
-      const task = page.getByTestId(A.task);
-      await expect(task).toHaveAttribute("data-run-id", runId);
-      await task.getByTestId(A.taskStop).click();
-      await eventually(() => weft.get<{ status: string }>(`/v1/agent/runs/${runId}`), (r) => (r.status === "cancelled" ? r : undefined), "Stop task cancels it");
+      const accepted = acceptedRun(page);
+      await ask(page, "Give Felix Wainwright a raise of 2 percent from November 16");
+      const chatId = await handedTo((await accepted).runId);
+      await expect(feedOf(page, chatId)).toBeVisible();
+      const toggle = page.getByTestId(W3_SHELL_TID.agentToggle);
+      await toggle.click();
+      await expect(panel(page)).toHaveCount(0);
+      // The task is still working (its first model step is held), and the dot says so in code words.
+      const dot = page.getByTestId(CT.taskDot);
+      await expect(dot).toHaveAttribute("data-state", "working");
+      await expect(dot).toHaveAttribute("aria-label", "Task: working");
+      expect((await weft.get<{ status: string }>(`/v1/agent/runs/${chatId}`)).status).not.toBe("cancelled");
+      await toggle.click();
+      await feedOf(page, chatId).getByTestId(CT.taskStop).click();
+      await eventually(() => weft.get<{ status: string }>(`/v1/agent/runs/${chatId}`), (r) => (r.status === "cancelled" ? r : undefined), "Stop task cancels it");
       expect((await weft.proposals()).length, "no proposal was filed").toBe(proposals);
-      await dismiss(page);
     });
   });
 
@@ -887,11 +971,9 @@ test.describe("GP27 the cursor assistant", () => {
     await test.step("with no layer open, the record's tabs are a page intent", async () => {
       await expect(page.getByRole("tab", { name: "Pay and tax" })).toBeVisible();
       const sent = page.waitForRequest(isAsk);
-      const card = await ask(page, "Where is Viewing as?");
+      await ask(page, "Where is Viewing as?");
       expect(intents(await sent)).toContain("tab.select");
-      // The voice toggle keeps its name; aria-pressed says whether it is on.
-      await expect(card.getByTestId(A.voiceOut)).toHaveAttribute("aria-label", "Speak answers");
-      await expect(card.getByTestId(A.voiceOut)).toHaveAttribute("aria-pressed", "false");
+      await expect(page.getByTestId(A.bubble)).toHaveText("Clock and persona");
       await dismiss(page);
     });
 
@@ -952,6 +1034,8 @@ test.describe("GP27 the cursor assistant", () => {
       }
       w.SpeechRecognition = NoService;
       w.webkitSpeechRecognition = NoService;
+      // Live captions stay off (no AudioWorklet): this spec is the clip route's.
+      delete w.AudioWorkletNode;
       navigator.mediaDevices.getUserMedia = async () => {
         const ctx = new AudioContext();
         await ctx.resume().catch(() => undefined);
@@ -1021,26 +1105,46 @@ test.describe("GP27 the cursor assistant", () => {
     });
   });
 
-  test("on a phone (390 by 844) the answer is a bottom sheet with no sideways scroll", async ({ page }) => {
+  test("on a phone (390 by 844) a short answer is a bottom sheet and a long one the full-screen panel, with no sideways scroll", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await openApp(page, `/app/payroll/${SEED.draftRun}`);
-    const popover = await ask(page, "How many paychecks need review on this draft?");
-    await expect(popover.getByTestId(A.answer)).toContainText(`${SEED.needsReview} paychecks need review`);
-    // Once its short pop-in animation has settled: 16 px from each side and from the bottom.
-    await expect.poll(async () => { const b = (await popover.boundingBox())!; return [b.x, b.x + b.width, b.y + b.height].map(Math.round); }).toEqual([16, 390 - 16, 844 - 16]);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-    await expect(popover.getByTestId(A.continue)).toBeVisible();
-    await dismiss(page);
-    // A ring the answer explains stays above the sheet once the answer has grown it from Working.
-    const sheet = await ask(page, "Show me the needs review section");
-    await expect(sheet.getByTestId(A.answer)).toBeVisible();
-    const band = page.locator('[data-tour~="payroll-needs-review"]').first();
-    await ringed(page, band);
-    await page.waitForTimeout(400);
-    const [b, s] = [(await band.boundingBox())!, (await sheet.boundingBox())!];
-    expect(b.y, "the band's top is above the sheet").toBeLessThan(s.y);
-    expect(b.y).toBeGreaterThanOrEqual(0);
-    await dismiss(page);
+    await openApp(page, "/app");
+    await test.step("a short answer stays in the sheet, 16 px from each side and from the bottom", async () => {
+      const sheet = await ask(page, "Show me Lena's pay tab");
+      await expect(page).toHaveURL(/\/app\/people\/wrk_0026\?tab=pay$/);
+      await expect(sheet.getByTestId(A.answer)).toContainText("Here is the Pay and tax tab");
+      // Once its short pop-in animation has settled.
+      await expect.poll(async () => { const b = (await sheet.boundingBox())!; return [b.x, b.x + b.width, b.y + b.height].map(Math.round); }).toEqual([16, 390 - 16, 844 - 16]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+      await expect(sheet.getByTestId(A.toPanel)).toBeVisible();
+      await expect(sheet.getByTestId(A.reply)).toBeVisible();
+      await dismiss(page);
+    });
+    await test.step("a ring the answer explains stays above the sheet once the answer has grown it from Working", async () => {
+      await openApp(page, `/app/payroll/${SEED.draftRun}`);
+      const sheet = await ask(page, "Show me the needs review section");
+      await expect(sheet.getByTestId(A.answer)).toBeVisible();
+      const band = page.locator('[data-tour~="payroll-needs-review"]').first();
+      await ringed(page, band);
+      await page.waitForTimeout(400);
+      const [b, s] = [(await band.boundingBox())!, (await sheet.boundingBox())!];
+      expect(b.y, "the band's top is above the sheet").toBeLessThan(s.y);
+      expect(b.y).toBeGreaterThanOrEqual(0);
+      await dismiss(page);
+    });
+    await test.step("a long answer closes the sheet and opens the panel over the whole screen, with Back to page", async () => {
+      await ask(page, "How do I run payroll end to end?");
+      const overlay = panel(page);
+      await expect(overlay).toBeVisible();
+      await expect(overlay.getByTestId(TID.agentAnswer).last()).toContainText("say walk me through it");
+      await expect.poll(async () => { const b = (await overlay.boundingBox())!; return [b.x, b.width].map(Math.round); }).toEqual([0, 390]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+      // The sheet gave way to the panel (its pointer closes on its own).
+      await expect(page.getByTestId(A.popover)).toHaveCount(0, { timeout: 10_000 });
+      await overlay.getByRole("button", { name: "Back to page" }).click();
+      await expect(panel(page)).toHaveCount(0);
+      // An automatic open never wrote the person's panel preference.
+      expect(await page.evaluate(() => window.localStorage.getItem("weft.agentOpen"))).toBeNull();
+    });
   });
 
   test.describe("on a touch phone", () => {

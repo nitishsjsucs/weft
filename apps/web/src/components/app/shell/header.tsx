@@ -9,8 +9,10 @@ import { ChevronRight, PanelLeft, PanelRight, Search } from "lucide-react";
 import { Button } from "@weft/ui/components";
 import { cn } from "@weft/ui";
 import { W3_SHELL_TID, W3_TOPBAR_SHELL_DOM } from "@weft/contracts";
+import { CONVERSATION_TID } from "../../../../../../packages/contracts/src/ext/assist";
 import { crumbs } from "../nav";
 import { useAgent } from "../agent-context";
+import { taskDotLabel } from "../../assist/conversation-core";
 import { useCrumbTitle } from "./crumbs";
 import { EnvPill } from "./env-pill";
 import { barIconClass } from "./segment";
@@ -42,6 +44,8 @@ function Breadcrumb() {
   );
 }
 
+const TASK_DOT_ID = "agent-task-dot";
+
 /**
  * `sidebarVisible` is the docked sidebar (it carries search, so the bar shows a search icon only without it);
  * `sidebarExpanded` is the docked sidebar or the drawer below 1024 px, for the toggle's aria-expanded.
@@ -65,13 +69,19 @@ export function Header({ sidebarVisible, sidebarExpanded, onToggleSidebar, onOpe
           variant="ghost"
           size="icon"
           data-testid={W3_SHELL_TID.agentToggle}
-          className={barIconClass}
+          className={cn(barIconClass, "relative")}
           onClick={() => agent.setOpen((o) => !o)}
           aria-label="Toggle agent panel"
           aria-pressed={agent.open}
           aria-controls={AGENT_PANEL_ID}
+          aria-describedby={agent.taskDot ? TASK_DOT_ID : undefined}
         >
           <PanelRight strokeWidth={1.5} />
+          {/* The conversation's task state (the cursor's task card and pill are gone): working, waiting on you, done. */}
+          {agent.taskDot ? (
+            <span id={TASK_DOT_ID} data-testid={CONVERSATION_TID.taskDot} data-state={agent.taskDot} role="img" aria-label={taskDotLabel(agent.taskDot)} title={taskDotLabel(agent.taskDot)}
+              className={cn("pointer-events-none absolute top-1 right-1 size-2 rounded-full ring-2 ring-background", agent.taskDot === "waiting" ? "bg-amber-9" : agent.taskDot === "working" ? "bg-blue-9 motion-safe:animate-pulse" : "bg-green-9")} />
+          ) : null}
         </Button>
       </header>
     </div>

@@ -50,8 +50,14 @@ test("autoplay finishes the tour by itself within 180 s", async ({ page, weft, w
   expect(at["approve"]! - at["inbox-proposal"]!, "step 6 runs under 15 s").toBeLessThan(15_000);
   const executed = (await weft.proposals("executed")).filter((p) => !executedBefore.has(p.id));
   expect(executed.map((p) => p.command), "only the rate change executes").toEqual(["tax.update_rate"]);
-  // Exactly one chat question (the chart): the ask step must never send a second, cut-off prompt.
+  // Exactly one chat question (the chart): the ask step must never send a second, cut-off prompt. The panel asks on
+  // the assist lane, which hands an analysis to a chat run in the same thread: that pair is one question, so the
+  // count is of the runs that answered, and the one handoff allowed is that answer's own.
   const chats = (await weft.agentRuns()).filter((r) => !runsBefore.has(r.id) && r.trigger === "chat");
-  expect(chats.length, "one chat run, for the chart").toBe(1);
+  const answered = chats.filter((r) => r.terminalReason !== "HANDED_OFF");
+  const handedOff = chats.filter((r) => r.terminalReason === "HANDED_OFF");
+  expect(answered.length, "one chat run, for the chart").toBe(1);
+  expect(handedOff.length, "at most the chart question's own handoff").toBeLessThanOrEqual(1);
+  for (const h of handedOff) expect(h.threadId, "the handoff continues in the chart answer's thread").toBe(answered[0]!.threadId);
   expect(consoleErrors, "no console errors").toEqual([]);
 });

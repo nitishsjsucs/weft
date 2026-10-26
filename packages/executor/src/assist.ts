@@ -10,7 +10,7 @@ import { ID_SHAPE, idPrefixOf, Refused } from "@weft/contracts";
 import { auditRowVisible, commandDomain, expenses, inScope, proposalVisible, readScopeOf, viewerIdOf, type ReadScope, type WeftCommand } from "@weft/core";
 import { principals, proposals, type DbTx } from "@weft/db";
 import {
-  anchorOn, ASSIST_ANCHORS, ASSIST_COPY, ASSIST_NAV, ASSIST_RECORD_ROUTES, ASSIST_SCREEN_FILE, ASSIST_SHOW_ACTIONS, checkIntent, checkRoute, fillSelectors, HandoffArgs, NavigateArgs, parseTarget, PointArgs, readsMutating,
+  anchorOn, ASSIST_ANCHORS, ASSIST_COPY, ASSIST_INTENTS, ASSIST_NAV, ASSIST_RECORD_ROUTES, ASSIST_SCREEN_FILE, ASSIST_SHOW_ACTIONS, checkIntent, checkRoute, fillSelectors, HandoffArgs, NavigateArgs, parseTarget, PointArgs, readsMutating,
   hintName, patternDomain, queryNeedProblem, routeDomains, routePattern, SayArgs, ScreenMap, shortLabel, ShowArgs, showRefusal, splitRoute, stepRefusal, StepsArgs, viewParamProblem, type AssistAnchor, type AssistEffect, type AssistShowAction, type AssistTarget, type ScreenItem, type WalkStepEffect,
 } from "../../contracts/src/ext/assist";
 import { NODE_HOSTED, type Engine } from "./engine";
@@ -26,6 +26,12 @@ const base = {
 };
 
 /** The run file that holds this request's screen map. */
+/** The anchor a record page's own open intent rings (people.open: the record tabs), for a navigation with no target. */
+function landingAnchor(pattern: string): string | null {
+  const d = ASSIST_INTENTS.find((x) => x.anchor && x.route && !x.route.includes("?") && x.route.replace(/\{[A-Za-z]+\}/g, ":id") === pattern);
+  return d?.anchor ?? null;
+}
+
 export function assistScreenKey(companyId: string, runId: string): string {
   return `${runRel(companyId, runId)}/${ASSIST_SCREEN_FILE}`;
 }
@@ -336,6 +342,7 @@ export function assistCommands(e: Engine): WeftCommand[] {
       await routeRecordsExist(deps.tx, ctx, r, r.route);
       let target: AssistTarget | null = null;
       let selectors: string[] = [];
+      let landed = false;
       if (i.target) {
         const t = parseTarget(i.target);
         if (!t || t.kind !== "anchor") throw new Refused("INVALID_INPUT", "After a navigation the target is #<anchor> of the destination page; screen map numbers belong to the current page", { hint: "Leave target null, or name a known anchor of the page you open.", example: { route: r.route, target: null } });
@@ -344,9 +351,16 @@ export function assistCommands(e: Engine): WeftCommand[] {
         if (await hiddenFor(deps.tx, ctx, a)) throw new Refused("UNKNOWN_REFERENCE", `#${t.anchor} is not in this person's sidebar: their access does not open ${a.label}`, { hint: "Leave target null to open the page only.", example: { route: r.route, target: null } });
         target = t;
         selectors = a.selectors;
+      } else {
+        // A record page opened with no target rings what its own open intent rings (a person's record tabs), the same
+        // as its Show me chip: a show that only changed the page left nothing marked (measured on the live model).
+        const landing = landingAnchor(r.pattern);
+        const a = landing ? anchorOn(landing, r.pattern, { hosted: hostedOf(e) }) : null;
+        // The page is the record, so no name hint narrows the ring (a hint like "Lena's profile" names no element on it).
+        if (landing && a && !a.mutating && !a.params?.length && !(await hiddenFor(deps.tx, ctx, a))) { target = { kind: "anchor", anchor: landing }; selectors = a.selectors; landed = true; }
       }
       const label = i.label ? shortLabel(i.label) : target ? ASSIST_ANCHORS[(target as { anchor: string }).anchor]!.label : null;
-      const data: AssistEffect = { effect: "navigate", route: r.route, target, label, selectors, hint: hintName(i.hint) };
+      const data: AssistEffect = { effect: "navigate", route: r.route, target, label, selectors, hint: landed ? null : hintName(i.hint) };
       return { data, summary: `Opened ${navLabel(r.route)}${target && label ? ` and pointed at ${label}` : ""}` };
     },
   };

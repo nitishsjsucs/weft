@@ -116,7 +116,7 @@ describe("the dictation client (both apps' route)", () => {
     const down = await transcribe(new Blob([]), (async () => { throw new TypeError("Failed to fetch"); }) as unknown as typeof fetch).catch((e: unknown) => e);
     expect(down).toMatchObject({ code: null, status: 0 });
   });
-  it("cuts the clip at the cap it is given (15 s for the cursor assistant)", async () => {
+  it("cuts the clip at the cap it is given (15 s for the local route)", async () => {
     const made: number[] = [];
     const audio: OfflineAudio = (_c, frames) => {
       made.push(frames);

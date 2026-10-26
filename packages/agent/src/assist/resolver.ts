@@ -1,20 +1,25 @@
 // The instant path for "where is X" and "how do I Y" (research/cursor-assistant.md 4.3): a deterministic resolver over
 // the help corpus, the screen map's labels and the nav registry. When it matches confidently, the assist run plays its
-// answer (point, or navigate then point, plus one popover line) through the same presentation tools and the same
-// executor checks, on a stand-in provider that makes no model call and costs nothing. Anything else (a question that
-// needs data, a request to change something, two equally good matches) goes to the model.
+// answer through the same presentation tools and the same executor checks, on a stand-in provider that makes no model
+// call and costs nothing. What it plays follows the request's show tier (the conversation spec 3.4): "none" answers in
+// words with a "Take me there" chip, "locate" points on this page or answers in words with the chip, "show" opens the
+// page and points, "walk" plays the walkthrough. Anything else (a question that needs data, a request to change
+// something, two equally good matches) goes to the model.
 import type { ModelProvider } from "@weft/contracts";
 import {
-  anchorOn, ASSIST_ANCHORS, ASSIST_HELP, ASSIST_NAV, routePattern, type AssistInput, type ScreenItem,
+  anchorOn, ASSIST_ANCHORS, ASSIST_HELP, ASSIST_NAV, CHOICE_TEXT_RE, readsShowRequest, routePattern, type AssistInput, type ScreenItem, type ShowTier,
 } from "../../../contracts/src/ext/assist";
 
 export interface AssistCall { name: "ui__point" | "ui__navigate" | "ui__show" | "ui__say" | "ui__handoff" | "ui__steps"; args: Record<string, unknown> }
 /**
  * help, screen, nav: an instant answer; choice: a pick from an earlier question's options; handoff: a change request,
  * which code hands to the full agent; pointer: an explain question about a record the person's access does not open
- * (the pointer read was refused), answered in code words with no model call.
+ * (the pointer read was refused), answered in code words with no model call; voice: a spoken approve or deny while the
+ * thread has open proposals, answered in code words (voice never decides a card).
+ * `place`: where the answer lives, when it was said in words instead of moving there (a request that did not ask to be
+ * shown); the trace offers it as the "Take me there" chip.
  */
-export interface AssistResolution { via: "help" | "screen" | "nav" | "choice" | "handoff" | "pointer"; id: string; calls: AssistCall[] }
+export interface AssistResolution { via: "help" | "screen" | "nav" | "choice" | "handoff" | "pointer" | "voice"; id: string; calls: AssistCall[]; place?: { route: string; anchor: string | null; label: string } }
 
 /** A request to change something (not a where or how question): the full agent takes it, with proposals a person approves. */
 const CHANGE = /^(?:(?:please|can you|could you|would you|i want to|i need to|help me)\s+)?(?:give|raise|pay|fix|change|update|set|add|remove|delete|terminate|fire|hire|enroll|cancel|submit|run|process|correct|adjust|book|request|schedule|send|email|file|create|reimburse|issue|increase|decrease|transfer|offboard|onboard|correct|rehire)\b/;
@@ -26,7 +31,7 @@ export function readsAsChange(question: string): boolean {
   return CHANGE.test(norm(question));
 }
 /** "Lena Brooks (wrk_0026)": the person picked one of an earlier question's options (contracts choiceText). */
-const CHOICE = /^(.{1,80}) \(((?:wrk|pay|prp)_[A-Za-z0-9_]{1,40})\)$/;
+const CHOICE = CHOICE_TEXT_RE;
 /**
  * An earlier request that only asked to open a record ("Open the account executive's record"): a choice answers it by
  * opening the one picked. One that asked for something about the record (a paycheck, a tab, a figure) goes to the
@@ -117,25 +122,50 @@ function targetHere(input: AssistInput, anchor: string | null, label: string, na
   return null;
 }
 
-function answer(route: string, anchor: string | null, label: string, text: string, input: AssistInput, names: string[], hosted: boolean): AssistCall[] {
+const say = (text: string): AssistCall => ({ name: "ui__say", args: { text } });
+/** Whether a tier lets the answer move the page (navigate, show, steps); "locate" only rings what is on this page. */
+const moves = (show: ShowTier) => show === "show" || show === "walk";
+
+/**
+ * The calls for a place the answer names. On this page it is pointed at (never a move that loses the page, its drawer
+ * or its tab) when the request asked where it is or to be shown it, and only named in words otherwise. On another page
+ * it is opened only when the request asked to be shown; otherwise the answer is the words, and the place is the
+ * "Take me there" chip.
+ */
+function answer(route: string, anchor: string | null, label: string, text: string, input: AssistInput, names: string[], hosted: boolean, show: ShowTier): Pick<AssistResolution, "calls" | "place"> {
   const here = input.screen.route.split("?")[0]!;
-  // The answer's page, or an anchor that is on this page too (the top bar's, on every page): pointed at in place,
-  // never a move that loses the page, its drawer or its tab.
+  // The answer's page, or an anchor that is on this page too (the top bar's, on every page).
   const same = routePattern(here) === route || here === route || (!!anchor && !!anchorOn(anchor, input.screen.route, { hosted }));
   if (same) {
     const t = targetHere(input, anchor, label, names);
-    if (t) return [{ name: "ui__point", args: { target: t, label, hint: t.startsWith("#") ? names[0] ?? null : null } }, { name: "ui__say", args: { text } }];
+    if (t && show === "none") return { calls: [say(text)] };
+    if (t) return { calls: [{ name: "ui__point", args: { target: t, label, hint: t.startsWith("#") ? names[0] ?? null : null } }, say(text)] };
   }
-  return [{ name: "ui__navigate", args: { route, target: anchor ? `#${anchor}` : null, label, hint: names[0] ?? null } }, { name: "ui__say", args: { text } }];
+  if (!moves(show)) return { calls: [say(text)], place: { route, anchor, label } };
+  return { calls: [{ name: "ui__navigate", args: { route, target: anchor ? `#${anchor}` : null, label, hint: names[0] ?? null } }, say(text)] };
+}
+
+/** A walkthrough the request did not ask to be walked through: its steps in words, one line each, within ui.say's 600 characters. */
+function stepsInWords(steps: NonNullable<(typeof ASSIST_HELP)[number]["steps"]>): string {
+  const lines = ["Here are the steps; say walk me through it to see each one on the page."];
+  for (const [i, st] of steps.entries()) {
+    const first = /^[^.]*\./.exec(st.text)?.[0] ?? st.text;
+    const line = `${i + 1}. ${st.label}: ${first}`;
+    if (lines.join("\n").length + line.length + 1 > 600) break;
+    lines.push(line);
+  }
+  return lines.join("\n");
 }
 
 /**
  * The resolution, or null when the question is not a where or how question the resolver can answer for sure.
  * `earlier`: the thread's last earlier question, when the exchange continues a conversation; a choice continues it.
  */
-export function resolveAssist(question: string, input: AssistInput, opts: { hosted?: boolean; earlier?: string | null } = {}): AssistResolution | null {
+export function resolveAssist(question: string, input: AssistInput, opts: { hosted?: boolean; earlier?: string | null; show?: ShowTier } = {}): AssistResolution | null {
   const t = norm(question);
   if (!t) return null;
+  // The request's show tier (the API reads it once per run and passes it; a choice takes the earlier request's).
+  const show = opts.show ?? readsShowRequest(question);
   const choice = CHOICE.exec(question.trim());
   if (choice) {
     const id = choice[2]!;
@@ -145,8 +175,9 @@ export function resolveAssist(question: string, input: AssistInput, opts: { host
     if (before && readsAsChange(before)) {
       return { via: "handoff", id: "change", calls: [{ name: "ui__handoff", args: { reason: "change", task: `${before.slice(0, 480)} (the person means ${label.slice(0, 80)}, ${id})` } }] };
     }
-    // Anything but a plain open: the model reads the earlier turn and continues it with the id picked.
-    if (before && !OPEN_ONLY.test(norm(before))) return null;
+    // Anything but a plain open: the model reads the earlier turn and continues it with the id picked. A request that
+    // did not ask to be shown gets its answer in words from the model too.
+    if ((before && !OPEN_ONLY.test(norm(before))) || !moves(show)) return null;
     const c = CHOICE_INTENT[id.slice(0, 4)]!;
     return { via: "choice", id, calls: [{ name: "ui__show", args: { intent: c.intent, params: [{ name: c.param, value: id }], target: null, action: null, label: label.slice(0, 40) } }, { name: "ui__say", args: { text: `Here is ${label.slice(0, 80)}.` } }] };
   }
@@ -154,15 +185,17 @@ export function resolveAssist(question: string, input: AssistInput, opts: { host
   // A walkthrough question ("walk me through payroll", "how do I run payroll end to end") is a how question too.
   const walk = ASSIST_HELP.find((h) => h.steps && h.phrases.some((p) => new RegExp(p).test(t)));
   if (walk) {
+    // Played on the page only when the request asked to be walked through or shown; otherwise the steps in words.
+    if (!moves(show)) return { via: "help", id: walk.id, calls: [say(stepsInWords(walk.steps!))], place: { route: walk.route, anchor: walk.anchor, label: walk.label } };
     const steps = walk.steps!.map((st) => ({ route: st.route, target: `#${st.anchor}`, label: st.label, text: st.text }));
-    return { via: "help", id: walk.id, calls: [{ name: "ui__steps", args: { steps } }, { name: "ui__say", args: { text: walk.answer } }] };
+    return { via: "help", id: walk.id, calls: [{ name: "ui__steps", args: { steps } }, say(walk.answer)] };
   }
   if (!where) return readsAsChange(question) ? { via: "handoff", id: "change", calls: [{ name: "ui__handoff", args: { reason: "change", task: question.trim().slice(0, 600) } }] } : null;
   const names = namesIn(question.trim());
 
   // 1. The help corpus: the first entry whose phrase matches (the corpus is ordered most specific first).
   const help = ASSIST_HELP.find((h) => !h.steps && h.phrases.some((p) => asksAbout(new RegExp(p), t)));
-  if (help) return { via: "help", id: help.id, calls: answer(help.route, help.anchor, help.label, help.answer, input, names, !!opts.hosted) };
+  if (help) return { via: "help", id: help.id, ...answer(help.route, help.anchor, help.label, help.answer, input, names, !!opts.hosted, show) };
 
   // 2. A label on screen that the question names in full, when exactly one element has it.
   const qw = new Set(words(question));
@@ -170,7 +203,8 @@ export function resolveAssist(question: string, input: AssistInput, opts: { host
   const distinct = [...new Map(labelled.map((i) => [norm(i.label), i])).values()];
   if (distinct.length === 1) {
     const i = distinct[0]!;
-    return { via: "screen", id: `item-${i.n}`, calls: [{ name: "ui__point", args: { target: `@${i.n}`, label: i.label.slice(0, 40) } }, { name: "ui__say", args: { text: `It is here: ${i.label.slice(0, 60)}.` } }] };
+    if (show === "none") return { via: "screen", id: `item-${i.n}`, calls: [say(`It is on this page: ${i.label.slice(0, 60)}.`)] };
+    return { via: "screen", id: `item-${i.n}`, calls: [{ name: "ui__point", args: { target: `@${i.n}`, label: i.label.slice(0, 40) } }, say(`It is here: ${i.label.slice(0, 60)}.`)] };
   }
 
   // 3. A page the question names, when exactly one page matches best. A word that is also plain English ("it",
@@ -180,9 +214,9 @@ export function resolveAssist(question: string, input: AssistInput, opts: { host
   if (scored.length && (scored.length === 1 || scored[0]!.len > scored[1]!.len)) {
     const n = scored[0]!.n;
     const here = input.screen.route.split("?")[0] === n.href;
-    const text = here ? `You are on ${n.label}.` : `${n.label} is in the sidebar; here it is.`;
-    if (here) return { via: "nav", id: n.slug, calls: [{ name: "ui__say", args: { text } }] };
-    return { via: "nav", id: n.slug, calls: [{ name: "ui__navigate", args: { route: n.href, target: null, label: n.label } }, { name: "ui__say", args: { text } }] };
+    if (here) return { via: "nav", id: n.slug, calls: [say(`You are on ${n.label}.`)] };
+    if (!moves(show)) return { via: "nav", id: n.slug, calls: [say(`${n.label} is in the sidebar.`)], place: { route: n.href, anchor: null, label: n.label } };
+    return { via: "nav", id: n.slug, calls: [{ name: "ui__navigate", args: { route: n.href, target: null, label: n.label } }, say(`${n.label} is in the sidebar; here it is.`)] };
   }
   return null;
 }

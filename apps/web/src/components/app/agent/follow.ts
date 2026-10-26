@@ -50,7 +50,7 @@ export function routineIdOf(row: Pick<FollowRow, "cacheKey">): string | null {
 }
 
 /** A conversation run as GET /v1/agent/runs?trigger=chat lists it: the viewer's own, with the question asked. */
-export interface TaskRow { id: string; mode?: string; status: string; question: string | null; createdAt: string }
+export interface TaskRow { id: string; mode?: string; status: string; question: string | null; createdAt: string; threadId?: string | null }
 
 /** Which conversation runs the follower adds: the person's own narrated tasks that still go on, oldest first. */
 export function activeTasks(rows: readonly TaskRow[]): TaskRow[] {

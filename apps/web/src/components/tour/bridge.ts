@@ -7,6 +7,8 @@ export interface ShellBridge {
   clearThread(): void;
   /** Run ids in the agent thread, oldest first. */
   runIds(): string[];
+  /** The run that holds a turn now: after a handoff, the chat run the assist run handed to. */
+  resolve?(runId: string): string;
   openNav(): void;
   closeNav(): void;
   /** Sidebar visible (64rem and up). */

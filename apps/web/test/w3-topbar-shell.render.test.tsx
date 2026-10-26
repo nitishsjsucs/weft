@@ -157,6 +157,6 @@ describe("the agent panel header", () => {
     expect(docked).toContain(`id="${W3_TOPBAR_SHELL_DOM.agentPanel}"`);
     expect(docked).not.toContain("Close agent panel");
     expect(overlay).toContain('aria-label="Close agent panel"');
-    for (const b of tagsWith(overlay, "aria-label").filter((t) => /New thread|Close agent panel/.test(t))) expect(attrOf(b, "class")).toContain("size-8");
+    for (const b of tagsWith(overlay, "aria-label").filter((t) => /New conversation|Close agent panel/.test(t))) expect(attrOf(b, "class")).toContain("size-8");
   });
 });

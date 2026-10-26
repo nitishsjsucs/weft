@@ -3,18 +3,18 @@
 // shows the scene the page is on: its code caption, and under it in muted type the agent's one line beside that
 // batch when it passed grounding. Then the Inbox finale's beats, and once the task is done its grounded answer with
 // code outcome lines per card. Its controls are the person's: Pause and Resume (Space on the card; Escape pauses),
-// Skip, Stop task (the cards it filed stay in the Inbox), Watch quietly (remembered), Continue now while it waits, Show
-// me what happened, and Open in Agent. Every word on it is code, a stored preview's, or grounded model text.
+// Skip, Stop task (the cards it filed stay in the Inbox), Continue now while it waits, and Show me what happened. It
+// shows only for a replay the person asked for: the task itself lives in the agent panel. Every word on it is code, a
+// stored preview's, or grounded model text.
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
-import { ExternalLink, Pause, Play, ShieldAlert, SkipForward, Square } from "lucide-react";
+import { Pause, Play, ShieldAlert, SkipForward, Square } from "lucide-react";
 import { ShimmerText } from "@weft/ui/components";
 import { cn } from "@weft/ui";
 import { formatCents, type ProposalStatus } from "@weft/contracts";
 import { ASSIST_TID, type ClosingChip } from "../../../../../packages/contracts/src/ext/assist";
 import { FINALE_COPY, HOLD_CAPTION, lastRound, type TaskFinale, type TaskInfo } from "../../../../../packages/contracts/src/ext/present";
 import { invalidate } from "@/lib/api/hooks";
-import { followInPlace } from "@/lib/url-state";
 import { AnswerView } from "../app/agent/answer-view";
 import { ApprovalCard } from "../app/agent/approval-card";
 import { taintText } from "../app/agent/untrusted";
@@ -25,7 +25,7 @@ import type { PresenterView } from "./presenter";
 import { PILL_WORDS, pillState, roundLabel, type FinaleBeat } from "./presenter-core";
 import type { AssistTrace } from "./run-core";
 import { chipLabel, clipAnswer } from "./run-core";
-import { viewPatch, type StopState } from "./surface-core";
+import type { StopState } from "./surface-core";
 
 export type SendState = "idle" | "sending" | "failed";
 
@@ -52,7 +52,6 @@ export interface TaskCardProps {
   onResume: () => void;
   onSkip: () => void;
   onStop: () => void;
-  onQuiet: (on: boolean) => void;
   onContinue: () => void;
   onReplay: () => void;
   onShowFinale: () => void;
@@ -61,7 +60,6 @@ export interface TaskCardProps {
   onReply: () => void;
 }
 
-const agentHref = (threadId: string) => `/app/agent?thread=${encodeURIComponent(threadId)}`;
 const working = (s: string | undefined) => !s || s === "queued" || s === "running";
 
 function Btn({ testId, onClick, children, label, primary, disabled, big }: { testId: string; onClick: () => void; children: ReactNode; label?: string; primary?: boolean; disabled?: boolean; big: boolean }) {
@@ -210,10 +208,6 @@ export function TaskCard(p: TaskCardProps) {
       {v.tookOver && !v.finaleDone && playing ? (
         <p role="status" data-testid={ASSIST_TID.taskTakeover} className="text-1 text-gray-11">{TASK_COPY.takeover}</p>
       ) : null}
-      {v.quiet && playing ? <p className="text-1 text-gray-10">{TASK_COPY.quietOn}</p> : null}
-      {p.reducedMotion && !v.quiet && v.played === 1 && playing ? (
-        <p className="flex flex-wrap items-center gap-1.5 text-1 text-gray-11">{TASK_COPY.reducedMotion} <button type="button" className="text-blue-11 underline" onClick={() => p.onQuiet(true)}>{TASK_COPY.quiet}</button></p>
-      ) : null}
       {v.finaleChip ? (
         <button type="button" data-testid={ASSIST_TID.chip} onClick={p.onShowFinale} className="w-fit rounded-full bg-gray-3 px-2.5 py-1 text-1 text-gray-12 hover:bg-gray-4">{FINALE_COPY.chip(v.finaleChip)}</button>
       ) : null}
@@ -261,14 +255,7 @@ export function TaskCard(p: TaskCardProps) {
         ) : null}
         {!live && scenes.length && !v.replaying ? <Btn testId={ASSIST_TID.taskReplay} big={big} onClick={p.onReplay}>{TASK_COPY.replay}</Btn> : null}
       </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <label className={cn("inline-flex cursor-pointer items-center gap-1.5 text-1 text-gray-11", big && "min-h-11")}>
-          <input type="checkbox" data-testid={ASSIST_TID.taskQuiet} checked={v.quiet} onChange={(e) => p.onQuiet(e.target.checked)} className={cn(big ? "size-5" : "size-3.5")} />
-          {TASK_COPY.quiet}
-        </label>
-        <Link href={agentHref(p.threadId)} onClick={(e) => followInPlace(e, agentHref(p.threadId), viewPatch(agentHref(p.threadId)))} data-testid={ASSIST_TID.openInAgent} className={cn("inline-flex items-center gap-1 text-1 text-gray-10 hover:text-foreground", big && "min-h-11")}>{ASSIST_COPY.openInAgent} <ExternalLink className="size-3" aria-hidden /></Link>
-        {p.sheet ? <button type="button" onClick={() => p.onExpand(false)} className="min-h-11 text-1 text-gray-10 hover:text-foreground">{TASK_COPY.collapse}</button> : null}
-      </div>
+      {p.sheet ? <button type="button" onClick={() => p.onExpand(false)} className="min-h-11 w-fit text-1 text-gray-10 hover:text-foreground">{TASK_COPY.collapse}</button> : null}
     </section>
   );
 }

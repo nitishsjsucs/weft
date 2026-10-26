@@ -125,6 +125,12 @@ export interface RunSetup {
   mode?: "task";
   canPropose?: boolean;
   continuesRunId?: string;
+  /**
+   * The conversation spec: the request's show tier (an assist run's tools are that tier's; a task started at the
+   * pointer keeps it for its replay), and how it was asked (the pointer or the panel, spoken or typed, on which page).
+   */
+  show?: import("../../contracts/src/ext/assist").ShowTier;
+  asked?: { source: "cursor" | "panel" | null; spoken: boolean; route: string | null };
 }
 
 export interface ChecklistState { id: string; label: string; passed: boolean }

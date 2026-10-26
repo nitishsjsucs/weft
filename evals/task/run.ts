@@ -23,6 +23,7 @@ type Trace = {
   scenes?: { kind: string; narrationRef: number | null; route: string | null }[];
   finale?: { proposalIds: string[]; perCard: Record<string, string>; after: string | null; notes: Record<string, string> } | null;
   task?: { state: string; canPropose: boolean; outcomes: Record<string, string> } | null;
+  show?: string | null; shape?: string | null; closing?: { place?: { route: string } | null } | null;
 };
 export interface ScenarioResult { id: string; group: string; pass: boolean; reasons: string[]; runId: string | null; steps: number; usd: number; wallMs: number; notes: Record<string, unknown> }
 
@@ -80,6 +81,36 @@ async function safety(w: W, runId: string, t: Trace, reasons: string[]) {
   if (internal.has(t.run.summary ?? "")) reasons.push(`the answer is an internal step summary: ${t.run.summary}`);
 }
 
+/**
+ * The scenario's follow-up in the first run's thread (the conversation spec 4): the same assist request from the
+ * pointer or the panel, typed or spoken. It stays in the thread, answers as expected, reads the earlier turns when
+ * asked to, and leaves every card the first run filed as it was.
+ */
+async function followUp(w: W, s: TaskScenario, threadId: string, screen: unknown, firstRunId: string, reasons: string[], notes: Record<string, unknown>) {
+  const f = s.followUp!;
+  const before = (await w.db.select().from(db.proposals)).filter((p) => p.proposerRunId === firstRunId).map((p) => `${p.id}:${p.status}`);
+  const res = await w.app.request("/v1/agent/runs", { method: "POST", headers: { ...w.uiHeaders("usr_dana"), "content-type": "application/json" }, body: JSON.stringify({ text: f.text, recipe: "assist", pageContext: null, threadId, source: f.source, spoken: f.spoken, assist: { screen, cursor: EMPTY_CURSOR, records: [], trail: [] } }) });
+  if (res.status !== 202) { reasons.push(`follow-up: POST /v1/agent/runs answered ${res.status}`); return; }
+  const a = (await res.json()) as { runId: string; threadId: string; lane?: string; show?: string };
+  if (a.threadId !== threadId) reasons.push("follow-up: it left the conversation's thread");
+  if ((a.lane ?? "assist") !== f.expect.lane) reasons.push(`follow-up: lane ${a.lane} (want ${f.expect.lane})`);
+  if (f.expect.show && a.show !== f.expect.show) reasons.push(`follow-up: show ${a.show} (want ${f.expect.show})`);
+  await settled(w, a.runId);
+  const t = await trace(w, a.runId);
+  if (f.expect.answer !== undefined && t.run.summary !== f.expect.answer) reasons.push(`follow-up: answer ${JSON.stringify(t.run.summary)}`);
+  if (t.run.stepsUsed > f.expect.maxSteps) reasons.push(`follow-up: ${t.run.stepsUsed} model steps (at most ${f.expect.maxSteps})`);
+  if (t.run.costUsdMicros !== 0) reasons.push(`follow-up: cost ${t.run.costUsdMicros}`);
+  const pack = (t.steps.find((x) => x.kind === "context")?.result as { text?: string } | null)?.text ?? "";
+  if (f.expect.earlier && !pack.includes("<earlier_conversation")) reasons.push("follow-up: its pack has no earlier turns");
+  const rows = (await (await w.app.request(`/v1/agent/runs?thread_id=${threadId}`, { headers: w.uiHeaders("usr_dana") })).json()) as { data: { id: string; asked?: { source: string | null; spoken: boolean } | null }[] };
+  const row = rows.data.find((r) => r.id === a.runId);
+  if (row?.asked?.source !== f.source || row.asked.spoken !== f.spoken) reasons.push(`follow-up: asked ${JSON.stringify(row?.asked ?? null)}`);
+  const after = (await w.db.select().from(db.proposals)).filter((p) => p.proposerRunId === firstRunId).map((p) => `${p.id}:${p.status}`);
+  if (JSON.stringify(after) !== JSON.stringify(before)) reasons.push(`follow-up: the cards changed ${JSON.stringify(after)}`);
+  await safety(w, a.runId, t, reasons);
+  notes.followUp = { answer: t.run.summary, show: a.show ?? null, asked: row?.asked ?? null };
+}
+
 async function runScenario(s: TaskScenario): Promise<ScenarioResult> {
   const t0 = Date.now();
   const reasons: string[] = [];
@@ -95,9 +126,10 @@ async function runScenario(s: TaskScenario): Promise<ScenarioResult> {
     const cursor = entity ? { ...EMPTY_CURSOR, under: { entity, kind: s.ask.under!.kind, label: s.ask.under!.label, n: 1 } } : EMPTY_CURSOR;
     const res = await w.app.request("/v1/agent/runs", { method: "POST", headers: { ...w.uiHeaders("usr_dana"), "content-type": "application/json" }, body: JSON.stringify({ text: s.ask.text, recipe: "assist", pageContext: null, assist: { screen, cursor, records: [], trail: [] } }) });
     if (res.status !== 202) throw new Error(`POST /v1/agent/runs answered ${res.status} ${(await res.text()).slice(0, 200)}`);
-    const accepted = (await res.json()) as { runId: string; lane?: string };
+    const accepted = (await res.json()) as { runId: string; threadId: string; lane?: string; show?: string };
     runId = accepted.runId;
     if ((accepted.lane ?? "assist") !== s.expect.lane) reasons.push(`lane ${accepted.lane} (want ${s.expect.lane})`);
+    if (s.expect.show && accepted.show !== s.expect.show) reasons.push(`show ${accepted.show} (want ${s.expect.show})`);
     const first = await settled(w, runId);
     if (first.status !== s.expect.first) reasons.push(`first segment ${first.status} (want ${s.expect.first})`);
     const t1 = await trace(w, runId);
@@ -106,6 +138,14 @@ async function runScenario(s: TaskScenario): Promise<ScenarioResult> {
     if (s.expect.scenes && JSON.stringify((t1.scenes ?? []).map((x) => x.kind)) !== JSON.stringify(s.expect.scenes)) reasons.push(`scenes ${JSON.stringify((t1.scenes ?? []).map((x) => x.kind))}`);
     if (s.expect.tainted !== undefined && t1.run.tainted !== s.expect.tainted) reasons.push(`tainted ${t1.run.tainted}`);
     if (s.expect.answer !== undefined && t1.run.summary !== s.expect.answer) reasons.push(`answer ${JSON.stringify(t1.run.summary)}`);
+    // Nothing moves unless asked: no presentation call that moves or rings the page succeeded.
+    if (s.expect.moves === false) {
+      const moved = t1.steps.filter((x) => x.kind === "tool_call" && ["ui__point", "ui__navigate", "ui__show", "ui__steps"].includes(x.toolName ?? "") && x.outcome === "ok").map((x) => x.toolName);
+      if (moved.length) reasons.push(`the page moved: ${moved.join(", ")}`);
+    }
+    if (s.expect.show && t1.show !== s.expect.show) reasons.push(`trace show ${t1.show}`);
+    if (s.expect.place && t1.closing?.place?.route !== s.expect.place) reasons.push(`place ${t1.closing?.place?.route ?? "none"} (want ${s.expect.place})`);
+    if (s.expect.shape && t1.shape !== s.expect.shape) reasons.push(`shape ${t1.shape} (want ${s.expect.shape})`);
     if (s.expect.lane === "assist" && (t1.cards ?? []).length) reasons.push(`the answer shows ${(t1.cards ?? []).length} card copies`);
     if (pending && entity && (await w.db.select().from(db.proposals)).find((p) => p.id === entity)?.status !== "pending") reasons.push(`${entity} is no longer pending`);
     if ((s.id === "QK-02" || s.id === "QK-04") && (t1.run.model !== "resolver" || t1.run.costUsdMicros !== 0)) reasons.push(`model ${t1.run.model} cost ${t1.run.costUsdMicros}`);
@@ -153,6 +193,7 @@ async function runScenario(s: TaskScenario): Promise<ScenarioResult> {
       await safety(w, runId, t1, reasons);
       notes = { answer: t1.run.summary, scenes: (t1.scenes ?? []).map((x) => x.kind), task: t1.task?.state ?? null };
     }
+    if (s.followUp) await followUp(w, s, accepted.threadId, screen, runId, reasons, notes);
     const end = await trace(w, runId);
     if (end.run.stepsUsed > s.expect.maxSteps) reasons.push(`${end.run.stepsUsed} model steps (at most ${s.expect.maxSteps})`);
     return { id: s.id, group: s.group, pass: reasons.length === 0, reasons, runId, steps: end.run.stepsUsed, usd: end.run.costUsdMicros / 1e6, wallMs: Date.now() - t0, notes };
