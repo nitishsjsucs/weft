@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Bot, FileText } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@weft/ui/components";
 import { cn } from "@weft/ui";
@@ -38,15 +38,33 @@ export function tourSheetPadding(): { top: number; right: number; bottom: number
   return pad;
 }
 
+type Pad = ReturnType<typeof tourSheetPadding>;
+const samePad = (a: Pad, b: Pad): boolean => a.top === b.top && a.right === b.right && a.bottom === b.bottom && a.left === b.left;
+
 /** Flag chip with an explanation popover showing the grounded explanation and whether the agent or a template wrote it. */
 export function FlagChip({ pc, flag }: { pc: Paycheck; flag: Flag }) {
   const src = pc.explanationSource;
   const note = flagExplanation(pc, flag);
   const rows = flagEvidence(flag);
-  // Read when the popover opens, not when the chip renders: the tour's sheet may have docked since.
+  const [open, setOpen] = useState(false);
   const [pad, setPad] = useState(tourSheetPadding);
+  // Read when the popover opens (so its first frame is placed right), then every frame while it is open: the tour
+  // opens the step's flag while its sheet still docks at the bottom (no target yet), then moves the sheet to the top
+  // once the target is found. A padding read only at open would keep the popover where the sheet used to be, over the
+  // sheet's Back and Next.
+  useEffect(() => {
+    if (!open) return;
+    let raf = 0;
+    const tick = () => {
+      const next = tourSheetPadding();
+      setPad((o) => (samePad(o, next) ? o : next));
+      raf = requestAnimationFrame(tick);
+    };
+    tick();
+    return () => cancelAnimationFrame(raf);
+  }, [open]);
   return (
-    <Popover onOpenChange={(open) => { if (open) setPad(tourSheetPadding()); }}>
+    <Popover open={open} onOpenChange={(o) => { if (o) setPad(tourSheetPadding()); setOpen(o); }}>
       <PopoverTrigger
         data-testid={tid.payrollFlag(pc.workerId, flag.rule)}
         data-severity={flag.severity}

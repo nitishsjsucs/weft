@@ -402,6 +402,27 @@ test.describe("390x844, the new rate and the flags on a phone", () => {
     });
     expect(seen, "every cell of the ringed row is inside the window").toEqual(seen.map(() => true));
   });
+  // The step opens the blocking flag's popover while the sheet still docks at the bottom (no target yet), then the sheet
+  // moves to the top: the popover must move off it, or Next is under the popover and a tap on it lands there.
+  test("step 10: the popover the step opens leaves Next on top and clickable", async ({ page, world }) => {
+    test.skip(!world.rich, "the flags are on the rich world's draft");
+    await openStep(page, "payroll-flags");
+    const pop = page.locator("[data-radix-popper-content-wrapper]:not(:has([data-tour-card]))");
+    await expect(pop, "the step's own flag popover is open").toHaveCount(1);
+    await page.waitForTimeout(600);
+    const s = await scene(page);
+    const layer = s.layers.find((l) => l.z === 50);
+    expect(layer, "the flag popover is an app layer").toBeTruthy();
+    expect(await buttonsCovered(page), "the card's buttons are covered").toEqual([]);
+    // Readable: clear of the card and inside the window.
+    expect(overlap(s.card, layer!.rect), "the popover under the card").toBeLessThanOrEqual(1);
+    expect(layer!.rect.t, "popover top").toBeGreaterThanOrEqual(0);
+    expect(layer!.rect.b, "popover bottom").toBeLessThanOrEqual(844);
+    const next = page.locator("[data-tour-card] [data-tour-primary]");
+    // Playwright's hit check: the click must land on Next itself, not on the popover over it.
+    await next.click({ timeout: 5_000 });
+    await expect(page.locator('[data-tour-card][data-step="ask-chart"]')).toBeVisible();
+  });
   test("step 10: Back and Next stay reachable with any flag's popover open", async ({ page, world }) => {
     test.skip(!world.rich, "the flags are on the rich world's draft");
     await openStep(page, "payroll-flags");
