@@ -7,10 +7,14 @@ import { z } from "zod";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { CHAT_TASK_READ_TOOLS, CHAT_TOOLS, Forbidden, idInMessage, NotFound, ReportResult, TASK_CODE_READS, Unauthorized, ValidationError, type ApprovalCardW3, type ExecutorBundle, type HumanSession, type Proposal, type RunStepRow } from "@weft/contracts";
 import { agentRuns, execRuns, filings, notices, offboardingCases, payrollRuns, principals, proposals, routineRuns, routines, runArtifacts, taxAccounts, withWriteLock, workers, type Db } from "@weft/db";
-import { assistUntrustedSource, closingShow, createRunStore, handoffPageLine, resolveAssist, summarize, type ChatContextSource, type WeftAgentRuntime } from "@weft/agent";
+import { answerForThread, assistUntrustedSource, closingShow, createRunStore, handoffPageLine, resolveAssist, summarize, type ChatContextSource, type WeftAgentRuntime } from "@weft/agent";
 import { proposalVisible, readScopeFor } from "@weft/core";
 import { approvalCardOf, assistScreenKey, executorInternals, fileRunFiles } from "@weft/executor";
-import { ASSIST_TOOLS, AssistInput, assistKnownRecords, assistRecordIds, checkRoute, cleanAssistInput, SCREEN_LIMITS, type AssistHandoffLink, type AssistRunAccepted, type AssistTraceExtras } from "../../../../packages/contracts/src/ext/assist";
+import {
+  anchorOn, answerShape, ASK_SOURCES, ASSIST_ANCHORS, ASSIST_COPY, AssistInput, assistKnownRecords, assistPageName, assistRecordIds, assistToolsFor, checkRoute, cleanAssistInput, fillSelectors,
+  isShowTier, readsChoice, readsMore, readsShowRequest, readsVoiceDecision, SCREEN_LIMITS, splitRoute,
+  type AssistClosing, type AssistHandoffLink, type AssistPlace, type AssistRunAccepted, type AssistTraceExtras, type ShowTier,
+} from "../../../../packages/contracts/src/ext/assist";
 import { RUN_LONG_POLL_MAX_S } from "../../../../packages/contracts/src/ext/cf-agent";
 import type { RunAdmission } from "../../../../packages/contracts/src/ext/cf-platform";
 import type { Weft, WeftEnv } from "../http/context";
@@ -21,7 +25,7 @@ import { sse } from "../http/sse";
 import { stubRoutes } from "../http/stub";
 import { createMemoryRecall } from "../memory/recall";
 import { viewerScope } from "../http/scope";
-import { earlierTurns, lastRequest, questionsOf, runsActingFor, threadBelongsToSomeoneElse } from "../agent/threads";
+import { earlierTurns, lastQuestionInThread, lastRequest, openProposalsInThread, questionsOf, runsActingFor, threadBelongsToSomeoneElse } from "../agent/threads";
 import { AGENT_RUN_TRIGGERS, isThreadId, THREAD_ID_RE, type AgentRunTriggerFilter, type ConversationRunRow } from "../../../../packages/contracts/src/ext/agent-page";
 
 // Steps carry raw model call args, so the trace and the SSE stream go through the executor's redactor (harness 9).
@@ -31,13 +35,15 @@ function redactSafe<T>(weft: Weft, v: T): T {
   return typeof r === "function" ? (JSON.parse(r.call(weft.executor, JSON.stringify(v))) as T) : v;
 }
 
-// threadId (the Agent page): a conversation thread the client minted (`thr_` and 8 to 40 characters); null or omitted
-// starts a single run, as the side panel, MCP and every older caller do.
+// threadId (the Agent page, the side panel and the pointer): a conversation thread the client minted (`thr_` and 8 to
+// 40 characters); null or omitted starts a single run, as MCP and every older caller do.
 // recipe "assist" (the cursor assistant, ext/assist.ts): the body also carries the screen map, the cursor context, the
 // page's records and the trail, validated here and capped at SCREEN_LIMITS.bodyBytes; any other recipe is chat.
+// source and spoken (the conversation spec, additive): where the person asked and whether they spoke it.
 const StartBody = z.object({
   text: z.string().min(1).max(4000), pageContext: z.string().max(400).nullable().optional(), threadId: z.string().regex(THREAD_ID_RE, "threadId is thr_ and 8 to 40 letters, digits, _ or -").nullable().optional(),
   recipe: z.enum(["chat", "assist"]).optional(), assist: AssistInput.optional(),
+  source: z.enum(ASK_SOURCES).optional(), spoken: z.boolean().optional(),
 });
 /** A conversation id as the Agent page mints them: thr_ and 20 hex characters. */
 function newThreadId(): string {
@@ -140,6 +146,27 @@ function withCodeReads(registry: { get?: (n: string) => unknown } | undefined, a
   return [...allowlist, ...TASK_CODE_READS.filter((n) => !allowlist.includes(n) && (!registry?.get || registry.get(n)))];
 }
 
+/** The person a run acted for: the executor's run row for a live run, the agent run row for the seeded history. */
+async function actedFor(db: Db, runId: string): Promise<string | null> {
+  const [er] = await db.select({ onBehalfOf: execRuns.onBehalfOf }).from(execRuns).where(eq(execRuns.id, runId)).limit(1);
+  if (er?.onBehalfOf) return er.onBehalfOf;
+  const [ar] = await db.select({ onBehalfOf: agentRuns.onBehalfOf }).from(agentRuns).where(eq(agentRuns.id, runId)).limit(1);
+  return ar?.onBehalfOf ?? null;
+}
+
+/**
+ * The "Take me there" chip for a place the resolver named in words (the conversation spec 3.4): a registry route and a
+ * known anchor of it, rebuilt by code from the stored resolution, and none for the page the person asked on.
+ */
+function placeOf(raw: { route?: unknown; anchor?: unknown; label?: unknown } | undefined, askedOn: string | null, hosted: boolean): AssistPlace | null {
+  if (!raw || typeof raw.route !== "string") return null;
+  const r = checkRoute(raw.route, { hosted });
+  if (!r.ok) return null;
+  if (askedOn && splitRoute(askedOn).path === splitRoute(r.route).path && splitRoute(askedOn).query === splitRoute(r.route).query) return null;
+  const anchor = typeof raw.anchor === "string" && anchorOn(raw.anchor, r.route, { hosted }) ? raw.anchor : null;
+  return { label: ASSIST_COPY.takeMeThere, page: assistPageName(r.route, { hosted }), route: r.route, anchor, selectors: anchor ? fillSelectors(ASSIST_ANCHORS[anchor]?.selectors ?? [], {}) : [] };
+}
+
 /** The shape both thread minters give (newThreadId here and on the Agent page): hex only, so it spells no words. */
 const MINTED_THREAD_RE = /^thr_[0-9a-f]{20}$/;
 
@@ -208,6 +235,7 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
     let json: unknown;
     try { json = JSON.parse(raw); } catch { throw new ValidationError("The body is JSON: { text, pageContext?, threadId?, recipe?, assist? }"); }
     const body = StartBody.parse(json);
+    const asked = body.source !== undefined || body.spoken !== undefined ? { asked: { source: body.source ?? null, spoken: body.spoken === true } } : {};
     // A thread is one person's conversation: a follow-up into a thread whose runs acted for someone else is refused as
     // if the thread did not exist (its earlier turns would otherwise reach this person's context pack).
     if (body.threadId && await threadBelongsToSomeoneElse(weft.db, session.companyId, body.threadId, session.principalId)) throw new NotFound(`No conversation ${body.threadId}`);
@@ -225,8 +253,19 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
       const cleaned = cleanAssistInput(body.assist, hosted);
       const known = await knownAssistRecords(weft.db, session.companyId, session.principalId, assistRecordIds(cleaned, hosted));
       const input = assistKnownRecords(cleaned, (id) => known.has(id), hosted);
+      // How it was asked, with the page it was asked on (the registry's route), on whichever lane answers it.
+      const askedOn = asked.asked ? { asked: { ...asked.asked, route: input.screen.route } } : {};
       const registry = weft.executor.registry as { get?: (n: string) => unknown } | undefined;
-      const allowlist = ASSIST_TOOLS.filter((n) => !registry?.get || registry.get(n));
+      // Show only when asked (the conversation spec 3.2): code reads the request's show tier once, and the run's
+      // allowlist is that tier's named list, frozen. A choice keeps the tier of the request it continues (a pick with
+      // no earlier request in the thread is the person's own press, so it may open what they picked).
+      const before = readsChoice(body.text) && body.threadId ? await lastQuestionInThread(weft.db, { companyId: session.companyId, threadId: body.threadId, principalId: session.principalId }) : null;
+      const show: ShowTier = readsChoice(body.text) ? (before ? readsShowRequest(before) : "show") : readsShowRequest(body.text);
+      const allowlist = assistToolsFor(show).filter((n) => !registry?.get || registry.get(n));
+      // Voice never decides a card: a spoken approve or deny while this thread has cards waiting is answered in code
+      // words, with no model call and no task.
+      const voiceDecision = body.spoken === true && !!body.threadId && readsVoiceDecision(body.text)
+        && (await openProposalsInThread(weft.db, { companyId: session.companyId, threadId: body.threadId })).length > 0;
       // Every exchange is a conversation (Open in Agent shows it; a handoff and a choice continue it): one is minted
       // when the client sends none, exactly as the Agent page mints them.
       const threadId = body.threadId ?? newThreadId();
@@ -234,8 +273,8 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
       // whole job, or a change the resolver reads that is also an action request, opens a narrated task directly (one
       // admission, no assist step), never a where, how or decision question (readsTaskLane); a reply to a task that
       // ended on a question continues it unless the resolver answers the reply itself; anything else is an assist run.
-      const instant = resolveAssist(body.text, input, hosted);
-      const resolverFree = !instant || instant.via === "handoff";
+      const instant = voiceDecision ? null : resolveAssist(body.text, input, { ...hosted, show });
+      const resolverFree = !voiceDecision && (!instant || instant.via === "handoff");
       const continues = body.threadId && resolverFree ? await needsReplyRun(weft.db, { companyId: session.companyId, threadId: body.threadId, principalId: session.principalId }) : null;
       if (continues || (resolverFree && readsTaskLane(body.text, instant?.via === "handoff"))) {
         // A reply continues a task with the power that task had (proposing only when it could propose, or when the
@@ -253,9 +292,9 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
         });
         await weft.agent.startChat(handle, {
           text: body.text, recipe: "chat", pageContext: page, ...(choice.allowlist ? { allowlist: tools } : {}), threadId,
-          task: { canPropose: choice.mode === "act", ...(continues ? { continuesRunId: continues } : {}) },
+          task: { canPropose: choice.mode === "act", ...(continues ? { continuesRunId: continues } : {}) }, show, ...askedOn,
         });
-        const accepted: AssistRunAccepted = { runId: handle.runId, chatMode: "assist", threadId, lane: "task" };
+        const accepted: AssistRunAccepted = { runId: handle.runId, chatMode: "assist", threadId, lane: "task", show };
         return c.json(accepted, 202);
       }
       const handle = await weft.executor.runs.openChatRun(session, { threadId, surface: "human_ui", allowlist });
@@ -267,12 +306,12 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
       try {
         const untrusted = assistUntrustedSource(input);
         if (untrusted) await executorInternals(weft.executor)?.taintRun(handle.runId, untrusted);
-        await weft.agent.startChat(handle, { text: body.text, recipe: "assist", pageContext: body.pageContext ?? null, allowlist, threadId, assist: input });
+        await weft.agent.startChat(handle, { text: body.text, recipe: "assist", pageContext: body.pageContext ?? null, allowlist, threadId, assist: input, show, ...askedOn, ...(voiceDecision ? { codeAnswer: "voice_decision" as const } : {}) });
       } catch (err) {
         await withWriteLock(() => files.removePrefix(screenKey)).catch(() => undefined);
         throw err;
       }
-      const accepted: AssistRunAccepted = { runId: handle.runId, chatMode: "assist", threadId, lane: "assist" };
+      const accepted: AssistRunAccepted = { runId: handle.runId, chatMode: "assist", threadId, lane: "assist", show };
       return c.json(accepted, 202);
     }
     // A reply in a thread whose last turn was a task that ended on a question continues that task (spec 8.6): a
@@ -284,7 +323,7 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
       const choice = await chooseTaskTools({ db: weft.db, registry: weft.executor.registry, liveProvider: weft.provider?.live === true }, session, body.text, { change: await taskCouldPropose(weft.db, continues) });
       const tools = choice.allowlist ?? [...CHAT_TASK_READ_TOOLS];
       const handle = await weft.executor.runs.openChatRun(session, { threadId: body.threadId!, surface: "human_ui", allowlist: withCodeReads(registry, tools) });
-      await weft.agent.startChat(handle, { text: body.text, recipe: "chat", pageContext: body.pageContext ?? null, ...(choice.allowlist ? { allowlist: tools } : {}), threadId: body.threadId!, task: { canPropose: choice.mode === "act", continuesRunId: continues } });
+      await weft.agent.startChat(handle, { text: body.text, recipe: "chat", pageContext: body.pageContext ?? null, ...(choice.allowlist ? { allowlist: tools } : {}), threadId: body.threadId!, task: { canPropose: choice.mode === "act", continuesRunId: continues }, ...asked });
       return c.json({ runId: handle.runId, chatMode: choice.mode, threadId: body.threadId, lane: "task" }, 202);
     }
     // Harness 5.3 wave 3 amendment: code picks the chat tools (reads, or proposals when the setting is on and the
@@ -292,7 +331,7 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
     const choice = await chooseChatTools({ db: weft.db, registry: weft.executor.registry, liveProvider: weft.provider?.live === true }, session, body.text);
     const allowlist = choice.allowlist ?? [...CHAT_TOOLS];
     const handle = await weft.executor.runs.openChatRun(session, { threadId: body.threadId ?? null, surface: "human_ui", allowlist });
-    await weft.agent.startChat(handle, { text: body.text, recipe: "chat", pageContext: body.pageContext ?? null, ...(choice.allowlist ? { allowlist } : {}), ...(body.threadId ? { threadId: body.threadId } : {}) });
+    await weft.agent.startChat(handle, { text: body.text, recipe: "chat", pageContext: body.pageContext ?? null, ...(choice.allowlist ? { allowlist } : {}), ...(body.threadId ? { threadId: body.threadId } : {}), ...asked });
     return c.json({ runId: handle.runId, chatMode: choice.mode, ...(body.threadId ? { threadId: body.threadId } : {}) }, 202);
   });
 
@@ -320,7 +359,7 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
     const page = rows.slice(0, limit);
     if (!conversation) return c.json({ hasMore: rows.length > limit, count: Math.min(rows.length, limit), data: page });
     const questions = await questionsOf(weft.db, page.filter((x) => x.trigger === "chat"));
-    const data: ConversationRunRow[] = page.map((x) => ({ ...x, question: questions.get(x.id)?.question ?? null, askedFrom: questions.get(x.id)?.askedFrom ?? "agent" }));
+    const data: ConversationRunRow[] = page.map((x) => ({ ...x, question: questions.get(x.id)?.question ?? null, askedFrom: questions.get(x.id)?.askedFrom ?? "agent", asked: questions.get(x.id)?.asked ?? null }));
     return c.json({ hasMore: rows.length > limit, count: Math.min(rows.length, limit), data });
   });
 
@@ -353,7 +392,10 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
     const run = await getRun(id, c);
     const steps = await store.steps(id);
     const filed = await weft.db.select().from(proposals).where(eq(proposals.proposerRunId, id)).orderBy(desc(proposals.createdAt));
-    const setup = steps.find((s) => s.kind === "context" && (s.result as { pack?: boolean } | null)?.pack)?.result as { promptKind?: string; mode?: string; brief?: { onScreen?: string[] } } | undefined;
+    const setup = steps.find((s) => s.kind === "context" && (s.result as { pack?: boolean } | null)?.pack)?.result as {
+      promptKind?: string; mode?: string; brief?: { route?: string; under?: { entity: string } | null; onScreen?: string[] }; show?: unknown; request?: string;
+      resolved?: { place?: { route?: unknown; anchor?: unknown; label?: unknown } };
+    } | undefined;
     // A card the request's screen map already had on the page is never offered again as a copy (the popover rings the
     // card on the page instead).
     const onScreen = new Set(setup?.brief?.onScreen ?? []);
@@ -402,16 +444,29 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
       finaleAnswer = finale?.answer ?? null;
       needsReply = task.state === "needs_reply";
     }
-    const closingOf = () => {
-      // No "Show me" chip for what the person is already looking at: the record under the pointer, the page's record.
-      const brief = (setup as { brief?: { route?: string; under?: { entity: string } | null } } | undefined)?.brief;
+    // The run's show tier (the conversation spec 3.2); a run recorded before tiers has none and plays nothing on its own.
+    const show: ShowTier | null = isShowTier(setup?.show) ? setup.show : null;
+    const closingOf = (): AssistClosing => {
+      // No "Show me" chip for what the person is already looking at: the record under the pointer, the page's record,
+      // and, when the request did not ask to be shown, every record the page already listed.
+      const brief = setup?.brief;
       const page = brief?.route ? checkRoute(brief.route, { hosted }) : null;
-      const here = new Set<string>([...(brief?.under?.entity ? [brief.under.entity] : []), ...(page?.ok ? page.ids : [])]);
-      const cl = closingShow(steps, finaleAnswer ?? run.summary, { hosted, here });
-      return taskRun ? { ...cl, proposals: [], ...(needsReply ? { needsReply: true } : {}) } : cl;
+      const here = new Set<string>([...(brief?.under?.entity ? [brief.under.entity] : []), ...(page?.ok ? page.ids : []), ...(show === "none" || show === "locate" ? brief?.onScreen ?? [] : [])]);
+      const cl = closingShow(steps, finaleAnswer ?? run.summary, { hosted, here, atPointer: assistRun && !taskRun && !handedTo });
+      const place = placeOf(setup?.resolved?.place, brief?.route ?? null, hosted);
+      return { ...(taskRun ? { ...cl, proposals: [], ...(needsReply ? { needsReply: true } : {}) } : cl), ...(place ? { place } : {}) };
     };
-    const closing = run.trigger === "chat" && (assistRun || from || taskRun) && TERMINAL.has(run.status) && run.terminalReason !== "HANDED_OFF" ? closingOf() : null;
-    const extras: AssistTraceExtras = { handoff, closing, cardsFiled: filed.map((f) => f.id), cardsShown: extra.map((p) => p.id), ...taskExtras };
+    // Closing chips for every chat run the viewer's own conversation holds (the pointer, the panel and the Agent page
+    // alike): built from the run's own steps, never from model links.
+    const owned = run.trigger === "chat" && c.var.session ? (await actedFor(weft.db, id)) === c.var.session.principalId : false;
+    const closing = run.trigger === "chat" && owned && TERMINAL.has(run.status) && run.terminalReason !== "HANDED_OFF" ? closingOf() : null;
+    // Where the answer goes, decided by code once the run is over (the client measures it again before it settles).
+    const answered = run.trigger === "chat" && (run.status === "done" || run.status === "waiting");
+    const shape = answered ? answerShape({
+      lane: taskRun ? "task" : assistRun && !handedTo ? "assist" : "handoff", tainted: run.tainted, cards: cards.length, chips: closing?.chips.length ?? 0,
+      choose: closing?.choose ?? null, answer: answerForThread(finaleAnswer ?? run.summary), forceLong: readsMore(setup?.request ?? ""),
+    }) : null;
+    const extras: AssistTraceExtras = { handoff, closing, show, shape, cardsFiled: filed.map((f) => f.id), cardsShown: extra.map((p) => p.id), ...taskExtras };
     return c.json(redactSafe(weft, { run, steps, proposals: props, cards, actions, children: [], summary: summarize(steps), queuePosition: runtime.queue?.position(id) ?? null, ...extras }));
   });
 
