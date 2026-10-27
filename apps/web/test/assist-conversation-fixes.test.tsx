@@ -198,6 +198,10 @@ describe("the reply row on a short answer", () => {
     // Server rendered, no voice in mode is known yet: the live words' hint.
     expect(hearing).toContain(C.pauseHint);
     expect(renderToStaticMarkup(<ReplyRow {...props} voice="listening" edited text="Where is" />)).toContain(C.editHint);
+    // Listening, the row's buttons are the listening pill (Cancel, the bars, the time, Send), and the hint is for screen readers.
+    expect(hearing).toContain(`data-testid="${ASSIST_TID.listenPill}"`);
+    expect(hearing).toContain(`<p id="assist-reply-keys" class="sr-only">${C.pauseHint}</p>`);
+    expect(hearing).not.toContain(`data-testid="${ASSIST_TID.mic}"`);
   });
   it("the cursor passes its voice note to the reply row", () => {
     expect(srcOf("assist/assistant.tsx")).toMatch(/<ReplyRow [^]*?voiceNote=\{voiceNote\}/);

@@ -218,7 +218,7 @@ describe("live caption lines only while someone uses voice", () => {
     expect(assistant.match(/<CaptionsLine /g)).toHaveLength(3);
     expect(assistant.match(/\{voice !== "idle" \? <CaptionsLine mode=\{micMode\} className="px-1" \/> : null\}/g)).toHaveLength(2);
     // Hands-free's caption (option B) is drawn only while it hears, so its line needs no check of its own.
-    expect(assistant).toContain('const pill = hearing && kind === "hands-free" && !edited && !sheet;');
+    expect(assistant).toContain('const pill = hearing && !edited && !sheet;');
     expect(assistant.match(/<CaptionsLine mode=\{micMode\} \/>/g)).toHaveLength(1);
   });
 });

@@ -156,6 +156,10 @@ test.describe("GP30 agent mode at the cursor", () => {
     await expect(cue).toContainText("Talking… release to send");
     await expect(cue.getByTestId(AM.bars)).toBeVisible();
     await expect(page.getByTestId(A.input)).toHaveValue("Where is the audit log?");
+    // Push-to-talk wears hands-free's pill under the live words (Nitish 2026-10-27), and its Send says the release sends.
+    const pill = page.getByTestId(A.composer).getByTestId(A.listenPill);
+    await expect(pill).toBeVisible();
+    await expect(pill.getByTestId(A.send)).toHaveAttribute("title", "Send (release the right button)");
     await page.waitForTimeout(1_500);
     expect(posted, "a pause while held never sends").toBe(0);
     const sent = page.waitForRequest(isAsk);

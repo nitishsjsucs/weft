@@ -1104,11 +1104,14 @@ test.describe("GP27 the cursor assistant", () => {
       const mic = page.getByTestId(A.mic);
       await expect(mic).toHaveAttribute("data-mode", "live");
       await mic.click();
-      await expect(mic).toHaveAttribute("aria-pressed", "true");
+      // Listening is the caption over the pill (Nitish 2026-10-27): the pill's Send stops the clip and asks.
+      const pill = page.getByTestId(A.composer).getByTestId(A.listenPill);
+      await expect(pill).toBeVisible();
+      await expect(mic).toHaveCount(0);
       await expect.poll(() => page.evaluate(() => (window as unknown as { __liveStarts?: number }).__liveStarts ?? 0)).toBe(1);
       await page.waitForTimeout(1_200);
       await expect(page.getByTestId(A.voiceNote)).toHaveText("");
-      await mic.click();
+      await pill.getByTestId(A.send).click();
       const popover = page.getByTestId(A.popover);
       await expect(popover).toBeVisible();
       await expect(popover).toContainText("Where is the audit log?");

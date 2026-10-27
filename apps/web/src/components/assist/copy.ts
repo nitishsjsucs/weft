@@ -205,6 +205,10 @@ export const AGENT_MODE_COPY = {
   cancelListening: "Cancel",
   cancelTitle: "Cancel (Esc)",
   sendTitle: "Send (Enter or a double right-click)",
+  sendTitleHold: "Send (release the right button)",
+  /** The composer's mic: live words send on a pause, a recorded clip when the person sends it. */
+  sendTitleTurn: "Send now (Enter). A pause sends too.",
+  sendTitleRecord: "Send (Enter)",
   /** Hands-free or push-to-talk stopped without the person sending: the words stay for Enter. */
   quietStopped: "Stopped listening after a minute of quiet. Your words are kept: press Enter to send.",
   keptWords: "Stopped listening. Your words are kept: press Enter to send.",

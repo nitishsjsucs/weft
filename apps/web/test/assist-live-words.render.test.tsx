@@ -58,9 +58,9 @@ describe("hands-free's pill (option B)", () => {
   });
   it("is the composer while hands-free listens at the cursor, with no sentence of instructions on screen", () => {
     const s = srcOf("assist/assistant.tsx");
-    expect(s).toContain('const pill = hearing && kind === "hands-free" && !edited && !sheet;');
-    expect(s).toMatch(/<ListenPill level=\{level\} mode=\{micMode\} onCancel=\{onCancelListening\} \/>/);
-    expect(s).toContain('<p id="assist-hands-free-keys" className="sr-only">{M.handsFree}</p>');
+    expect(s).toContain('const pill = hearing && !edited && !sheet;');
+    expect(s).toMatch(/<ListenPill level=\{level\} mode=\{micMode\} onCancel=\{onCancelListening\} sendTitle=/);
+    expect(s).toContain('<p id="assist-hands-free-keys" className="sr-only">{keys.hint}</p>');
   });
 });
 
