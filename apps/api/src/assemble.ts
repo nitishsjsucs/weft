@@ -23,6 +23,7 @@ import {
 import { createRoutines, PREBUILT_HASH_KEY, type WeftRoutinesEngine } from "@weft/routines";
 import { createChatContextSource, type RunAdmission } from "./routes/agent";
 import { createTaskWaker, taskCapScale, type TaskWaker } from "./agent/tasks";
+import { createThreadTitleStore } from "./agent/thread-title-store";
 import { createRoutinesEventSource } from "./routes/routines";
 import type { Weft, WeftPlatformInfo } from "./http/context";
 import { hostedApp } from "./http/hosted";
@@ -256,6 +257,7 @@ export async function assembleWeft(platform: WeftPlatform<Db>, opts: CreateWeftO
     },
     contextSource: createChatContextSource(db, { executor, liveProvider: () => provider.live, ...(opts.admitRun ? { admitRun: opts.admitRun } : {}) }),   // the cursor assistant's handoff opens chat runs
     handleStore: runHandles,
+    threadTitles: createThreadTitleStore(db),   // the Agent page names a conversation after its first answer
     // An assist run's screen map (routes/agent.ts) is only for its own checks: it goes when the run ends, or when the
     // boot rule fails a run a restart cut short, so the run files hold the screens of the runs in flight and no more
     // (on hosted they are rows of a workspace that may last 30 days).

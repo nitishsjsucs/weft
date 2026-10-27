@@ -111,6 +111,8 @@ export const AGENT_PAGE_TID = {
   composer: "agent-page-composer",
   send: "agent-page-send",
   composerNote: "agent-page-composer-note",
+  /** The composer's microphone on a local app (the hosted app's is its dictation button). */
+  mic: "agent-page-mic",
 } as const;
 
 /** The sidebar's New agent thread button, pressed on the Agent page, asks the page for a new chat (instead of opening the side panel). */

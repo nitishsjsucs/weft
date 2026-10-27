@@ -8,7 +8,7 @@
 // person's own from then on), and the stored conversation is kept per person.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { client, getPrincipal, startPoller, usePrincipal } from "@/lib/api/hooks";
-import { watchRun } from "@/lib/api/sse";
+import { noteRunStatus, watchRun } from "@/lib/api/sse";
 import { HOSTED } from "@/lib/hosted/flags";
 import { ownActiveTasks, recentAgentRuns, routineIdOf } from "./agent/follow";
 import { newThreadId } from "./agent-page/threads";
@@ -155,12 +155,21 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   }, []);
   const setActiveNow = useCallback((a: { threadId: string | null; title: string; lastTurnAt: number | null }) => { activeRef.current = a; setActive(a); persist(a); }, [persist]);
 
-  /** The thread's turns from the runs list (the viewer's own; another person's thread answers 404). */
-  const rebuild = useCallback(async (threadId: string) => {
+  /**
+   * The thread's turns from the runs list (the viewer's own; another person's thread answers 404). `restoring`: the
+   * stored conversation on a load. One the person archived since (on the Agent page) is not brought back as the live
+   * one: archive removes it from the conversations, so a new conversation starts instead.
+   */
+  const rebuild = useCallback(async (threadId: string, opts: { restoring?: boolean } = {}) => {
     const n = ++rebuildSeq.current;
     try {
       const page = (await client.get("/v1/agent/runs", { query: { thread_id: threadId, limit: 100 } })) as { data?: ConversationRunRow[] };
       if (n !== rebuildSeq.current || activeRef.current.threadId !== threadId) return;
+      if (opts.restoring && (page.data ?? []).some((r) => !!(r as { thread?: { archivedAt?: string | null } | null }).thread?.archivedAt)) {
+        setThread([]);
+        setActiveNow({ threadId: newThreadId(), title: "", lastTurnAt: null });
+        return;
+      }
       const items: ThreadItem[] = [];
       for (const t of turnsFromRows(page.data ?? [])) {
         if (t.question) items.push({ id: itemId(), kind: "user", text: t.question, threadId, source: t.source ?? undefined, spoken: t.spoken, route: t.route, page: t.page, rebuilt: true });
@@ -168,7 +177,10 @@ export function AgentProvider({ children }: { children: ReactNode }) {
       }
       // Turns asked while the list was on its way stay after the rebuilt ones.
       setThread((cur) => [...items, ...cur.filter((x) => !x.runId || !items.some((i) => i.runId === x.runId)).filter((x) => x.kind !== "user" || !items.some((i) => i.kind === "user" && i.text === x.text && x.threadId === threadId))]);
-      if (!activeRef.current.title) {
+      // The thread's stored title (the agent's after its first answer, or the person's rename) wins over the question.
+      const stored = (page.data ?? []).map((r) => (r as { thread?: { title?: string | null } | null }).thread?.title).find((t): t is string => !!t);
+      if (stored && activeRef.current.title !== conversationTitleOf(stored)) setActiveNow({ ...activeRef.current, title: conversationTitleOf(stored) });
+      else if (!activeRef.current.title) {
         const first = items.find((i) => i.kind === "user")?.text;
         if (first) setActiveNow({ ...activeRef.current, title: conversationTitleOf(first) });
       }
@@ -200,7 +212,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     if (c) { const a = { threadId: c.threadId, title: c.title, lastTurnAt: c.lastTurnAt }; activeRef.current = a; setActive(a); }
     else if (!first) setActiveNow({ threadId: newThreadId(), title: "", lastTurnAt: null });
     if (tour.length) setThread(tour);
-    else if (c) void rebuild(c.threadId);
+    else if (c) void rebuild(c.threadId, { restoring: true });
   }, [principal, rebuild, setActiveNow]);
   useEffect(() => {
     if (!restored.current) return;
@@ -227,7 +239,8 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   const clear = useCallback(() => { newConversation(); }, [newConversation]);
   const adoptThread = useCallback((id: string, title?: string) => {
     if (activeRef.current.threadId === id) {
-      if (title && !activeRef.current.title) setActiveNow({ ...activeRef.current, title: conversationTitleOf(title) });
+      // The Agent page passes the title it shows (a rename included), so the panel's header follows it.
+      if (title && activeRef.current.title !== conversationTitleOf(title)) setActiveNow({ ...activeRef.current, title: conversationTitleOf(title) });
       return;
     }
     setThread([]);
@@ -251,6 +264,8 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     setThread((cur) => [...cur, { id: itemId(), kind: "user", text: t.text, threadId: t.threadId, source: t.source, spoken: !!t.spoken, route: t.route ?? null, page: t.page ?? null }]);
   }, [setActiveNow]);
   const addRun = useCallback((runId: string, opts: { task?: boolean; source?: "cursor" | "panel"; threadId?: string | null; label?: string } = {}) => {
+    // The API just accepted it: queued, so its turn reads as working (Send is Stop) before its watch reads the row.
+    noteRunStatus(runId, "queued");
     setBackground((b) => b.filter((x) => x.runId !== runId));
     const label = opts.task ? questionLabel(opts.label) : undefined;
     setThread((t) => (t.some((x) => x.runId === runId) ? t : [...t, { id: itemId(), kind: "run", runId, task: opts.task || undefined, source: opts.source, threadId: opts.threadId ?? activeRef.current.threadId, shape: "pending", ...(label ? { label } : {}) }]));

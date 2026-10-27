@@ -3,6 +3,7 @@
 // same request paths, headers and _tag errors it will use against the real API.
 import { money, type Action, type ArmedFault, type ChainStatus, type RoutineRunDto, type AgentRunRow, type DecisionResult, type Health, type PageResult, type Proposal, type RunStepRow, type ToolOutcome } from "@weft/contracts";
 import { buildWorld, PRINCIPALS, type MockWorld } from "./world";
+import { cleanPersonTitle } from "../../../../../../packages/contracts/src/ext/agent-threads";
 
 const MOCK_DEPT: Record<string, string> = { dpt_engineering: "Engineering", dpt_hardware: "Hardware", dpt_operations: "Operations", dpt_people: "People", dpt_finance: "Finance", dpt_gtm: "Go-to-market" };
 const MOCK_WKP: Record<string, string> = { wkp_oakland: "Oakland HQ", wkp_brooklyn: "Brooklyn Studio", wkp_austin: "Austin Yard", wkp_remote: "Remote US" };
@@ -102,6 +103,8 @@ type Handler = (m: RegExpMatchArray, q: URLSearchParams, body: Record<string, un
 const routes: [string, RegExp, Handler][] = [
   ["GET", /^\/v1\/health$/, () => json(200, { ok: true, version: "0.0.0-mock", provider: { id: "scripted", model: "scripted", label: "Scripted, no model", live: false }, clock: { now: world.now, rate: world.rate }, testMode: true, stubs: ["mocks"] } satisfies Health)],
   ["GET", /^\/v1\/sim\/clock$/, () => json(200, { now: world.now, rate: world.rate })],
+  // Settings > Agent as shipped: every switch off, untrusted-content flagging archived.
+  ["GET", /^\/v1\/settings\/agent$/, () => json(200, { chatCanPropose: false, allowAutoAutonomy: false, untrustedFlagging: false })],
   ["POST", /^\/v1\/sim\/clock\/advance$/, (_m, _q, b) => {
     const before = world.now;
     if (typeof b.to === "string") world.now = new Date(b.to).toISOString();
@@ -258,6 +261,17 @@ const routes: [string, RegExp, Handler][] = [
     return json(200, { ok: true, status: "done", resultId: id, data: { noticeId: id, agentRunId: runId }, summary: `Delivered ${scenario}`, actionSeq: ++world.counter, artifactRef: null, tainted: false, label: "synthetic" } satisfies ToolOutcome);
   }],
   ["POST", /^\/v1\/agent\/runs$/, (_m, _q, b) => json(200, { runId: startScriptedRun(String(b.text ?? ""), "chat") })],
+  // The Agent page's Rename and Archive (contracts ext/agent-threads.ts): the update merges into the thread's stored
+  // facts as the API's updateThread does (a title only when sent, the archive mark only when sent).
+  ["PUT", /^\/v1\/agent\/threads\/([^/]+)$/, (m, _q, b) => {
+    const id = m[1]!;
+    const cur = world.threads.get(id) ?? { id, title: null, titleSource: null, archivedAt: null };
+    const next = { ...cur };
+    if ("title" in b) { const title = typeof b.title === "string" ? cleanPersonTitle(b.title) || null : null; next.title = title; next.titleSource = title ? "person" : null; }
+    if ("archived" in b) next.archivedAt = b.archived === true ? world.now : null;
+    world.threads.set(id, next);
+    return json(200, next);
+  }],
   ["GET", /^\/v1\/agent\/runs\/([^/]+)$/, (m) => { const e = world.agentRuns.get(m[1]!); if (!e) return err(404, "NotFound", "No run"); advanceScripted(e); return json(200, e.run); }],
   ["GET", /^\/v1\/agent\/runs\/([^/]+)\/trace$/, (m) => {
     const e = world.agentRuns.get(m[1]!); if (!e) return err(404, "NotFound", "No run"); advanceScripted(e);

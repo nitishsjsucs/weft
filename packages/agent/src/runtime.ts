@@ -25,7 +25,8 @@ import type { ProviderPool } from "./providers/hosted";
 import { parseContext, scriptedProviderFrom } from "./providers/scripted-core";
 import { noteRunRecall, traceRoutineRunSpan, type RecallNote, type RoutineRunSpan } from "./otel";
 import { immediateRunHost } from "./run-host";
-import { earlierConversationBlock, type EarlierTurn } from "./threads";
+import { answerForThread, earlierConversationBlock, questionOfPack, type EarlierTurn } from "./threads";
+import { askedOffApp, nameThread, type ThreadTitleStore } from "./thread-title";
 import type { ScriptSource } from "./script-source";
 import type { RunHost } from "../../contracts/src/ext/cf-agent";
 import { ASSIST_COPY, assistToolsFor, ENTITY_RE, readsExplain, readsShowRequest, recordReadOf, type AssistInput } from "../../contracts/src/ext/assist";
@@ -248,6 +249,11 @@ export interface CreateAgentRuntimeOptions {
    * the run's screen map from the run files then. A restart never loses it the way a request's waiter would.
    */
   onAssistRunEnded?: (run: { id: string; companyId: string }) => Promise<void>;
+  /**
+   * Where the Agent page's conversation titles are claimed and stored (apps/api builds it over agent_threads). Absent:
+   * conversations are not titled and the list keeps the first question.
+   */
+  threadTitles?: ThreadTitleStore;
   /** The wall clock the loop's per-segment budget reads (tests); Date.now when absent. */
   wallNow?: () => number;
 }
@@ -470,8 +476,31 @@ export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSou
     modelTimeoutMs: opts.modelTimeoutMs ?? Number(env.WEFT_T_MODEL_MS ?? (opts.provider.id === "openai_compat" ? 190_000 : 120_000)),
   };
 
+  /**
+   * The Agent page's conversation title (thread-title.ts): once a conversation turn asked in the app has its answer
+   * (done, or waiting on the cards it filed), one small call on the run's own provider names the thread, if the thread
+   * has no title yet and that provider is live. In the background: nothing waits for it, and it never fails a run.
+   * WEFT_THREAD_TITLES=0 turns it off.
+   */
+  const titleThread = (row: AgentRunRow) => {
+    if (!opts.threadTitles || env.WEFT_THREAD_TITLES === "0" || row.trigger !== "chat" || !row.threadId || !row.summary) return;
+    if ((row.status !== "done" && row.status !== "waiting") || row.terminalReason === "HANDED_OFF") return;
+    const provider = providerFor(row);
+    if (!provider.live) return;
+    void (async () => {
+      const setup = await setupOf(row.id);
+      if (!setup || (setup.promptKind !== "chat" && setup.promptKind !== "assist")) return;
+      if (setup.promptKind === "chat" && askedOffApp(setup.text)) return;
+      const question = setup.promptKind === "assist" ? (setup.request ?? "").trim() : (questionOfPack(setup.text) ?? "");
+      await nameThread({ store: opts.threadTitles!, ledger: opts.ledger, now: () => opts.clock.now(), provider, prices: opts.providers ? pricesOf(provider) : prices }, {
+        runId: row.id, companyId: row.companyId, threadId: row.threadId!, question, answer: answerForThread(row.summary),
+      });
+    })().catch(() => undefined);
+  };
+
   const taskWaiting = new Set<(runId: string) => void>();
   const notifySettled = (row: AgentRunRow) => {
+    titleThread(row);
     if (row.status === "waiting" && row.mode === "task") for (const cb of taskWaiting) { try { cb(row.id); } catch { /* a listener never breaks a run */ } }
     if (terminal(row.status)) forget(row.id);
     if (terminal(row.status) && assistRuns.delete(row.id)) assistEnded(row);

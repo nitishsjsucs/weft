@@ -31,9 +31,10 @@ export const DIGEST_EXCLUDE: Record<string, readonly string[] | "*"> = {
 const DROP_WHEN_NULL: Record<string, readonly string[]> = { agent_runs: ["mode"] };
 /** Settings rows whose values are wall clock. */
 const SETTINGS_EXCLUDE = new Set(["clock.base_wall"]);
-/** The hosted tables (migration 0008_hosted.sql) count only once they hold a row: empty, as on Node by default, they
- * leave the dump exactly as it was before they existed, so the base digest and every pinned eval digest stay put. */
-const SKIP_WHEN_EMPTY = new Set<string>(HOSTED_TABLES);
+/** The hosted tables (migration 0008_hosted.sql) and agent_threads (migration 0010, the Agent page's stored titles and
+ * archive marks) count only once they hold a row: empty, as on every seeded world, they leave the dump exactly as it was
+ * before they existed, so the base digest and every pinned eval digest stay put. */
+const SKIP_WHEN_EMPTY = new Set<string>([...HOSTED_TABLES, "agent_threads"]);
 
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 /** BLOB cells (git objects, upload chunks) as `{ $blob: hex }`; canonicalJson takes no binary values. */

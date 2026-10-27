@@ -17,6 +17,8 @@ import {
 } from "../../../../packages/contracts/src/ext/assist";
 import { RUN_LONG_POLL_MAX_S } from "../../../../packages/contracts/src/ext/cf-agent";
 import type { RunAdmission } from "../../../../packages/contracts/src/ext/cf-platform";
+import { agentBrief, type AgentModeTraceExtras } from "../../../../packages/contracts/src/ext/agent-mode";
+import { turnWork, type ChatTurnTraceExtras } from "../../../../packages/contracts/src/ext/chat-turn";
 import type { Weft, WeftEnv } from "../http/context";
 import { chooseChatTools, chooseTaskTools, readsTaskLane } from "../agent/chat-allowlist";
 import { checkScene, filedProposals, needsReplyRun, taskCouldPropose, taskFinale, taskInfo, taskScenes, waitingTaskLine } from "../agent/tasks";
@@ -27,6 +29,8 @@ import { createMemoryRecall } from "../memory/recall";
 import { viewerScope } from "../http/scope";
 import { earlierTurns, lastQuestionInThread, lastRequest, openProposalsInThread, questionsOf, runsActingFor, threadBelongsToSomeoneElse } from "../agent/threads";
 import { AGENT_RUN_TRIGGERS, isThreadId, THREAD_ID_RE, type AgentRunTriggerFilter, type ConversationRunRow } from "../../../../packages/contracts/src/ext/agent-page";
+import { ARCHIVED_QUERY, cleanPersonTitle, THREAD_RENAME_MAX, type AgentRunListExtras } from "../../../../packages/contracts/src/ext/agent-threads";
+import { archivedThreads, pendingByRun, threadMetaFor, updateThread } from "../agent/thread-meta";
 
 // Steps carry raw model call args, so the trace and the SSE stream go through the executor's redactor (harness 9).
 // Route tests that pass a fake executor without a redactor get the value unchanged.
@@ -338,29 +342,61 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
   // Filters (the Agent page, all optional; none keeps the list exactly as before): `thread_id` one conversation thread,
   // `trigger=chat` conversations, `trigger=background` routine and notice runs. Conversations are personal: `chat` and
   // `thread_id` keep only the runs that acted for the viewer, and add each run's question and where it was asked
-  // (ConversationRunRow). `background` keeps the usual visibility (ownRuns for a narrowed person).
+  // (ConversationRunRow), the thread's stored title and archive mark, and its waiting changes (AgentRunListExtras).
+  // `trigger=chat` leaves out archived conversations (`archived=1` lists only those); `thread_id` reads the whole
+  // thread either way. `background` keeps the usual visibility (ownRuns for a narrowed person) and adds `pending`.
   r.get("/v1/agent/runs", async (c) => {
     const limit = Math.min(100, Math.max(1, Number(c.req.query("limit") ?? 25) || 25));
     const session = c.get("session");
     const rawTrigger = c.req.query("trigger");
     const rawThread = c.req.query("thread_id");
+    const rawArchived = c.req.query(ARCHIVED_QUERY);
     if (rawTrigger !== undefined && !(AGENT_RUN_TRIGGERS as readonly string[]).includes(rawTrigger)) throw new ValidationError(`trigger is one of ${AGENT_RUN_TRIGGERS.join(", ")}`);
     if (rawThread !== undefined && !isThreadId(rawThread)) throw new ValidationError("thread_id is thr_ and 8 to 40 letters, digits, _ or -");
+    if (rawArchived !== undefined && rawArchived !== "0" && rawArchived !== "1") throw new ValidationError(`${ARCHIVED_QUERY} is 0 or 1`);
     const trigger = rawTrigger as AgentRunTriggerFilter | undefined;
     const conversation = trigger === "chat" || rawThread !== undefined;
     const companyId = session?.companyId;
     const scoped = conversation
       ? (session ? await runsActingFor(weft.db, session.companyId, session.principalId) : new Set<string>())
       : await ownRuns(c);
+    // The person's archived conversations: hidden from the list, or the list itself under the Archived filter.
+    const archived = trigger === "chat" && !rawThread && session ? await archivedThreads(weft.db, session.companyId, session.principalId) : null;
+    const onlyArchived = rawArchived === "1";
+    const shown = (x: { threadId: string | null }) => !archived || (onlyArchived ? !!x.threadId && archived.has(x.threadId) : !(x.threadId && archived.has(x.threadId)));
     const filter = { companyId, ...(trigger ? { trigger } : {}), ...(rawThread ? { threadId: rawThread } : {}) };
     const rows = scoped
-      ? (await store.listRuns({ ...filter, limit: 100_000 })).filter((x) => scoped.has(x.id)).slice(0, limit + 1)
+      ? (await store.listRuns({ ...filter, limit: 100_000 })).filter((x) => scoped.has(x.id) && shown(x)).slice(0, limit + 1)
       : await store.listRuns({ ...filter, limit: limit + 1 });
     const page = rows.slice(0, limit);
-    if (!conversation) return c.json({ hasMore: rows.length > limit, count: Math.min(rows.length, limit), data: page });
+    const counts = { hasMore: rows.length > limit, count: Math.min(rows.length, limit) };
+    if (!conversation && trigger !== "background") return c.json({ ...counts, data: page });
+    const pending = await pendingByRun(weft.db, session?.companyId ?? "cmp_larkspur", session?.principalId ?? null, page.map((x) => x.id));
+    if (!conversation) return c.json({ ...counts, data: page.map((x): typeof x & AgentRunListExtras => ({ ...x, pending: pending.get(x.id) ?? 0 })) });
     const questions = await questionsOf(weft.db, page.filter((x) => x.trigger === "chat"));
-    const data: ConversationRunRow[] = page.map((x) => ({ ...x, question: questions.get(x.id)?.question ?? null, askedFrom: questions.get(x.id)?.askedFrom ?? "agent", asked: questions.get(x.id)?.asked ?? null }));
-    return c.json({ hasMore: rows.length > limit, count: Math.min(rows.length, limit), data });
+    const meta = session ? await threadMetaFor(weft.db, session.companyId, session.principalId, page.flatMap((x) => (x.threadId ? [x.threadId] : []))) : new Map();
+    const data: (ConversationRunRow & AgentRunListExtras)[] = page.map((x) => ({
+      ...x, question: questions.get(x.id)?.question ?? null, askedFrom: questions.get(x.id)?.askedFrom ?? "agent", asked: questions.get(x.id)?.asked ?? null,
+      thread: x.threadId ? meta.get(x.threadId) ?? null : null, pending: pending.get(x.id) ?? 0,
+    }));
+    return c.json({ ...counts, data });
+  });
+
+  // The Agent page's Rename and Archive (contracts ext/agent-threads.ts): the person's own conversation only (another
+  // person's thread, or one with no runs, is not found), from the app only (the route is ui_only).
+  const ThreadBody = z.object({ title: z.string().max(THREAD_RENAME_MAX * 4).nullable().optional(), archived: z.boolean().optional() }).strict();
+  r.put("/v1/agent/threads/:id", async (c) => {
+    const s = c.get("session");
+    if (!s) throw new Unauthorized();
+    if (s.via !== "ui" || s.keyScope !== null) throw new Forbidden("UI_SESSION_REQUIRED", { code: "UI_SESSION_REQUIRED" });
+    const id = c.req.param("id");
+    if (!isThreadId(id)) throw new ValidationError("A thread id is thr_ and 8 to 40 letters, digits, _ or -");
+    const body = ThreadBody.parse(await c.req.json().catch(() => ({})));
+    if (body.title === undefined && body.archived === undefined) throw new ValidationError("Send a title (null goes back to the first question) or archived");
+    if (typeof body.title === "string" && !cleanPersonTitle(body.title)) throw new ValidationError("A title needs at least one word");
+    const runs = await weft.db.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.companyId, s.companyId), eq(agentRuns.threadId, id)));
+    if (!runs.length || await threadBelongsToSomeoneElse(weft.db, s.companyId, id, s.principalId)) throw new NotFound(`No conversation ${id}`);
+    return c.json(await updateThread(weft.db, { companyId: s.companyId, ownerId: s.principalId, threadId: id, now: weft.clock.now(), update: body }));
   });
 
   // Additive long poll (docs/cloudflare/design.md 5.3, remote MCP agent_ask): ?wait=N (1 to 25 seconds) answers when the
@@ -466,7 +502,13 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
       lane: taskRun ? "task" : assistRun && !handedTo ? "assist" : "handoff", tainted: run.tainted, cards: cards.length, chips: closing?.chips.length ?? 0,
       choose: closing?.choose ?? null, answer: answerForThread(finaleAnswer ?? run.summary), forceLong: readsMore(setup?.request ?? ""),
     }) : null;
-    const extras: AssistTraceExtras = { handoff, closing, show, shape, cardsFiled: filed.map((f) => f.id), cardsShown: extra.map((p) => p.id), ...taskExtras };
+    // The dialogue at the cursor shows this summary (ext/agent-mode.ts): the grounded answer's opening sentences, and
+    // what still waits for a decision from the stored cards this run filed (never model text).
+    const brief = answered ? agentBrief({ answer: finaleAnswer ?? run.summary, waiting: cards.filter((k) => k.status === "pending" && filed.some((f) => f.id === k.proposalId)) }) : null;
+    // The chat turn's work line (ext/chat-turn.ts): its time and counts, by code from the run's own steps and the
+    // proposals it filed (their live status), never from model text.
+    const work = turnWork(steps, filed);
+    const extras: AssistTraceExtras & AgentModeTraceExtras & ChatTurnTraceExtras = { handoff, closing, show, shape, brief, work, cardsFiled: filed.map((f) => f.id), cardsShown: extra.map((p) => p.id), ...taskExtras };
     return c.json(redactSafe(weft, { run, steps, proposals: props, cards, actions, children: [], summary: summarize(steps), queuePosition: runtime.queue?.position(id) ?? null, ...extras }));
   });
 
@@ -600,5 +642,6 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
   return stubRoutes(r, "agent", [
     "POST /v1/agent/runs", "GET /v1/agent/runs", "GET /v1/agent/runs/:id", "GET /v1/agent/runs/:id/trace", "GET /v1/agent/runs/:id/events",
     "POST /v1/agent/runs/:id/cancel", "GET /v1/agent/costs", "GET /v1/agent/runs/:id/artifacts/:ref", "POST /v1/agent/runs/:id/continue",
+    "PUT /v1/agent/threads/:id",
   ]);
 }
