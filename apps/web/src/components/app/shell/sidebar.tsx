@@ -1,6 +1,9 @@
 "use client";
 // App sidebar (SPEC 11.3; research/wave3/topbar-design.md D1 and 7.2 to 7.4): a two-line workspace row, search with a
 // New agent thread button beside it, then the nav. One pill style only (the Inbox count).
+// Collapsed (UI revamp feature 3) it is a 56 px icon strip: the icons keep their place and order while the labels fade,
+// group labels become thin dividers, the Inbox count becomes a dot on its icon, and search becomes an icon button (New
+// agent thread shows in the peek). The labels stay in the accessibility tree, so every link keeps its name.
 import Link from "next/link";
 import { useAppPathname } from "@/lib/pathname";
 import { useEffect, useState } from "react";
@@ -14,9 +17,14 @@ import { useCan } from "@/lib/api/access";
 import { useAgent } from "../agent-context";
 import { WeftMark } from "../weft-mark";
 import { AGENT_PAGE_NEW_CHAT_EVENT, AGENT_PAGE_PATH } from "../../../../../../packages/contracts/src/ext/agent-page";
+import { SIDEBAR_TID } from "../../../../../../packages/contracts/src/ext/ui-revamp-shell";
 
-function Item({ item, active, pending, onNavigate }: { item: NavItem; active: boolean; pending: number | null; onNavigate?: () => void }) {
+/** A label that fades out as the sidebar collapses to its strip (the width animation clips it; it is still read). */
+const fade = (collapsed: boolean) => cn("transition-opacity duration-(--dur-sidebar) ease-(--ease-out)", collapsed && "opacity-0");
+
+function Item({ item, active, pending, collapsed = false, onNavigate }: { item: NavItem; active: boolean; pending: number | null; collapsed?: boolean; onNavigate?: () => void }) {
   const Icon = item.icon;
+  const count = item.badge === "inbox" && pending ? pending : 0;
   return (
     <Link
       href={item.href}
@@ -28,10 +36,15 @@ function Item({ item, active, pending, onNavigate }: { item: NavItem; active: bo
         active && "bg-[var(--app-item-active)] font-medium hover:bg-[var(--app-item-active)]",
       )}
     >
-      <Icon className="size-4 shrink-0 text-gray-11" strokeWidth={1.5} />
-      <span className="min-w-0 flex-1 truncate">{item.label}</span>
-      {item.badge === "inbox" && pending ? (
-        <span aria-label={`${pending} pending`} className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-accent-9 px-1.5 text-[11px] leading-none font-semibold tabular text-white">{pending}</span>
+      <span className="relative shrink-0">
+        <Icon className="size-4 text-gray-11" strokeWidth={1.5} />
+        {/* On the strip the count becomes a dot on the icon; its number is still read with the link. */}
+        {count && collapsed ? <span data-testid={SIDEBAR_TID.inboxDot} aria-hidden className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-accent-9 ring-2 ring-[var(--app-sidebar-bg)]" /> : null}
+      </span>
+      <span className={cn("min-w-0 flex-1 truncate whitespace-nowrap", fade(collapsed))}>{item.label}</span>
+      {count ? (
+        collapsed ? <span className="sr-only">{`${count} pending`}</span>
+          : <span aria-label={`${count} pending`} className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-accent-9 px-1.5 text-[11px] leading-none font-semibold tabular text-white">{count}</span>
       ) : null}
     </Link>
   );
@@ -48,7 +61,7 @@ function useShortcut(key: string): string {
 }
 
 /** Search field (opens the command menu) and the square New agent thread button. */
-function SearchRow({ onOpenSearch, onNavigate }: { onOpenSearch: () => void; onNavigate?: () => void }) {
+function SearchRow({ onOpenSearch, onNavigate, collapsed = false }: { onOpenSearch: () => void; onNavigate?: () => void; collapsed?: boolean }) {
   const agent = useAgent();
   const kbd = useShortcut("K");
   const pathname = useAppPathname();
@@ -65,50 +78,66 @@ function SearchRow({ onOpenSearch, onNavigate }: { onOpenSearch: () => void; onN
     // Focus the composer once the panel has rendered.
     requestAnimationFrame(() => requestAnimationFrame(() => (document.querySelector(`[data-testid="${TID.agentComposer}"]`) as HTMLElement | null)?.focus()));
   };
+  // On the strip the row keeps its height, so the icons below never move: search shrinks to its icon (Ctrl or Cmd K
+  // opens it either way), and New agent thread is in the peek (and the panel's own New conversation). It stays the
+  // same button, so keyboard focus on it survives the strip opening into the peek and back.
   return (
     <div className="flex items-center gap-1.5">
       <button
         type="button"
         data-testid={W3_SHELL_TID.sidebarSearch}
         onClick={onOpenSearch}
+        aria-label={collapsed ? "Search" : undefined}
         aria-keyshortcuts="Meta+K Control+K"
-        className="weft-press flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg bg-card pr-1.5 pl-2.5 text-[13px] text-gray-9 shadow-[var(--shadow-border),var(--shadow-xs)] outline-none hover:bg-gray-2 focus-visible:ring-2 focus-visible:ring-[var(--blue-9)] focus-visible:ring-offset-1"
+        className={cn(
+          "weft-press flex h-8 min-w-0 items-center gap-2 rounded-lg bg-card text-[13px] text-gray-9 shadow-[var(--shadow-border),var(--shadow-xs)] outline-none hover:bg-gray-2 focus-visible:ring-2 focus-visible:ring-[var(--blue-9)] focus-visible:ring-offset-1",
+          collapsed ? "w-8 shrink-0 justify-center" : "flex-1 pr-1.5 pl-2.5",
+        )}
       >
         <Search aria-hidden strokeWidth={1.5} className="size-4 shrink-0 text-gray-10" />
-        <span className="min-w-0 flex-1 truncate text-left">Search</span>
-        <Kbd aria-hidden>{kbd}</Kbd>
+        {collapsed ? null : <span className="min-w-0 flex-1 truncate text-left">Search</span>}
+        {collapsed ? null : <Kbd aria-hidden>{kbd}</Kbd>}
       </button>
-      <Button variant="secondary" size="icon" data-testid={W3_SHELL_TID.newThread} onClick={newThread} aria-label="New agent thread">
-        <Plus strokeWidth={1.5} className="text-gray-11" />
-      </Button>
+      {collapsed ? null : (
+        <Button variant="secondary" size="icon" data-testid={W3_SHELL_TID.newThread} data-full-menu-only="" onClick={newThread} aria-label="New agent thread">
+          <Plus strokeWidth={1.5} className="text-gray-11" />
+        </Button>
+      )}
     </div>
   );
 }
 
-export function Sidebar({ id, onNavigate, onOpenSearch }: { id?: string; onNavigate?: () => void; onOpenSearch: () => void }) {
+/** `collapsed`: the 56 px icon strip (the column's width and the clipping are the dock's, sidebar-dock.tsx). */
+export function Sidebar({ id, onNavigate, onOpenSearch, collapsed = false }: { id?: string; onNavigate?: () => void; onOpenSearch: () => void; collapsed?: boolean }) {
   const pathname = useAppPathname();
   const active = activeNav(pathname);
   const pending = usePendingCount();
   const can = useCan();
   return (
-    <nav id={id} aria-label="App" className="flex h-full flex-col gap-1 overflow-y-auto px-3 pt-2 pb-3">
-      <div className="flex h-10 items-center gap-2.5 rounded-lg px-1.5">
+    <nav id={id} aria-label="App" data-collapsed={collapsed ? "true" : undefined} className="flex h-full flex-col gap-1 overflow-x-hidden overflow-y-auto px-3 pt-2 pb-3">
+      <div className="flex h-10 items-center gap-2.5 rounded-lg px-1">
         <span className="grid size-6 shrink-0 place-items-center rounded-md bg-gray-12 text-white"><WeftMark className="size-4" /></span>
-        <span className="flex min-w-0 flex-1 flex-col">
+        <span className={cn("flex min-w-0 flex-1 flex-col whitespace-nowrap", fade(collapsed))}>
           <span className="truncate text-2 leading-5 font-medium">Larkspur Robotics</span>
           <span className="truncate text-1 text-gray-11">Admin</span>
         </span>
       </div>
-      <div className="mt-1 mb-2"><SearchRow onOpenSearch={onOpenSearch} onNavigate={onNavigate} /></div>
+      <div className="mt-1 mb-2"><SearchRow collapsed={collapsed} onOpenSearch={onOpenSearch} onNavigate={onNavigate} /></div>
       {NAV.map((g, i) => (
         <div key={g.label ?? i} data-tour="nav-group" data-group={g.label ?? "Main"} className={cn(g.label && "mt-4")}>
-          {g.label ? <div className="mb-1 px-2 text-1 font-medium text-gray-10">{g.label}</div> : null}
+          {g.label ? (
+            // The label and the strip's divider share one row, so the icons below never move as it collapses.
+            <div className="relative mb-1 h-4 px-2">
+              <div className={cn("truncate text-1 leading-4 font-medium whitespace-nowrap text-gray-10", fade(collapsed))}>{g.label}</div>
+              <div aria-hidden className={cn("absolute inset-x-1.5 top-1/2 h-px bg-[var(--app-border)] transition-opacity duration-(--dur-sidebar) ease-(--ease-out)", !collapsed && "opacity-0")} />
+            </div>
+          ) : null}
           <div className="flex flex-col gap-0.5">
-            {g.items.filter((it) => !it.domain || can(it.domain)).map((it) => <Item key={it.slug} item={it} active={active?.slug === it.slug} pending={pending} onNavigate={onNavigate} />)}
+            {g.items.filter((it) => !it.domain || can(it.domain)).map((it) => <Item key={it.slug} item={it} active={active?.slug === it.slug} pending={pending} collapsed={collapsed} onNavigate={onNavigate} />)}
           </div>
         </div>
       ))}
-      <div className="mt-auto pt-4"><Item item={SETTINGS_ITEM} active={active?.slug === "settings"} pending={null} onNavigate={onNavigate} /></div>
+      <div className="mt-auto pt-4"><Item item={SETTINGS_ITEM} active={active?.slug === "settings"} pending={null} collapsed={collapsed} onNavigate={onNavigate} /></div>
     </nav>
   );
 }

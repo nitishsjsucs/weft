@@ -1,6 +1,8 @@
 "use client";
-// The 48 px app top bar (research/wave3/topbar-design.md D1 to D8): sidebar toggle, breadcrumb, a search icon only
-// while the sidebar is hidden, one environment pill (model, simulated clock, Viewing as) and the agent toggle. Every
+// The 48 px app top bar (research/wave3/topbar-design.md D1 to D8): breadcrumb, one environment pill (simulated clock,
+// Viewing as) and the agent toggle. Below 1024 px, where the sidebar is a drawer, the bar starts with the drawer's
+// toggle and carries a search icon; at 1024 and wider the sidebar is docked (full or an icon strip) with its own toggle
+// on its edge (UI revamp feature 3) and its own search, so the bar has neither. Every
 // control is 32 px at radius 8; the pill's segments are 28 px at radius 6. The bar collapses in three tiers by its own
 // container width (Full from 760, Compact from 480, Mini below), so docking the agent changes the tier, not the window.
 import Link from "next/link";
@@ -47,17 +49,19 @@ function Breadcrumb() {
 const TASK_DOT_ID = "agent-task-dot";
 
 /**
- * `sidebarVisible` is the docked sidebar (it carries search, so the bar shows a search icon only without it);
- * `sidebarExpanded` is the docked sidebar or the drawer below 1024 px, for the toggle's aria-expanded.
+ * `sidebarVisible` is the docked sidebar (it carries search and its own toggle, so the bar shows neither with it);
+ * `sidebarExpanded` is the drawer below 1024 px, for the toggle's aria-expanded.
  */
 export function Header({ sidebarVisible, sidebarExpanded, onToggleSidebar, onOpenSearch }: { sidebarVisible: boolean; sidebarExpanded: boolean; onToggleSidebar: () => void; onOpenSearch: () => void }) {
   const agent = useAgent();
   return (
     <div className="@container shrink-0 border-b border-[var(--app-border)] bg-background">
       <header className="flex h-[var(--tb-h)] min-w-0 items-center gap-[var(--tb-gap)] px-[var(--tb-pad-x)]">
-        <Button variant="ghost" size="icon" className={barIconClass} onClick={onToggleSidebar} aria-label="Toggle sidebar" aria-expanded={sidebarExpanded} aria-controls={SIDEBAR_ID}>
-          <PanelLeft strokeWidth={1.5} />
-        </Button>
+        {sidebarVisible ? null : (
+          <Button variant="ghost" size="icon" className={barIconClass} onClick={onToggleSidebar} aria-label="Toggle sidebar" aria-expanded={sidebarExpanded} aria-controls={SIDEBAR_ID}>
+            <PanelLeft strokeWidth={1.5} />
+          </Button>
+        )}
         <Breadcrumb />
         {sidebarVisible ? null : (
           <Button variant="ghost" size="icon" className={barIconClass} onClick={onOpenSearch} aria-label="Search pages, people and payroll runs" aria-keyshortcuts="Meta+K Control+K">
@@ -74,13 +78,15 @@ export function Header({ sidebarVisible, sidebarExpanded, onToggleSidebar, onOpe
           aria-label="Toggle agent panel"
           aria-pressed={agent.open}
           aria-controls={AGENT_PANEL_ID}
-          aria-describedby={agent.taskDot ? TASK_DOT_ID : undefined}
+          aria-describedby={agent.taskDot && agent.taskDot !== "done" ? TASK_DOT_ID : undefined}
         >
           <PanelRight strokeWidth={1.5} />
-          {/* The conversation's task state (the cursor's task card and pill are gone): working, waiting on you, done. */}
-          {agent.taskDot ? (
+          {/* The conversation's task state (the cursor's task card and pill are gone): waiting on you, or working. No
+              colour (UI revamp feature 4 removes the green, amber and blue dots): an ink dot while a decision waits, a
+              quiet grey one while it works, and nothing once it is done. */}
+          {agent.taskDot && agent.taskDot !== "done" ? (
             <span id={TASK_DOT_ID} data-testid={CONVERSATION_TID.taskDot} data-state={agent.taskDot} role="img" aria-label={taskDotLabel(agent.taskDot)} title={taskDotLabel(agent.taskDot)}
-              className={cn("pointer-events-none absolute top-1 right-1 size-2 rounded-full ring-2 ring-background", agent.taskDot === "waiting" ? "bg-amber-9" : agent.taskDot === "working" ? "bg-blue-9 motion-safe:animate-pulse" : "bg-green-9")} />
+              className={cn("pointer-events-none absolute top-1 right-1 size-2 rounded-full ring-2 ring-background", agent.taskDot === "waiting" ? "bg-gray-12" : "bg-gray-9")} />
           ) : null}
         </Button>
       </header>

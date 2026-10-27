@@ -126,12 +126,15 @@ export function PersonaMenu() {
             <DropdownMenuLabel>Workspace</DropdownMenuLabel>
             <DropdownMenuItem data-tour="tour-menu-start" onSelect={() => tour.start()}>Take the tour</DropdownMenuItem>
             <DropdownMenuItem data-tour="tour-menu-reset" onSelect={() => tour.openReset()}>Reset workspace data…</DropdownMenuItem>
-            <DropdownMenuItem data-testid={ASSIST_TID.toggle} data-on={assistIcon ? "true" : "false"} onSelect={() => setAssistPref("icon", !assistIcon)}>
-              <span className="flex min-w-0 flex-col">
-                <span className="truncate">{assistIcon ? "Hide the assistant icon" : "Show the assistant icon"}</span>
-                <span className="truncate text-1 text-gray-11">{touchOnly ? "On a touch screen the icon is the way in" : "Ctrl or Cmd J opens the assistant either way"}</span>
-              </span>
-            </DropdownMenuItem>
+            {/* Only a touch screen has the assistant's icon (docked in the corner); with a mouse, a right-click starts agent mode. */}
+            {touchOnly ? (
+              <DropdownMenuItem data-testid={ASSIST_TID.toggle} data-on={assistIcon ? "true" : "false"} onSelect={() => setAssistPref("icon", !assistIcon)}>
+                <span className="flex min-w-0 flex-col">
+                  <span className="truncate">{assistIcon ? "Hide the assistant icon" : "Show the assistant icon"}</span>
+                  <span className="truncate text-1 text-gray-11">On a touch screen the icon is the way in</span>
+                </span>
+              </DropdownMenuItem>
+            ) : null}
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>

@@ -1,21 +1,23 @@
 "use client";
-import Link from "next/link";
 import { useState } from "react";
-import { Check, Clock, ExternalLink, ShieldAlert, X } from "lucide-react";
+import { Check, Clock, ShieldAlert, X } from "lucide-react";
 import { Badge, Button, Card, DiffTable } from "@weft/ui/components";
 import { cn } from "@weft/ui";
 import { TID, tid, type DecisionResult, type Proposal } from "@weft/contracts";
 import { errorText, useMutation, useSimClock } from "@/lib/api/hooks";
-import { cents, fmtDateTime, humanTimes, relative, statusLabel } from "../format";
-import { auditLabel, codeWords, humanCopy, humanLine, splitChecks, valueText, type Severity } from "../copy";
+import { fmtDateTime, humanTimes, relative, statusLabel } from "../format";
+import { codeWords, humanLine, splitChecks, valueText, type Severity } from "../copy";
 import { RULE_LABEL, SEVERITY_TONE } from "../expenses/labels";
 import { principalName, refHref } from "../refs";
 import { noteLabel, proposerOf, type Proposer } from "./proposer";
 import { useRoutineNames } from "../routine-names";
-import { RiskChip } from "../risk";
+import { RiskLevelChip } from "../risk";
 import { decideProposal, type Decision } from "./decide";
 import { taintText } from "../agent/untrusted";
 import { idleMoneyRow } from "../card-rows";
+import { shownTaint, useUntrustedFlagging } from "@/lib/untrusted-flag";
+import { evidenceItems, proposalChips, shortLabel } from "../proposal-facts";
+import { CardDetails, EvidenceList, ProposalChips, proposalDetails } from "../proposal-parts";
 
 const SEVERITY_WORD: Record<Severity, string> = { block: "Blocks", review: "Review", info: "Note" };
 const APPROVE_REASONS = [{ code: "looks_right", label: "Looks right" }, { code: "verified_source", label: "Verified against the source" }] as const;
@@ -32,15 +34,6 @@ export const DENY_REASONS = [
   { code: "other", label: "Other" },
 ] as const;
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-0.5">
-      <dt className="text-1 text-gray-10">{label}</dt>
-      <dd className="min-w-0 text-[13px] break-words">{children}</dd>
-    </div>
-  );
-}
-
 /** A content block's heading: a decision note stays on the claim, so it is not labelled as content to be sent. */
 export function contentLabel(label: string): string {
   if (label === "Content to be sent") return label;
@@ -48,21 +41,12 @@ export function contentLabel(label: string): string {
   return `Content to be sent: ${label}`;
 }
 
-/** Who proposed the change, with the routine run and a link to the agent run when there is one. */
+/** Who proposed the change, in plain words; the routine run id and the agent run's link are in Details. */
 function ProposedBy({ who }: { who: Proposer }) {
   const names = useRoutineNames(who.kind === "routine" ? [who.routineRunId] : []);
-  const run = (id: string | null) => id ? <Link className="inline-flex items-center gap-0.5 text-blue-11 hover:underline" href={`/app/runs/${id}`}>Open run <ExternalLink className="size-3" /></Link> : null;
   switch (who.kind) {
-    // The routine run id is for whoever traces the run, so it sits behind the word, not on the card.
-    case "routine": return (
-      <span className="flex flex-wrap items-baseline gap-x-2">
-        <details className="inline-block">
-          <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden" title="Show the routine run id">{names[who.routineRunId] ? `Routine: ${names[who.routineRunId]}` : "Routine"}</summary> <span className="font-mono text-0 text-gray-10 select-all">{who.routineRunId}</span>
-        </details>
-        {run(who.runId)}
-      </span>
-    );
-    case "agent": return <span className="flex flex-wrap gap-x-2">Weft agent{run(who.runId)}</span>;
+    case "routine": return <>{names[who.routineRunId] ? `Routine: ${names[who.routineRunId]}` : "Routine"}</>;
+    case "agent": return <>Weft agent</>;
     case "person": return <>{principalName(who.principalId)}</>;
     case "unknown": return <span className="text-gray-10">Not recorded</span>;
   }
@@ -89,6 +73,8 @@ export function ProposalCard({ p, continues = false }: { p: Proposal; continues?
     if (r) setResult(r as DecisionResult);
   }
   const pending = p.status === "pending";
+  // The untrusted-content banner shows only while that flagging is on (archived, so off by default).
+  const taint = shownTaint(useUntrustedFlagging(), p.taintedBy);
   const isSuggestion = p.kind === "suggestion";
   const expired = new Date(p.expiresAt).getTime() <= new Date(now).getTime();
   const who = proposerOf(p);
@@ -97,24 +83,28 @@ export function ProposalCard({ p, continues = false }: { p: Proposal; continues?
   // a row whose before and after read the same ("Excluded (blocked) None → None").
   const shown = diff.rows
     .filter((r) => !idleMoneyRow(String(r.before ?? ""), String(r.after ?? "")))
-    .map((r) => ({ ...r, label: humanLine(r.label), before: valueText(r.before), after: valueText(r.after) }))
+    .map((r) => { const l = shortLabel(humanLine(r.label)); return { ...r, label: l.label, title: l.full ?? undefined, before: valueText(r.before), after: valueText(r.after) }; })
     .filter((r) => r.before !== r.after);
+  const chips = proposalChips(p);
+  const evidence = evidenceItems(p.evidence, refHref, humanLine);
 
   return (
-    <Card data-testid={tid.inboxCard(p.id)} data-tour="inbox-card" data-proposal-id={p.id} data-proposer-run={p.proposerRunId ?? undefined} data-command={p.command ?? undefined} data-has-diff={p.diff.length ? "true" : "false"} data-status={p.status} data-tainted={p.taintedBy ? "true" : "false"} className="overflow-hidden">
-      {p.taintedBy ? (
+    <Card data-testid={tid.inboxCard(p.id)} data-tour="inbox-card" data-proposal-id={p.id} data-proposer-run={p.proposerRunId ?? undefined} data-command={p.command ?? undefined} data-has-diff={p.diff.length ? "true" : "false"} data-status={p.status} data-tainted={taint ? "true" : "false"} className="overflow-hidden">
+      {taint ? (
         <div data-testid={TID.inboxTaintedBanner} role="alert" className="flex items-start gap-2 border-b border-amber-9/30 bg-amber-3 px-4 py-2 text-[13px] text-amber-11">
           <ShieldAlert className="mt-0.5 size-4 shrink-0" />
-          <span className="min-w-0 break-words" title={p.taintedBy}>This run read untrusted content: {taintText(p.taintedBy)}. Read the content below before you approve.</span>
+          <span className="min-w-0 break-words" title={taint}>This run read untrusted content: {taintText(taint)}. Read the content below before you approve.</span>
         </div>
       ) : null}
       <div className="flex flex-col gap-3 px-4 py-4">
+        {/* A plain risk level on every card and plain chips when they matter (UI revamp feature 5); the tier code and
+            the command are in Details. */}
         <div className="flex flex-wrap items-center gap-1.5">
-          <span data-tour="proposal-risk" className="inline-flex"><RiskChip risk={p.risk} /></span>
+          <span data-tour="proposal-risk" className="inline-flex"><RiskLevelChip risk={p.risk} kind={p.kind} /></span>
+          <ProposalChips chips={chips} />
           {isSuggestion ? <Badge tone="blue">Suggestion</Badge> : null}
           {p.kind === "routine_enable" ? <Badge tone="blue">Enable routine</Badge> : null}
           {p.kind === "secret_request" ? <Badge tone="amber">Secret request</Badge> : null}
-          {p.command ? <code className="rounded bg-gray-3 px-1.5 py-0.5 font-mono text-0 text-gray-11">{p.command}</code> : null}
           <span className="flex-1" />
           {pending ? (
             <span className={cn("inline-flex items-center gap-1 text-1 tabular", expired ? "text-red-11" : "text-gray-10")} title={`Expires ${fmtDateTime(p.expiresAt)}`}>
@@ -123,15 +113,9 @@ export function ProposalCard({ p, continues = false }: { p: Proposal; continues?
           ) : <Badge tone={p.status === "executed" || p.status === "approved" ? "green" : p.status === "denied" || p.status === "failed" ? "red" : "gray"}>{statusLabel(p.status)}</Badge>}
         </div>
         <h3 className="text-3 font-medium leading-6 text-balance break-words">{humanLine(p.headline)}</h3>
-        {/* On a phone the four facts read as one line, so the diff, the evidence and Approve fit above the tour's sheet. */}
-        <p className="text-1 text-gray-11 mobile:hidden">
-          For {principalName(p.onBehalfOf)} · {!p.moneyCents ? "moves no money" : <span className="tabular">moves {cents(p.moneyCents)}</span>} · {p.reversible ? "reversible" : <span className="text-red-11">not reversible</span>}
-        </p>
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-2 max-mobile:hidden tablet:grid-cols-4">
-          <Field label="On behalf of">{principalName(p.onBehalfOf)}</Field>
-          <Field label="Moves money">{!p.moneyCents ? "No" : <span className="tabular">{cents(p.moneyCents)}</span>}</Field>
-          <Field label="Reversible">{p.reversible ? "Yes, from the audit log" : <span className="text-red-11">No</span>}</Field>
-          <Field label="Proposed by"><ProposedBy who={who} /></Field>
+        <dl className="flex flex-wrap gap-x-4 gap-y-1 text-1">
+          <div className="flex min-w-0 gap-1.5"><dt className="text-gray-10">For</dt><dd className="min-w-0 break-words text-gray-12">{principalName(p.onBehalfOf)}</dd></div>
+          <div className="flex min-w-0 gap-1.5"><dt className="text-gray-10">Proposed by</dt><dd className="min-w-0 break-words text-gray-12"><ProposedBy who={who} /></dd></div>
         </dl>
         {shown.length ? <DiffTable data-testid={TID.proposalDiff} data-tour="proposal-diff" rows={shown} /> : null}
         {diff.checks.length ? (
@@ -160,29 +144,16 @@ export function ProposalCard({ p, continues = false }: { p: Proposal; continues?
             <p data-assist-untrusted="" className="mt-0.5 text-[13px] leading-5 break-words whitespace-pre-wrap text-gray-12 max-mobile:line-clamp-3" title={humanTimes(p.agentNote)}>{humanTimes(p.agentNote)}</p>
           </div>
         ) : null}
-        {p.evidence.length ? (
-          <div data-tour="proposal-evidence" className="flex flex-wrap items-center gap-1.5 text-1">
-            <span className="text-gray-10">Evidence</span>
-            {p.evidence.map((e, i) => {
-              const href = refHref(e.ref);
-              return href ? (
-                // A linked chip names the record and the link opens it, so the raw ref only shows when the label is all there is.
-                <Link key={i} href={href} title={e.ref} className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-blue-11 shadow-[var(--shadow-border)] hover:bg-blue-3">{e.label.trim() ? e.label : e.ref}</Link>
-              ) : (
-                <span key={i} title={e.ref || undefined} className="rounded-md px-1.5 py-0.5 shadow-[var(--shadow-border)]">{humanLine(e.label) || e.label}{e.ref && !e.label.includes(e.ref) && !/^not reversible/i.test(e.label) && !/^[a-z]{2,5}_\w*\d/.test(e.ref) ? <> <span className="text-0 text-gray-10">{humanLine(e.ref)}</span></> : null}</span>
-              );
-            })}
-          </div>
-        ) : null}
+        <EvidenceList items={evidence} />
         {!pending ? (
           <div className="text-1 text-gray-10">
             {p.decidedBy ? <>Decided by {principalName(p.decidedBy)}{p.decidedAt ? ` on ${fmtDateTime(p.decidedAt)}` : ""}</> : null}
             {p.decisionCode ? <> · Reason: {reasonLabel(p.decisionCode).toLowerCase()}</> : null}
             {p.decisionNote ? <> · <span data-assist-untrusted="">{p.decisionNote}</span></> : null}
-            {p.executedActionSeq !== null ? <> · <Link href="/app/audit" className="text-blue-11 hover:underline">{auditLabel(p.executedActionSeq)}</Link></> : null}
           </div>
         ) : null}
         {!pending && continues ? <p data-testid="inbox-task-continues" className="text-1 text-gray-11">{TASK_CONTINUES}</p> : null}
+        <CardDetails items={proposalDetails(p)} />
       </div>
       {pending ? (
         <div data-decide-area="" className="flex flex-col gap-2 border-t border-[var(--app-border)] bg-gray-2 px-4 py-3">

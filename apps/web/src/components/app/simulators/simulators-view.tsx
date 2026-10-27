@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { CalendarClock, FastForward, FlaskConical, Mail, MessageSquare, Zap } from "lucide-react";
 import { Button, Card, CardHeading, TBody, TD, TH, THead, TR, Table } from "@weft/ui/components";
 import { cn } from "@weft/ui";
-import { ApprovalCardW3, NoticeScenario, TID, tid, type ArmedFault, type ChatMessageDto, type ToolOutcome } from "@weft/contracts";
+import { ApprovalCardW3, NoticeScenario, TID, tid, type ArmedFault, type ChatMessageDto, type Proposal, type ToolOutcome } from "@weft/contracts";
 import { client, errorText, invalidate, useGet, useMutation, useSimClock } from "@/lib/api/hooks";
 import { ACCOUNT_TYPE, AGENCY, cents, fmtDateTime, nextCronSlot, relative, statusLabel } from "../format";
 import { answerText, humanLine } from "../copy";
@@ -20,7 +20,7 @@ import { ModelSwitchSection } from "../../hosted/model-switch";
 /** A posted approval card with its live status (wave 3): the card JSON was built by the executor from the stored preview. */
 function SimChatCard({ card }: { card: ApprovalCardW3 }) {
   const p = useGet("/v1/proposals/:id", { params: { id: card.proposalId }, refreshMs: 3_000 });
-  return <><p className="text-gray-12">{cardHeader(p.data?.status ?? card.status)}</p><div className="mt-1.5"><ApprovalCard card={card} status={p.data?.status} taintedBy={p.data?.taintedBy ?? null} known={p.data !== undefined} compact /></div></>;
+  return <><p className="text-gray-12">{cardHeader(p.data?.status ?? card.status)}</p><div className="mt-1.5"><ApprovalCard card={card} status={p.data?.status} taintedBy={p.data?.taintedBy ?? null} known={p.data !== undefined} proposal={p.data as Proposal | undefined} compact /></div></>;
 }
 
 /** The line above a posted card follows the proposal's live status, so a decided card no longer reads "Approval needed". */

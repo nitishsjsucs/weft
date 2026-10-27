@@ -12,9 +12,13 @@ import { CommandMenu } from "./command-menu";
 import { BreadcrumbProvider } from "./crumbs";
 import { AGENT_PANEL_ID, Header, SIDEBAR_ID } from "./header";
 import { Sidebar } from "./sidebar";
+import { SidebarDock } from "./sidebar-dock";
+import { browserStore, readSidebarCollapsed, writeSidebarCollapsed } from "./sidebar-pref";
+import { SIDEBAR_COLLAPSED_KEY } from "../../../../../../packages/contracts/src/ext/ui-revamp-shell";
 import { mocksEnabled } from "@/lib/api/mocks";
 import { HOSTED } from "@/lib/hosted/flags";
 import { HostedBanner } from "../../hosted/hosted-banner";
+import { consumeOpenInPanel, rememberAppPath } from "../agent-page/return";
 import { TourShellBridge } from "../../tour/shell-bridge";
 import { CursorAssistant } from "../../assist/assistant";
 import { AssistProvider } from "../../assist/bridge";
@@ -37,7 +41,16 @@ function Frame({ children }: { children: ReactNode }) {
   const desktop = useMedia("(min-width: 80rem)");
   const laptop = useMedia("(min-width: 64rem)");
   const phone = useMedia("(max-width: 39.99rem)");
-  const [sidebarHidden, setSidebarHidden] = useState(false);
+  // The docked sidebar is full or an icon strip, never hidden (UI revamp feature 3): the person's last choice, read
+  // before the first client paint (the server renders no docked sidebar, so nothing differs at hydration) and kept
+  // in step with their other tabs.
+  const [collapsed, setCollapsed] = useState(() => readSidebarCollapsed());
+  const chooseCollapsed = (c: boolean) => { setCollapsed(c); writeSidebarCollapsed(c); };
+  useEffect(() => {
+    const on = (e: StorageEvent) => { if (e.key === SIDEBAR_COLLAPSED_KEY) setCollapsed(readSidebarCollapsed(browserStore())); };
+    window.addEventListener("storage", on);
+    return () => window.removeEventListener("storage", on);
+  }, []);
   const [mobileNav, setMobileNav] = useState(false);
   const [search, setSearch] = useState(false);
   // Agent panel docks at desktop width; below it the panel overlays the page.
@@ -47,16 +60,21 @@ function Frame({ children }: { children: ReactNode }) {
   // saved state on a desktop window.
   const onAgentPage = isAgentPage(pathname);
   useEffect(() => { if (desktop && !prefLoaded) { agent.setOpen((o) => o || (!onAgentPage && readPref())); setPrefLoaded(true); } }, [desktop]); // eslint-disable-line react-hooks/exhaustive-deps
+  // "Open in panel" on the Agent page (agent-page/return.ts) opens the panel on the page it goes back to, with the same
+  // conversation active; any other way out restores the saved preference.
   useEffect(() => {
     if (onAgentPage) agent.setOpen(false);
+    else if (consumeOpenInPanel()) agent.setOpen(true);
     else if (prefLoaded && desktop) agent.setOpen(readPref());
   }, [onAgentPage]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The app page the person is on, so "Open in panel" can go back to it from the Agent page.
+  useEffect(() => { if (!onAgentPage) rememberAppPath(`${window.location.pathname}${window.location.search}`); }, [pathname, onAgentPage]);
   useEffect(() => { setMobileNav(false); }, [pathname]);
   // Only the person's own toggle is their preference: a panel an answer opened (autoOpen) leaves it as it was.
   useEffect(() => { if (prefLoaded && !onAgentPage && !agent.autoOpen) try { window.localStorage.setItem("weft.agentOpen", agent.open ? "1" : "0"); } catch { /* blocked */ } }, [agent.open, prefLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
   usePanelHotkey(onAgentPage);
 
-  const showSidebar = laptop && !sidebarHidden;
+  const showSidebar = laptop;
   const dockAgent = desktop && agent.open;
   return (
     <div
@@ -64,11 +82,13 @@ function Frame({ children }: { children: ReactNode }) {
       // reader table) is contained and clipped here, so it can never make the document scrollable, and nothing can
       // scroll the shell itself (clip, unlike hidden, is not a scroll container).
       className="relative grid h-dvh overflow-clip"
-      style={{ gridTemplateColumns: `${showSidebar ? "var(--app-sidebar-w) " : ""}minmax(0,1fr)${dockAgent ? " var(--app-agent-w)" : ""}` }}
+      // The sidebar's column is as wide as the dock, whose width animates between the strip and the full sidebar.
+      style={{ gridTemplateColumns: `${showSidebar ? "auto " : ""}minmax(0,1fr)${dockAgent ? " var(--app-agent-w)" : ""}` }}
     >
-      {showSidebar ? <aside className="min-h-0 bg-[var(--app-sidebar-bg)]"><Sidebar id={SIDEBAR_ID} onOpenSearch={() => setSearch(true)} /></aside> : null}
+      {showSidebar ? <SidebarDock id={SIDEBAR_ID} collapsed={collapsed} onCollapsedChange={chooseCollapsed} onOpenSearch={() => setSearch(true)} /> : null}
       <div className={cn("flex min-h-0 min-w-0 flex-col bg-background", showSidebar && "border-l border-[var(--app-border)]")}>
-        <Header sidebarVisible={showSidebar} sidebarExpanded={laptop ? showSidebar : mobileNav} onToggleSidebar={() => (laptop ? setSidebarHidden((h) => !h) : setMobileNav((v) => !v))} onOpenSearch={() => setSearch(true)} />
+        {/* The bar's sidebar toggle is only for the drawer below 1024 px; the docked sidebar has its own on its edge. */}
+        <Header sidebarVisible={showSidebar} sidebarExpanded={mobileNav} onToggleSidebar={() => setMobileNav((v) => !v)} onOpenSearch={() => setSearch(true)} />
         {mocksEnabled ? <div className="border-b border-[var(--app-border)] bg-amber-3 px-4 py-1 text-1 text-amber-11">Mock data (NEXT_PUBLIC_WEFT_MOCKS=1). Nothing here talks to the API.</div> : null}
         {HOSTED ? <HostedBanner /> : null}
         <main data-app-main="" className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto">{children}</main>
@@ -117,7 +137,8 @@ function PanelOverlay({ onClose, children }: { onClose: () => void; children: Re
     };
   }, []);
   return (
-    <div ref={box} role="dialog" aria-modal="true" aria-label={CONVERSATION_COPY.panelTitle} className="fixed inset-0 z-40 flex justify-end bg-black/20"
+    // The backdrop stands for the panel in agent mode (data-agent-surface): a click on it closes the panel, never asks.
+    <div ref={box} role="dialog" aria-modal="true" aria-label={CONVERSATION_COPY.panelTitle} data-agent-surface="" className="fixed inset-0 z-40 flex justify-end bg-black/20"
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing) return;
