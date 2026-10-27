@@ -17,7 +17,7 @@ import type { ApprovalCardW3, ExecutorBundle, ProposalDecided, RunStepRow } from
 import { agentRuns, execRuns, principals, proposals, settings, type Db } from "@weft/db";
 import { createRunStore, runCapScaleFor, type WeftAgentRuntime } from "@weft/agent";
 import { proposalVisible, readScopeFor } from "@weft/core";
-import { approvalCardOf, checkSceneRoute, executorInternals } from "@weft/executor";
+import { approvalCardOf, checkSceneRoute, executorInternals, untrustedFlagging } from "@weft/executor";
 import type { RunAdmission } from "../../../../packages/contracts/src/ext/cf-platform";
 import {
   FINALE_COPY, NOT_OPEN_CAPTION, OUTCOME_LINES, TASK_ROUNDS, TASK_STOP_WORDS, dwellFor, scenesOf, type Scene, type SceneStep, type TaskFinale, type TaskInfo, type TaskStopWhy,
@@ -332,8 +332,10 @@ export async function taskFinale(db: Db, input: { run: { id: string; companyId: 
   const [second] = await db.select({ v: settings.valueJson }).from(settings).where(eq(settings.key, "require_second_approver")).limit(1);
   const secondApprover = parse<unknown>(second?.v, false) === true;
   const notes: Record<string, string> = {};
+  // The taint note is a caution line: only while untrusted-content flagging is on (archived, off by default).
+  const flagging = await untrustedFlagging(db);
   for (const p of pending) {
-    if (p.taintedBy) notes[p.id] = FINALE_COPY.tainted(p.taintedBy);
+    if (p.taintedBy && flagging) notes[p.id] = FINALE_COPY.tainted(p.taintedBy);
     else if (grants[p.domain ?? "company"] !== "approve") notes[p.id] = FINALE_COPY.approverDecides("Someone with approve access");
     else if (secondApprover && p.onBehalfOf === input.viewerId) notes[p.id] = FINALE_COPY.selfApproval;
   }

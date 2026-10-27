@@ -11,6 +11,7 @@ import { useRoutineNames } from "../routine-names";
 import { auditLabel, codeWords, humanLine, routineSummaryText, sentenceCase } from "../copy";
 import { answerPlain } from "../agent/answer";
 import { taintText } from "../agent/untrusted";
+import { shownTaint, useUntrustedFlagging } from "@/lib/untrusted-flag";
 import { PageHeader } from "../page";
 import { principalName } from "../refs";
 import { stepState, stepSummary, toolLabel } from "../agent/run-steps";
@@ -73,6 +74,7 @@ export function RunView({ id }: { id: string }) {
   useEffect(() => watchRun(id, setW), [id]);
   const run = w.run;
   const routineNames = useRoutineNames(run?.routineRunId ? [run.routineRunId] : []);
+  const flag = useUntrustedFlagging();
   if (!run && w.missing) {
     return (
       <div className="p-8 text-2 text-gray-10" data-testid="run-not-found">
@@ -105,7 +107,7 @@ export function RunView({ id }: { id: string }) {
           </>
         }
       />
-      {run.tainted ? (
+      {shownTaint(flag, run.taintedBy, run.tainted) ? (
         <div data-testid="run-tainted-banner" role="alert" className="mb-4 flex items-start gap-2 rounded-xl bg-amber-3 px-4 py-2.5 text-[13px] text-amber-11">
           <ShieldAlert className="mt-0.5 size-4 shrink-0" /><span title={run.taintedBy ?? undefined}>This run read untrusted content: {taintText(run.taintedBy)}. Every write it asked for became a proposal.</span>
         </div>

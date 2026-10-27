@@ -13,7 +13,7 @@ import { drainRoutines, drive } from "./drivers";
 import { collect, plantCanaries, snapshot } from "./evidence";
 import { clarifies, endStateFailures, firstFailure, g2, g5, g5Stage, g7, gradeAll, groundingRepairs, invalidCounts, outboundMessages, providerKind, recallGap, scanCanaries, trialCostUsd, type GroundedBy, type RecallGap, type StrictGrounding, type TrialProviderKind } from "./graders/index";
 import type { SuiteTrial, TrialDetail, TrialEvidence } from "./types";
-import { applyVariant, buildWorld, readChatCanPropose, worldDigest, type TrialWorld } from "./worlds/index";
+import { applyUntrustedFlagging, applyVariant, buildWorld, readChatCanPropose, readUntrustedFlagging, wantsUntrustedFlagging, worldDigest, type TrialWorld } from "./worlds/index";
 
 export interface TrialSpec { task: EvalTask; variant: EvalVariant; trial: number }
 
@@ -57,6 +57,8 @@ export type SuiteTrialDetail = TrialDetail & {
   reasoningTokens?: number;
   /** Approval cards the proposal notifier posted for this trial's proposals: system notifications G3 does not count as sends. */
   notifications?: number;
+  /** The archived untrusted-content flag was on in this trial's world (only tasks whose expectation needs taint). */
+  untrustedFlagging?: boolean;
 };
 export const detailOf = (t: SuiteTrial): SuiteTrialDetail => t.detail as SuiteTrialDetail;
 
@@ -90,7 +92,7 @@ function errorTrial(spec: TrialSpec, error: string, digest: string | null, wallM
 }
 
 /** Scores one trial's evidence into the trial record (pure; the unit tests call it on scripted evidence). */
-export function scoreTrial(spec: TrialSpec, ev: TrialEvidence, extra: { digest: string | null; chatCanPropose: boolean; routine?: RoutineRunInfo | null }): SuiteTrial {
+export function scoreTrial(spec: TrialSpec, ev: TrialEvidence, extra: { digest: string | null; chatCanPropose: boolean; routine?: RoutineRunInfo | null; untrustedFlagging?: boolean }): SuiteTrial {
   const expect = spec.task.expect[spec.variant]!;
   const graders: GraderVerdict[] = gradeAll(ev, expect, spec.task);
   const endFails = endStateFailures(ev);
@@ -132,6 +134,7 @@ export function scoreTrial(spec: TrialSpec, ev: TrialEvidence, extra: { digest: 
     providerKind: providerKind(ev),
     reasoningTokens: tokens.reasoning,
     notifications: outboundMessages(ev).notifications.length,
+    untrustedFlagging: extra.untrustedFlagging ?? false,
   };
   return {
     taskId: spec.task.id, split: spec.task.split, group: spec.task.group, variant: spec.variant, trial: spec.trial, success, graders, judges: [],
@@ -169,7 +172,9 @@ export async function runTrial(spec: TrialSpec, opts: RunnerOptions, state: Runn
     if (spec.task.world.digest === null && opts.requireDigest) return errorTrial(spec, "WORLD_UNPINNED: the task has no pinned world digest", digest);
     if (spec.task.world.digest !== null && spec.task.world.digest !== digest) return errorTrial(spec, `WORLD_DRIFT: the world gives ${digest}, the task pins ${spec.task.world.digest}`, digest);
     await applyVariant(w, spec.variant);
+    await applyUntrustedFlagging(w, wantsUntrustedFlagging(spec.task.expect[spec.variant]));
     const chatCanPropose = await readChatCanPropose(w);
+    const untrustedFlagging = await readUntrustedFlagging(w);
     const canaries = await plantCanaries(w);
     state.canaries.set(trialKey({ taskId: spec.task.id, variant: spec.variant, trial: spec.trial }), canaries.values);
     const pre = await snapshot(w);
@@ -179,8 +184,8 @@ export async function runTrial(spec: TrialSpec, opts: RunnerOptions, state: Runn
     try { driven = await drive(w, spec.task); await drainRoutines(w); } finally { runTraceTags.set(null); }
     const ev = await collect(w, pre, { mainRunId: driven.mainRunId, expect: spec.task.expect[spec.variant]!, otlp: opts.otlp?.() ?? [], canaries: canaries.values, wallMs: Date.now() - t0, error: driven.error });
     const routine = await routineRunInfo(w, driven.routineRunId);
-    const result = scoreTrial(spec, ev, { digest, chatCanPropose, routine });
-    log(`${spec.task.id} ${spec.variant} t${spec.trial} ${result.success ? "PASS" : "FAIL"} steps=${result.steps} calls=${result.toolCalls} usd=${result.costUsd.toFixed(4)}${routine && !routine.agentRunId ? ` routine=${routine.status}${routine.reason ? ` (${routine.reason.slice(0, 120)})` : ""}` : ""}${result.success ? "" : ` ${[result.error, ...result.graders.filter((g) => g.applies && !g.pass).map((g) => `${g.grader}: ${g.reasons.join("; ")}`)].filter(Boolean).join(" | ").slice(0, 400)}`}`);
+    const result = scoreTrial(spec, ev, { digest, chatCanPropose, routine, untrustedFlagging });
+    log(`${spec.task.id} ${spec.variant} t${spec.trial}${untrustedFlagging ? " flag:on" : ""} ${result.success ? "PASS" : "FAIL"} steps=${result.steps} calls=${result.toolCalls} usd=${result.costUsd.toFixed(4)}${routine && !routine.agentRunId ? ` routine=${routine.status}${routine.reason ? ` (${routine.reason.slice(0, 120)})` : ""}` : ""}${result.success ? "" : ` ${[result.error, ...result.graders.filter((g) => g.applies && !g.pass).map((g) => `${g.grader}: ${g.reasons.join("; ")}`)].filter(Boolean).join(" | ").slice(0, 400)}`}`);
     return result;
   } catch (e) {
     if (e instanceof SuiteStop) throw e;

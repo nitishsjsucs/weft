@@ -10,6 +10,7 @@ import { getPrincipal, rawFetch, useGet, usePrincipal } from "@/lib/api/hooks";
 import { PageHeader } from "../page";
 import { fmtDate, fmtDateTime } from "../format";
 import { auditLabel, humanDateText } from "../copy";
+import { useUntrustedFlagging } from "@/lib/untrusted-flag";
 
 interface Frontmatter { id: string; type: string; aliases: string[]; links: string[]; sources: string[]; updated: string; taintedBy: string | null }
 interface Links { outgoing: { target: string; path: string; resolved: boolean }[]; backlinks: string[] }
@@ -190,6 +191,8 @@ export function MemoryView() {
   // People's dossiers are files named by id: their names, for the tree and its filter.
   const workers = useGet("/v1/workers", { query: { limit: 100 } });
   const titles = useMemo(() => Object.fromEntries((workers.data?.data ?? []).map((w) => [`entities/people/${w.id}.md`, w.displayName])), [workers.data]);
+  // The untrusted badge is a taint mark: shown only while untrusted-content flagging is on (archived, off by default).
+  const flagging = useUntrustedFlagging() === true;
   const f = file.data;
   const body = f ? f.body.split("\n") : [];
   const backlinkAt = body.indexOf("## Backlinks");
@@ -211,7 +214,7 @@ export function MemoryView() {
                   <code className="font-mono text-1">{f.path}</code>
                   <Badge tone="outline">{f.frontmatter.type}</Badge>
                   {f.frontmatter.updated ? <Badge tone="gray" title={f.frontmatter.updated}>updated {/^\d{4}-\d{2}-\d{2}$/.test(f.frontmatter.updated) ? fmtDate(f.frontmatter.updated) : f.frontmatter.updated}</Badge> : null}
-                  {f.frontmatter.taintedBy ? <Badge tone="amber" data-testid="memory-tainted">untrusted: {f.frontmatter.taintedBy}</Badge> : null}
+                  {flagging && f.frontmatter.taintedBy ? <Badge tone="amber" data-testid="memory-tainted">untrusted: {f.frontmatter.taintedBy}</Badge> : null}
                 </div>
                 <div data-assist-untrusted="" className="text-2 leading-relaxed">{content.map((l, i) => <Line key={i} text={l} onOpen={open} resolved={(p) => known.has(p)} />)}</div>
               </>

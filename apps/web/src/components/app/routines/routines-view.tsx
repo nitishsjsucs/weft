@@ -16,6 +16,7 @@ import { AUTONOMY_COPY, AutonomyControl } from "./autonomy-control";
 import { RoutineGallery, RunTimes, type RoutineRow } from "./gallery";
 import { RoutineDecisionCounts, RoutineGalleryW4 } from "./gallery/routine-gallery-w4";
 import { isRetiredRoutine } from "../../../../../../packages/contracts/src/ext/dp-agent-runtime";
+import { useUntrustedFlagging } from "@/lib/untrusted-flag";
 
 export { triggerLabel } from "./schedule";
 function TriggerChip({ t }: { t: RoutineDef["trigger"] }) {
@@ -56,6 +57,8 @@ export function RoutinesView() {
   const all = useGet("/v1/routines", { refreshMs: 5_000 }) as { data: RoutineRow[] | undefined; error: Error | null };
   // A retired routine (folded into another, never run) keeps its row for the record but is not listed here.
   const list = { ...all, data: all.data?.filter((r) => !isRetiredRoutine(r.id)) };
+  // "Tainted draft" is a taint mark: shown only while untrusted-content flagging is on (archived, off by default).
+  const flagging = useUntrustedFlagging() === true;
   return (
     <div className="mx-auto w-full max-w-[1100px] px-4 py-6 tablet:px-8 tablet:py-8">
       <PageHeader title="Routines" subtitle="Standing jobs the agent runs on a schedule or an event. Deterministic prechecks decide whether a model is needed at all." />
@@ -78,7 +81,7 @@ export function RoutinesView() {
                 {r.autonomy !== "approve" ? <Badge tone="outline">{AUTONOMY_COPY[r.autonomy].label}</Badge> : null}
                 {r.source === "custom" ? <Badge tone="blue">Custom</Badge> : null}
                 {/* A prebuilt routine that reads uploaded files is marked by design: it says what that means, not "draft". */}
-                {r.taintedBy ? (r.source === "prebuilt" ? <Badge tone="outline">Reads uploaded files, proposes only</Badge> : <Badge tone="amber">Tainted draft</Badge>) : null}
+                {r.taintedBy ? (r.source === "prebuilt" ? <Badge tone="outline">Reads uploaded files, proposes only</Badge> : flagging ? <Badge tone="amber">Tainted draft</Badge> : null) : null}
 
               </div>
             </Card>

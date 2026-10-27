@@ -13,7 +13,7 @@ import { riskOf } from "./policy";
 import { toProposal, type ProposalRow } from "./proposals";
 import { humanScope, runGrants, type CallScope } from "./scope";
 import { GRANT_RANK, intersect, loadPrincipal, readSetting, type PrincipalRow } from "./store";
-import { readTaint } from "./taint";
+import { readTaint, untrustedFlagging } from "./taint";
 import { afterCommit } from "./timeline";
 import { writeLocked } from "./write";
 
@@ -43,7 +43,7 @@ async function approvedScope(e: Engine, tx: DbTx, row: ProposalRow, approver: Pr
     caller: "approved",
     ctx: {
       companyId: row.companyId, principal: { id: proposer.id, kind: proposer.kind, role: proposer.role }, onBehalfOf: null, surface: "mcp", agentKind: null,
-      run: null, tainted: true, routineRunId: null, approvedProposalId: row.id, now,
+      run: null, tainted: await untrustedFlagging(tx), routineRunId: null, approvedProposalId: row.id, now,
     },
     grants: intersect(proposer.grants, approver.grants), taintedBy: row.taintedBy, nonce: null, actor: { kind: "human", id: proposer.id },
     stamp: { attended: true, requestedBy: approver.id }, run: null, batch: null, callId: null, systemAllowed: false,

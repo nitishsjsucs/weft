@@ -19,7 +19,7 @@ interface Listing { name: string; description: string; parameters: Record<string
 
 const AGENT_ASK = {
   name: "agent_ask",
-  description: "Ask the Weft agent a question about the company. It answers from read-only tools; the run is marked as reading untrusted input.",
+  description: "Ask the Weft agent a question about the company. It answers from read-only tools.",
   inputSchema: { type: "object", properties: { question: { type: "string" } }, required: ["question"], additionalProperties: false },
   annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 };

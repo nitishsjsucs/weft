@@ -6,7 +6,7 @@ import { agentActionOverrides, execRuns, type DbTx } from "@weft/db";
 import type { BatchState, Engine } from "./engine";
 import type { Caller } from "./policy";
 import { agentPrincipalId, capAgent, intersect, loadAgentGrants, loadPrincipal, noGrants, type Grants } from "./store";
-import { readTaint } from "./taint";
+import { readTaint, untrustedFlagging } from "./taint";
 import { nonceFromToken, randomNonce } from "./untrusted";
 
 export type ExecRunRow = typeof execRuns.$inferSelect;
@@ -150,14 +150,16 @@ export async function humanScope(e: Engine, tx: DbTx, s: HumanSession): Promise<
   const p = await loadPrincipal(tx, s.principalId);
   if (!p || p.kind !== "human" || p.companyId !== s.companyId) return null;
   const surface = surfaceOfSession(s);
+  // An MCP session is tainted from the start, while untrusted-content flagging is on (taint.ts); it is archived.
+  const mcpTaint = surface === "mcp" && (await untrustedFlagging(tx));
   return {
     caller: surface === "mcp" ? "mcp" : "human",
     ctx: {
       companyId: p.companyId, principal: { id: p.id, kind: "human", role: p.role }, onBehalfOf: null, surface, agentKind: null,
-      run: null, tainted: surface === "mcp", routineRunId: null, approvedProposalId: null, now: e.clock.now(),
+      run: null, tainted: mcpTaint, routineRunId: null, approvedProposalId: null, now: e.clock.now(),
     },
     grants: p.grants,
-    taintedBy: surface === "mcp" ? "mcp" : null,
+    taintedBy: mcpTaint ? "mcp" : null,
     nonce: surface === "mcp" ? randomNonce() : null,
     actor: { kind: "human", id: p.id },
     stamp: { attended: true, requestedBy: p.id },

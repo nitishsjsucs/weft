@@ -1,9 +1,15 @@
 // The one policy function (harness 5.4). The only place that combines risk class, approval, autoAllow, taint,
 // the batch rules and ceilings. Pure: the pipeline gathers the facts, policy() decides.
+// Untrusted-content flagging is archived (Nitish, 2026-10-26; contracts ext/untrusted-flag.ts). With flagging off no run
+// is tainted, so every change the agent decides on in a conversation (chat, the cursor assistant, tasks) waits for
+// approval: an autoAllow "untainted" command (an internal message, a non-admin IT account) becomes a proposal there.
+// Scheduled and event routines keep their autoAllow sends and routine Auto autonomy works as before (Nitish's update
+// of 17:20 PDT). Switched back on, conversations get autoAllow back exactly as before.
 import { sql } from "drizzle-orm";
 import { W3_SETTINGS, type AgentKind, type PolicyDecision, type RefusalCode, type RiskClass } from "@weft/contracts";
 import type { WeftCommand } from "@weft/core";
 import type { DbTx } from "@weft/db";
+import { ARCHIVED_FLAG_REASON } from "../../contracts/src/ext/untrusted-flag";
 import { loadLimits, readSetting } from "./store";
 
 export const RISK_RANK: Record<RiskClass, number> = { R0: 0, R1: 1, R2: 2, R3: 3, R4: 4 };
@@ -57,6 +63,10 @@ export interface PolicyFacts {
   systemAllowed: boolean;
   /** Wave 3: the routine run's autonomy; absent or null means approve. */
   autonomy?: AutonomyFacts | null;
+  /** Untrusted-content flagging (taint.ts untrustedFlagging). Absent or false is the archived default: no autoAllow outside routine runs. */
+  untrustedFlagging?: boolean;
+  /** The call comes from a scheduled or event routine run (ctx.routineRunId): its autoAllow sends run while the flag is archived. */
+  routineRun?: boolean;
 }
 
 export function riskOf(def: WeftCommand, input: unknown): RiskClass {
@@ -117,8 +127,9 @@ export function policy(def: WeftCommand, input: unknown, run: PolicyFacts): Auto
   if (rank === 4) {
     decision = propose(risk, taintNote ?? "R4 money movement or admin access always needs approval");
   } else if (rank === 3) {
-    const auto = def.autoAllow === "untainted" && run.agentKind === "main" && !run.tainted && !run.pendingInBatch;
-    decision = auto ? execute(risk, "auto-allowed: main agent, untainted run")
+    const allowed = def.autoAllow === "untainted" && run.agentKind === "main" && !run.tainted && !run.pendingInBatch;
+    decision = allowed && (run.untrustedFlagging === true || run.routineRun === true) ? execute(risk, "auto-allowed: main agent, untainted run")
+      : allowed ? propose(risk, ARCHIVED_FLAG_REASON)
       : propose(risk, taintNote ?? (run.pendingInBatch ? "an earlier call in this batch is waiting for approval" : "R3 external effects need approval"));
   } else if (rank === 2) {
     decision = propose(risk, taintNote ?? "R2 writes to pay, tax, benefit or employment data always need approval");

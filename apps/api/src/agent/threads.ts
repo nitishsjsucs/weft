@@ -7,6 +7,7 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { agentRuns, execRuns, proposals, runSteps, runTaint, type Db } from "@weft/db";
 import { answerForThread, questionOfPack, type EarlierTurn } from "@weft/agent";
+import { untrustedFlagging } from "@weft/executor";
 import { filedLine, THREAD_PRIOR_TURNS, type AskedFrom, type AskedVia } from "../../../../packages/contracts/src/ext/agent-page";
 import { assistPageName, readsChoice } from "../../../../packages/contracts/src/ext/assist";
 
@@ -97,7 +98,8 @@ const TURN_STATUSES = new Set(["done", "waiting"]);
  * mirror. A tainted turn contributes nothing: neither its question nor its answer (its taint reaches the follow-up
  * through the executor instead). Only the question and the final answer are read, never a tool result; a turn that
  * waits on approval adds code's own line naming the cards it filed (their headlines), so "why did you propose that?"
- * has its subject. The runtime bounds them to THREAD_PRIOR_TURNS turns and THREAD_PRIOR_CHARS characters.
+ * has its subject. The runtime bounds them to THREAD_PRIOR_TURNS turns and THREAD_PRIOR_CHARS characters. While
+ * untrusted-content flagging is archived (the default) no turn is left out for taint.
  */
 export async function earlierTurns(db: Db, input: { companyId: string; runId: string; threadId: string }): Promise<EarlierTurn[]> {
   const [me] = await db.select({ onBehalfOf: execRuns.onBehalfOf }).from(execRuns).where(eq(execRuns.id, input.runId)).limit(1);
@@ -110,11 +112,13 @@ export async function earlierTurns(db: Db, input: { companyId: string; runId: st
   }).from(agentRuns).where(and(eq(agentRuns.companyId, input.companyId), eq(agentRuns.threadId, input.threadId)))).filter((r) => r.id !== input.runId).sort(byCreation);
   const before = current ? rows.filter((r) => byCreation(r, { id: current.id, createdAt: current.createdAt }) < 0) : rows;
   const people = await peopleOf(db, before);
-  const taint = before.length
+  // A tainted turn is left out only while untrusted-content flagging is on (archived: off, every turn counts).
+  const flagging = await untrustedFlagging(db);
+  const taint = before.length && flagging
     ? new Set((await db.select({ runId: runTaint.runId }).from(runTaint).where(and(inArray(runTaint.runId, before.map((r) => r.id)), eq(runTaint.tainted, true)))).map((t) => t.runId))
     : new Set<string>();
   // An assist run that handed off is not a turn of its own: the chat run it started carries the request and answers it.
-  const eligible = before.filter((r) => r.trigger === "chat" && TURN_STATUSES.has(r.status) && r.terminalReason !== "HANDED_OFF" && !r.tainted && !taint.has(r.id) && people.get(r.id) === person && answerForThread(r.summary))
+  const eligible = before.filter((r) => r.trigger === "chat" && TURN_STATUSES.has(r.status) && r.terminalReason !== "HANDED_OFF" && !(flagging && r.tainted) && !taint.has(r.id) && people.get(r.id) === person && answerForThread(r.summary))
     .slice(-THREAD_PRIOR_TURNS * 2);
   const questions = await questionsOf(db, eligible);
   const waiting = eligible.filter((r) => r.status === "waiting").map((r) => r.id);

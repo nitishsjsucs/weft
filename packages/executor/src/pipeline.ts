@@ -18,7 +18,7 @@ import { actionOverrideOf, narrowDecision, type CallScope } from "./scope";
 import { GRANT_RANK, loadLimits } from "./store";
 import { nullToUndefined } from "./strict-schema";
 import { runAllowlist } from "./runs";
-import { markTainted } from "./taint";
+import { markTainted, untrustedFlagging } from "./taint";
 import { applyUntrusted } from "./untrusted";
 import { offloadIfLarge } from "./workspace";
 import { appendOutbox, jobsFor } from "./hosted/outbox";
@@ -252,7 +252,7 @@ async function runCall(e: Engine, tx: DbTx, scope: CallScope, command: string, r
   const decision = narrowDecision(policy(def, input, {
     caller: scope.caller, agentKind: ctx.agentKind, tainted: scope.caller === "approved" ? false : ctx.tainted, taintedBy: scope.taintedBy,
     blockedInBatch: scope.batch?.blocked ?? false, pendingInBatch: scope.batch?.pending ?? false, amountCents: amount, ceiling, openR4,
-    systemAllowed: scope.systemAllowed, autonomy,
+    systemAllowed: scope.systemAllowed, autonomy, untrustedFlagging: await untrustedFlagging(tx), routineRun: !!ctx.routineRunId,
   }), actionOverrideOf(scope, def.name), def.effect === "read");   // wave 4: a propose_only override (scope.ts) never widens
   if (decision.decision === "refuse") return refuse(decision.code ?? "NOT_PERMITTED", decision.reason);
 
@@ -375,8 +375,8 @@ async function runCall(e: Engine, tx: DbTx, scope: CallScope, command: string, r
         const src = hinted ?? sourceOf(def, out.data, input);
         const w = scope.nonce ? applyUntrusted(out.data, paths, scope.nonce, src) : { data: out.data, found: false };
         data = w.data;
-        if ((w.found || hinted) && scope.run && scope.caller === "agent") {
-          await markTainted(sp, scope.run.id, src, ctx.run?.stepN ?? 0);
+        // With untrusted-content flagging archived (taint.ts) the text is still wrapped but the run stays clean.
+        if ((w.found || hinted) && scope.run && scope.caller === "agent" && (await markTainted(sp, scope.run.id, src, ctx.run?.stepN ?? 0))) {
           if (!ctx.tainted) { ctx.tainted = true; scope.taintedBy = src; }
         }
       }

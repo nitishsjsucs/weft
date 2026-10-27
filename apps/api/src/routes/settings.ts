@@ -9,6 +9,7 @@ import { agentGrants, limits, principals, settings } from "@weft/db";
 import { adminChange, AdminRefused, executorInternals } from "@weft/executor";
 import type { Weft, WeftEnv } from "../http/context";
 import { kick } from "./proposals";
+import { UNTRUSTED_FLAG_SETTING } from "../../../../packages/contracts/src/ext/untrusted-flag";
 
 const DOMAINS = ["people", "payroll", "tax", "benefits", "it", "comms", "company"] as const;
 
@@ -26,15 +27,18 @@ async function permissions(weft: Weft, companyId: string) {
   };
 }
 
-/** Wave 3 agent settings (w3-parity-routines): both default off; a missing row reads as false. */
+/**
+ * Wave 3 agent settings (w3-parity-routines): both default off; a missing row reads as false. untrustedFlagging is the
+ * archived untrusted-content flag (contracts ext/untrusted-flag.ts), off by default and not on the Settings screen.
+ */
 async function agentSettings(weft: Weft) {
   const read = async (key: string) => {
     const [r] = await weft.db.select().from(settings).where(eq(settings.key, key));
     try { return r ? JSON.parse(r.valueJson) === true : false; } catch { return false; }
   };
-  return { chatCanPropose: await read(W3_SETTINGS.chatCanPropose), allowAutoAutonomy: await read(W3_SETTINGS.allowAutoAutonomy) };
+  return { chatCanPropose: await read(W3_SETTINGS.chatCanPropose), allowAutoAutonomy: await read(W3_SETTINGS.allowAutoAutonomy), untrustedFlagging: await read(UNTRUSTED_FLAG_SETTING) };
 }
-const AgentSettingsBody = z.object({ chatCanPropose: z.boolean().optional(), allowAutoAutonomy: z.boolean().optional() }).strict();
+const AgentSettingsBody = z.object({ chatCanPropose: z.boolean().optional(), allowAutoAutonomy: z.boolean().optional(), untrustedFlagging: z.boolean().optional() }).strict();
 
 export function settingsRoutes(weft: Weft): Hono<WeftEnv> {
   const r = new Hono<WeftEnv>();
@@ -71,7 +75,7 @@ export function settingsRoutes(weft: Weft): Hono<WeftEnv> {
     const s = c.var.session;
     if (!s) throw new Unauthorized();
     const body = AgentSettingsBody.parse(await c.req.json().catch(() => ({})));
-    const changes = ([["chatCanPropose", W3_SETTINGS.chatCanPropose], ["allowAutoAutonomy", W3_SETTINGS.allowAutoAutonomy]] as const)
+    const changes = ([["chatCanPropose", W3_SETTINGS.chatCanPropose], ["allowAutoAutonomy", W3_SETTINGS.allowAutoAutonomy], ["untrustedFlagging", UNTRUSTED_FLAG_SETTING]] as const)
       .filter(([k]) => body[k] !== undefined).map(([k, key]) => ({ key, value: body[k]! }));
     if (changes.length) {
       const e = executorInternals(weft.executor)?.engine;

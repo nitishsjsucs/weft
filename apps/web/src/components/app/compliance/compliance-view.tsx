@@ -16,6 +16,7 @@ import { auditLabel, humanLine, noticeName } from "../copy";
 import { CalendarPanel, FilingsPanel, HandoffsPanel } from "./w4-calendar";
 import { NoticeUpload, TrainingPanel } from "./w4-upload-training";
 import { HeldBack } from "../agent/held-back";
+import { useUntrustedFlagging } from "@/lib/untrusted-flag";
 
 const STATUS_TONE: Record<TaxAccount["status"], "green" | "amber" | "gray" | "red"> = { active: "green", awaiting_state: "amber", needs_info: "red", not_registered: "gray" };
 const NOTICE_TONE: Record<Notice["status"], "gray" | "blue" | "amber" | "green" | "red"> = { new: "blue", in_review: "blue", proposed: "amber", resolved: "green", escalated: "red" };
@@ -62,6 +63,7 @@ function NoticeDetail({ id, onClose }: { id: string | null; onClose: () => void 
   const n = useGet("/v1/notices/:id", { params: { id: id ?? "" }, enabled: !!id });
   const props = useGet("/v1/proposals", { query: { limit: 100 }, enabled: !!id });
   const linked = (props.data?.data ?? []).filter((p) => p.subjectRef === id || p.evidence.some((e) => e.ref === id));
+  const flag = useUntrustedFlagging();
   const d = n.data;
   return (
     <Drawer open={!!id} onOpenChange={(o) => { if (!o) onClose(); }} title={d ? <span data-assist-untrusted="">{d.title}</span> : "Notice"} description={d ? `${AGENCY[d.agency]} · ${d.formCode} · received ${fmtDateTime(d.receivedAt)}` : undefined}>
@@ -74,7 +76,7 @@ function NoticeDetail({ id, onClose }: { id: string | null; onClose: () => void 
           <section>
             <h3 className="mb-1.5 text-1 font-medium text-gray-10 uppercase">Original text ({d.fileName})</h3>
             <pre data-testid="notice-body" data-assist-untrusted="" className="max-h-80 overflow-auto rounded-lg border border-[var(--app-border)] bg-gray-2 p-3 font-mono text-0 leading-4 break-words whitespace-pre-wrap">{d.bodyText ?? "(no text)"}</pre>
-            <p className="mt-1 text-0 text-gray-10">Shown as plain text. Notice text is untrusted: runs that read it are marked tainted.</p>
+            <p className="mt-1 text-0 text-gray-10">Shown as plain text.{flag === true ? " Notice text is untrusted: runs that read it are marked tainted." : ""}</p>
           </section>
           {d.extracted ? (
             <section>

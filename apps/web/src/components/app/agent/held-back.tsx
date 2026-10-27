@@ -1,12 +1,16 @@
 "use client";
 // The lines of an untrusted text that read as instructions to the agent, shown where a person looks at the notice:
-// what was held back, and (when the run is known) whether the agent's run ever read it.
+// what was held back, and (when the run is known) whether the agent's run ever read it. A taint banner, so it shows
+// only while untrusted-content flagging is on (lib/untrusted-flag.tsx; archived, off by default): with it off no run
+// is marked, so "the run read it" could not be told and "never saw it" would not be known to be true.
 import { ShieldCheck, ShieldAlert } from "lucide-react";
 import { instructionLines } from "./untrusted";
+import { useUntrustedFlagging } from "@/lib/untrusted-flag";
 
 export function HeldBack({ text, runRead }: { text: string | null | undefined; runRead?: boolean | null }) {
+  const flag = useUntrustedFlagging();
   const lines = instructionLines(text);
-  if (!lines.length) return null;
+  if (flag !== true || !lines.length) return null;
   const n = lines.length === 1 ? "One line" : `${lines.length} lines`;
   const read = runRead === true;
   return (

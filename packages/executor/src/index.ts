@@ -39,6 +39,7 @@ export type { SimulatorsFactory } from "./engine";
 export { toStrictJsonSchema, nullToUndefined, sampleFromSchema, rawJsonSchema, strictSchemaProblems } from "./strict-schema";
 export { createRegistry, wireName, MAX_TOOLS, type Registry } from "./registry";
 export { policy, riskOf, RISK_RANK, TAINTED_WRITE_COMMANDS, type PolicyFacts } from "./policy";
+export { untrustedFlagging } from "./taint";
 export { SYSTEM_ALLOWLISTS, SYSTEM_PRINCIPALS } from "./system";
 export { Redactor, encodings } from "./vault/redact";
 export { writeLocked, isBusy } from "./write";
@@ -93,7 +94,7 @@ export interface CreateExecutorOptions {
 export interface ExecutorInternals {
   engine: Engine;
   addSecret(value: string | null | undefined): void;
-  /** Taints a freshly opened run, for runs started from a tainted suggestion (harness 6.2). */
+  /** Taints a freshly opened run, for runs started from a tainted suggestion (harness 6.2). A no-op while flagging is archived. */
   taintRun(runId: string, by: string): Promise<void>;
   /** The world's upload store when the composition root gave one (the seed stores receipts through it). */
   blobs: BlobStore | null;
@@ -178,7 +179,7 @@ export async function createExecutor(opts: CreateExecutorOptions): Promise<Execu
   };
   internals.set(bundle, {
     engine, addSecret: (v) => redactor.add(v), blobs: opts.blobs ?? null,
-    taintRun: (runId, by) => writeLocked(() => opts.db.transaction((tx) => markTainted(tx, runId, by, 0))),
+    taintRun: (runId, by) => writeLocked(() => opts.db.transaction(async (tx) => { await markTainted(tx, runId, by, 0); })),
   });
   return bundle;
 }

@@ -9,7 +9,7 @@ import { agentRuns, execRuns, routines, runTaint, type Db } from "@weft/db";
 import type { Engine } from "./engine";
 import { hashToken, resolveRun } from "./scope";
 import { agentPrincipalId, loadPrincipal } from "./store";
-import { initTaint, readTaint } from "./taint";
+import { initTaint, readTaint, untrustedFlagging } from "./taint";
 import { nonceFromToken } from "./untrusted";
 import { writeLocked } from "./write";
 
@@ -69,10 +69,11 @@ export function runAllowlist(row: { allowlistJson: string | null }): string[] | 
  * run in the thread is tainted (run_taint, or its agent_runs mirror), the new run starts tainted as `thread:<id>`. A
  * thread is a person's own conversation; runs join one only through POST /v1/agent/runs, which records the id on
  * agent_runs.thread_id at creation (never from the model) and refuses a thread that acted for someone else. Any run in
- * the company with the id counts, so a collision can only add taint, never remove it.
+ * the company with the id counts, so a collision can only add taint, never remove it. While untrusted-content flagging
+ * is archived (taint.ts) a thread passes nothing on.
  */
 export async function threadTaint(db: Db, companyId: string, threadId: string | null | undefined): Promise<string | null> {
-  if (!threadId) return null;
+  if (!threadId || !(await untrustedFlagging(db))) return null;
   const runs = await db.select({ id: agentRuns.id, tainted: agentRuns.tainted }).from(agentRuns).where(and(eq(agentRuns.companyId, companyId), eq(agentRuns.threadId, threadId)));
   if (runs.length === 0) return null;
   if (runs.some((r) => r.tainted)) return `thread:${threadId}`;

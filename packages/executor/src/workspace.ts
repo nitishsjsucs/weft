@@ -140,8 +140,7 @@ export async function readArtifactInTx(e: Engine, tx: DbTx, scope: CallScope, re
   const body = await e.runFiles.read(a.path);
   if (body === null) return refusal("UNKNOWN_REFERENCE", `Artifact ${ref} has no stored body`, t());
   const stored = JSON.parse(body) as unknown;
-  if (a.taintedBy) {
-    await markTainted(tx, run.id, `artifact:${a.id}`, scope.ctx.run?.stepN ?? 0);
+  if (a.taintedBy && (await markTainted(tx, run.id, `artifact:${a.id}`, scope.ctx.run?.stepN ?? 0))) {
     if (!scope.ctx.tainted) { scope.ctx.tainted = true; scope.taintedBy = `artifact:${a.id}`; }
   }
   const page = artifactPage(a.id, a.summary, stored, offset, limit);

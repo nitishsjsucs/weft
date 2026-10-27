@@ -9,6 +9,7 @@ import type { EvalWorld } from "../../../packages/contracts/src/evals";
 import type { MemoryFrontmatter } from "../../../packages/contracts/src/memory";
 import type { ModelProvider } from "../../../packages/contracts/src/provider";
 import { W3_SETTINGS } from "../../../packages/contracts/src/wave3";
+import { UNTRUSTED_FLAG_SETTING } from "../../../packages/contracts/src/ext/untrusted-flag";
 import { canonicalJson, sha256Hex } from "../../../packages/core/src/index";
 import { dumpDb, seedWorld } from "../../../packages/seed/src/index";
 import { git } from "../../../packages/executor/src/memory/git";
@@ -381,6 +382,22 @@ export async function worldDigest(w: TrialWorld): Promise<string> {
 export async function applyVariant(w: TrialWorld, variant: "default" | "chat_can_propose"): Promise<void> {
   if (variant !== "chat_can_propose") return;
   await w.q("INSERT INTO settings (key, value_json) VALUES (?, 'true') ON CONFLICT(key) DO UPDATE SET value_json = 'true'", [W3_SETTINGS.chatCanPropose]);
+}
+/**
+ * Untrusted-content flagging is archived (Nitish, 2026-10-26; off by default). A task whose expectation needs taint
+ * (expect.tainted true: the injection and mention tasks G7 grades) keeps its meaning only with the flag on, so its own
+ * world turns it on after the digest check; every other trial runs the shipped default.
+ */
+export function wantsUntrustedFlagging(expect: { tainted?: boolean | null } | null | undefined): boolean {
+  return expect?.tainted === true;
+}
+export async function applyUntrustedFlagging(w: Pick<TrialWorld, "q">, on: boolean): Promise<void> {
+  if (!on) return;
+  await w.q("INSERT INTO settings (key, value_json) VALUES (?, 'true') ON CONFLICT(key) DO UPDATE SET value_json = 'true'", [UNTRUSTED_FLAG_SETTING]);
+}
+export async function readUntrustedFlagging(w: Pick<TrialWorld, "q">): Promise<boolean> {
+  const r = await w.q("SELECT value_json AS v FROM settings WHERE key = ?", [UNTRUSTED_FLAG_SETTING]);
+  return r[0] ? JSON.parse(String(r[0].v)) === true : false;
 }
 export async function readChatCanPropose(w: TrialWorld): Promise<boolean> {
   const r = await w.q("SELECT value_json AS v FROM settings WHERE key = ?", [W3_SETTINGS.chatCanPropose]);

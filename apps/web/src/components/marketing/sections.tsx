@@ -277,7 +277,7 @@ export function HowItWorks() {
 
 const GUARDS = [
   { icon: ShieldCheck, title: "Proposals, not surprises", body: "The agent has no approve tool. Every write above the risk line waits for a person, and a decision is checked again when it runs." },
-  { icon: ScrollText, title: "Untrusted text stays quarantined", body: "A run that reads untrusted free text, such as a notice body or a chat message, is marked tainted. From then on every message, filing or pay change it makes is only a proposal, and it never sends on its own." },
+  { icon: ScrollText, title: "Untrusted text stays data", body: "Free text from outside, such as a notice body or a chat message, reaches the agent sealed as data it never takes orders from. Every message, filing or pay change the agent makes is only a proposal, and it never sends on its own." },
   { icon: Undo2, title: "A log you can verify", body: "Each action lands in a hash-chained log you can check from the Audit page, with one-click undo for changes that can be reversed." },
 ];
 
