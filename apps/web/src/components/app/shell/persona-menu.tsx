@@ -1,6 +1,8 @@
 "use client";
 // "Viewing as" as the last segment of the environment pill: a Radix DropdownMenu with one radio item per seeded
-// person who can sign in, grouped by role, then the new-hire portal personas (research/wave3/topbar-design.md 5.6, D7).
+// person who can sign in, grouped by role, then the new-hire portal personas (research/wave3/topbar-design.md 5.6, D7),
+// and the workspace's own items: the tour, the reset, the assistant icon on a touch screen, and the assistant's voice
+// switches (Speak answers and keep listening, moved here from the answer card, Nitish 2026-10-27).
 import { ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -14,7 +16,9 @@ import { firstName, groupPersonas, initials, roleLabel } from "./env";
 import { segmentClass } from "./segment";
 import { useTour } from "../../tour/tour-provider";
 import { ASSIST_TID } from "../../../../../../packages/contracts/src/ext/assist";
-import { setAssistPref, useAssistIcon } from "../../assist/prefs";
+import { ASSIST_COPY, CONVERSATION_COPY } from "../../assist/copy";
+import { setAssistPref, useAssistIcon, useAssistVoice, useKeepListening } from "../../assist/prefs";
+import { primeVoice } from "../../assist/voice-out";
 
 /** New-hire personas from sent, viewed or accepted offers. They sign in to the portal only (PORTAL_ONLY elsewhere). */
 function usePortalPersonas(): { id: string; name: string }[] {
@@ -50,9 +54,24 @@ function useTouchOnly(): boolean {
   return touch;
 }
 
+/**
+ * A switch in the menu: its name and its state ("On" or "Off"), a menuitemcheckbox, and the menu stays open on a press
+ * so the next switch it reveals is right there.
+ */
+function SwitchItem({ testId, label, on, onToggle }: { testId: string; label: string; on: boolean; onToggle: () => void }) {
+  return (
+    <DropdownMenuItem role="menuitemcheckbox" aria-checked={on} data-testid={testId} data-on={on ? "true" : "false"} onSelect={(e) => { e.preventDefault(); onToggle(); }}>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span aria-hidden className={cn("shrink-0 text-1", on ? "font-medium text-foreground" : "text-gray-10")}>{on ? ASSIST_COPY.switchOn : ASSIST_COPY.switchOff}</span>
+    </DropdownMenuItem>
+  );
+}
+
 export function PersonaMenu() {
   const tour = useTour();
   const assistIcon = useAssistIcon();
+  const voiceOn = useAssistVoice();
+  const keepListening = useKeepListening();
   const touchOnly = useTouchOnly();
   const who = usePrincipal();
   const portal = usePortalPersonas();
@@ -135,6 +154,10 @@ export function PersonaMenu() {
                 </span>
               </DropdownMenuItem>
             ) : null}
+            {/* Spoken answers (off by default), primed inside this press so an answer later may play; and, only while
+                they are on, the microphone kept open for a follow-up after a spoken answer. */}
+            <SwitchItem testId={ASSIST_TID.voiceOut} label={ASSIST_COPY.voiceOn} on={voiceOn} onToggle={() => { const on = !voiceOn; setAssistPref("voice", on); if (on) primeVoice(); }} />
+            {voiceOn ? <SwitchItem testId={ASSIST_TID.keepListening} label={CONVERSATION_COPY.keepListening} on={keepListening} onToggle={() => setAssistPref("keepListening", !keepListening)} /> : null}
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>

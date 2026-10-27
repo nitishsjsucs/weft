@@ -24,8 +24,11 @@ export const ASSIST_COPY = {
   notOpened: (label: string) => `${label} did not open from here, so nothing on the page changed.`,
   clearAbout: (label: string) => `Do not ask about ${label}`,
   refused: "Shown, not pressed: only you can make that change.",
+  /** The Viewing as menu's switch for spoken answers, and the state every switch there says. */
   voiceOn: "Speak answers",
   voiceOff: "Answers are not spoken",
+  switchOn: "On",
+  switchOff: "Off",
   voiceDownloading: (pct: number) => `Downloading the voice once (${pct}%)`,
   voiceUnavailable: "Spoken answers are not available in this browser.",
   close: "Close",
@@ -107,7 +110,8 @@ export const CONVERSATION_COPY = {
   emptyTurn: "I didn't catch that. Say it again, or type.",
   threadRefused: "That conversation is not available. Starting a new one.",
   rebuildFailed: "Earlier turns could not be loaded. New answers still appear here.",
-  keepListening: "Keep listening after an answer",
+  /** The Viewing as menu's switch (shown while Speak answers is on): the microphone stays open 8 s after a spoken answer. */
+  keepListening: "Keep listening after a spoken answer",
   keepListeningOn: "Keeping the microphone open 8 seconds after a spoken answer. Press to turn off.",
   followWindow: "Listening for a follow-up",
   followLeft: (s: number) => `Listening for ${s} more seconds`,

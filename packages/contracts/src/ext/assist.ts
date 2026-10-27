@@ -1043,6 +1043,7 @@ export const ASSIST_TID = {
   status: "assist-status",
   step: "assist-step",
   card: "assist-card",
+  /** The Viewing as menu's "Speak answers" switch (and keepListening below, "Keep listening after a spoken answer"). */
   voiceOut: "assist-voice-out",
   voiceProgress: "assist-voice-progress",
   voiceNote: "assist-voice-note",
@@ -1072,7 +1073,10 @@ export const ASSIST_TID = {
   toPanel: "assist-to-panel",
   panelPointer: "assist-panel-pointer",
   readIt: "assist-read-it",
-  /** The short answer's reply field, the "Continues: <title>" chip, Retry, and the opt-in follow-up window. */
+  /**
+   * The card's follow-up field, the composer's "Continues: <title>" chip, Retry, the Viewing as menu's keep listening
+   * switch, and the opt-in follow-up window.
+   */
   reply: "assist-reply",
   continues: "assist-continues",
   retry: "assist-retry",

@@ -37,7 +37,7 @@ const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f
 export function useAssistIcon(): boolean { return useSyncExternalStore(subscribe, () => read("icon") !== "off", () => true); }
 /** Spoken answers are off unless they were turned on. */
 export function useAssistVoice(): boolean { return useSyncExternalStore(subscribe, () => read("voice") === "on", () => false); }
-/** Keep listening after an answer: off unless turned on. */
+/** Keep listening after a spoken answer: off unless turned on. */
 export function useKeepListening(): boolean { return useSyncExternalStore(subscribe, () => read("keepListening") === "on", () => false); }
 /** assist.overflow.overlay: "open" unless switched to "offer" (the build may set the default with NEXT_PUBLIC_WEFT_ASSIST_OVERFLOW). */
 export function overflowMode(): OverflowMode {
