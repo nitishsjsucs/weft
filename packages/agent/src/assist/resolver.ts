@@ -44,6 +44,8 @@ const CHOICE_INTENT: Record<string, { intent: string; param: string }> = { wrk_:
 const WHERE_HOW = /^(?:where(?:'s| is| are| do| can| would| should)?|how (?:do|can|would|should) (?:i|we|you)|how to|take me|go to|bring me|show me where|find)\b/;
 /** A polite opener before a where or how question ("Can you show me where...", "Could you tell me how to..."). */
 const POLITE_OPENER = /^(?:(?:please|kindly|can you|could you|would you|will you|tell me|show me)\s+)+(?=(?:where|how|show me where|take me|go to|bring me|find)\b)/;
+/** A how question about doing something ("how do I add a contractor"), not about finding a place: a page answers where to start. */
+const HOW_TO_DO = /^how (?:do|can|would|should) (?:i|we|you) (?!find|get to|open|reach|see|go to|navigate|locate|get there)\w+|^how to (?!find|get to|open|reach|see|go to|navigate|locate)\w+/;
 /** Questions that need data (a figure, a reason, a time) go to the model, which reads before it answers. */
 const NEEDS_DATA = /\b(?:how (?:many|much|long|often)|why|total|sum|average|count|balance|cost|owe|when (?:is|was|does|did|are|were))\b/;
 
@@ -203,8 +205,9 @@ export function resolveAssist(question: string, input: AssistInput, opts: { host
   const distinct = [...new Map(labelled.map((i) => [norm(i.label), i])).values()];
   if (distinct.length === 1) {
     const i = distinct[0]!;
-    if (show === "none") return { via: "screen", id: `item-${i.n}`, calls: [say(`It is on this page: ${i.label.slice(0, 60)}.`)] };
-    return { via: "screen", id: `item-${i.n}`, calls: [{ name: "ui__point", args: { target: `@${i.n}`, label: i.label.slice(0, 40) } }, say(`It is here: ${i.label.slice(0, 60)}.`)] };
+    // The answer names the thing, so it still reads right in the panel, away from the pointer.
+    if (show === "none") return { via: "screen", id: `item-${i.n}`, calls: [say(`${i.label.slice(0, 60)} is on this page.`)] };
+    return { via: "screen", id: `item-${i.n}`, calls: [{ name: "ui__point", args: { target: `@${i.n}`, label: i.label.slice(0, 40) } }, say(`${i.label.slice(0, 60)} is on this page; I'm pointing at it.`)] };
   }
 
   // 3. A page the question names, when exactly one page matches best. A word that is also plain English ("it",
@@ -214,9 +217,11 @@ export function resolveAssist(question: string, input: AssistInput, opts: { host
   if (scored.length && (scored.length === 1 || scored[0]!.len > scored[1]!.len)) {
     const n = scored[0]!.n;
     const here = input.screen.route.split("?")[0] === n.href;
-    if (here) return { via: "nav", id: n.slug, calls: [say(`You are on ${n.label}.`)] };
-    if (!moves(show)) return { via: "nav", id: n.slug, calls: [say(`${n.label} is in the sidebar.`)], place: { route: n.href, anchor: null, label: n.label } };
-    return { via: "nav", id: n.slug, calls: [{ name: "ui__navigate", args: { route: n.href, target: null, label: n.label } }, say(`${n.label} is in the sidebar; here it is.`)] };
+    // "How do I add a contractor?": the page is where it starts, said as such (not as if the question were where).
+    const doing = HOW_TO_DO.test(t.replace(POLITE_OPENER, ""));
+    if (here) return { via: "nav", id: n.slug, calls: [say(doing ? `Start here, on ${n.label}.` : `You are on ${n.label}.`)] };
+    if (!moves(show)) return { via: "nav", id: n.slug, calls: [say(doing ? `Start on ${n.label}, in the sidebar.` : `${n.label} is in the sidebar.`)], place: { route: n.href, anchor: null, label: n.label } };
+    return { via: "nav", id: n.slug, calls: [{ name: "ui__navigate", args: { route: n.href, target: null, label: n.label } }, say(doing ? `Start on ${n.label}, in the sidebar; here it is.` : `${n.label} is in the sidebar; here it is.`)] };
   }
   return null;
 }

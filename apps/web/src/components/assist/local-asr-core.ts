@@ -93,6 +93,10 @@ export interface StreamOptions {
   noSpeechMs: number | null;
   /** The turn's cap from its onset. */
   maxTurnMs: number;
+  /** False: a pause never ends the turn (agent mode's hands-free and push-to-talk); the person sends. Default true. */
+  pauseEnds?: boolean;
+  /** With pauseEnds false, this much silence after speech ends the turn; null or absent: never. */
+  quietStopMs?: number | null;
 }
 export type ToWorker =
   | { type: "init"; constrained: boolean }

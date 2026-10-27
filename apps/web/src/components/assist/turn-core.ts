@@ -32,7 +32,7 @@ export type TurnEvent =
   | { type: "onset"; frame: number }
   | { type: "segment-open"; segment: number; from: number }
   | { type: "segment-commit"; segment: number; from: number; to: number }
-  | { type: "turn-end"; from: number; to: number; reason: "silence" | "asked" | "cap" }
+  | { type: "turn-end"; from: number; to: number; reason: "silence" | "asked" | "cap" | "quiet" }
   | { type: "no-speech" };
 
 export interface TurnOptions {
@@ -44,6 +44,13 @@ export interface TurnOptions {
   noSpeechMs?: number;
   /** A turn this many frames long from its onset ends there (VOICE_IN_MAX_SECONDS). */
   maxTurnFrames?: number;
+  /**
+   * False: a pause never ends the turn (agent mode's hands-free listening and push-to-talk, where the person sends).
+   * The turn then ends when asked (end()), at the cap, or after `quietStopMs` of silence.
+   */
+  pauseEnds?: boolean;
+  /** With pauseEnds false, this much silence after speech ends the turn (reason "quiet"); Infinity: never. */
+  quietStopMs?: number;
 }
 
 /** Feed one probability per frame; returns what happened at that frame. */
@@ -64,12 +71,16 @@ export class TurnTracker {
   private readonly maxSegmentFrames: number;
   private readonly noSpeechMs: number;
   private readonly maxTurnFrames: number;
+  private readonly pauseEnds: boolean;
+  private readonly quietStopMs: number;
 
   constructor(o: TurnOptions = {}) {
     this.lastWord = o.lastWord ?? (() => undefined);
     this.maxSegmentFrames = o.maxSegmentFrames ?? Infinity;
     this.noSpeechMs = o.noSpeechMs ?? TURN.noSpeechMs;
     this.maxTurnFrames = o.maxTurnFrames ?? Infinity;
+    this.pauseEnds = o.pauseEnds ?? true;
+    this.quietStopMs = o.quietStopMs ?? Infinity;
   }
 
   /** Whether speech has started in this turn. */
@@ -115,6 +126,11 @@ export class TurnTracker {
       ev.push({ type: "segment-open", segment: this.segment, from: this.segFrom });
     }
     if (f - this.turnFrom + 1 >= this.maxTurnFrames) { ev.push(...this.close("cap", f)); return ev; }
+    if (!this.pauseEnds) {
+      // Pauses to think never end the turn; a long quiet stops it (the words are kept, never sent by this).
+      if (!this.speaking && silentMs >= this.quietStopMs) ev.push(...this.close("quiet", this.lastVoiced + TURN.postrollFrames));
+      return ev;
+    }
     const hold = CONTINUERS.has((this.lastWord() ?? "").toLowerCase()) ? TURN.continuerSilenceMs : TURN.endSilenceMs;
     if (!this.speaking && this.voicedFrames * FRAME_MS >= TURN.minSpeechMs && silentMs >= hold) ev.push(...this.close("silence", this.lastVoiced + TURN.postrollFrames));
     return ev;
@@ -130,7 +146,7 @@ export class TurnTracker {
     return this.close("asked", Math.max(this.frame, this.lastVoiced));
   }
 
-  private close(reason: "silence" | "asked" | "cap", to: number): TurnEvent[] {
+  private close(reason: "silence" | "asked" | "cap" | "quiet", to: number): TurnEvent[] {
     const ev: TurnEvent[] = [];
     if (this.segOpen) { this.segOpen = false; ev.push({ type: "segment-commit", segment: this.segment, from: this.segFrom, to }); }
     this.ended = true;

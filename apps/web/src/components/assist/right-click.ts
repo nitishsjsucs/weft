@@ -1,6 +1,6 @@
-// The double right-click that wakes the cursor assistant (research/cursor-assistant.md 7.1): two right-clicks within
-// DOUBLE_RIGHT_MS and DOUBLE_RIGHT_SLOP px of each other. The first one shows the small Weft menu at once; the
-// second closes it and starts listening. A third quick press starts over. Pure, so vitest drives it with times.
+// The double right-click (research/cursor-assistant.md 7.1): two right-clicks within DOUBLE_RIGHT_MS and
+// DOUBLE_RIGHT_SLOP px of each other. In agent mode (agent-mode-core.ts createRightButton) the first one starts agent
+// mode at once and the second listens hands-free. A third quick press starts over. Pure, so vitest drives it with times.
 export const DOUBLE_RIGHT_MS = 400;
 export const DOUBLE_RIGHT_SLOP = 24;
 
@@ -13,7 +13,7 @@ export function isDoubleRightClick(prev: Press | null, now: Press, windowMs = DO
   return dt >= 0 && dt <= windowMs && Math.hypot(now.x - prev.x, now.y - prev.y) <= slop;
 }
 
-/** A detector over a stream of right-clicks: "first" opens the menu, "double" wakes the assistant. */
+/** A detector over a stream of right-clicks: "first", then "double" for the second press of a pair. */
 export function createRightClickDetector(windowMs = DOUBLE_RIGHT_MS, slop = DOUBLE_RIGHT_SLOP): { press(p: Press): "first" | "double"; reset(): void } {
   let last: Press | null = null;
   return {

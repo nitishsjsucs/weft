@@ -8,7 +8,7 @@ import { SCREEN_LIMITS, type AssistCursor, type EntityRef } from "../../../../..
 import { mountedQueries } from "@/lib/api/hooks";
 import { createHoverTrail, keyboardOrigin, viewFromLocation } from "./context-core";
 import { recordName } from "./records-core";
-import { entityAround, entityAt, entityOfEl, kindOf, labelOf, openLayer, OWN, selectedText, type Registered } from "./dom";
+import { entityAround, entityAt, entityOfEl, kindOf, labelOf, openLayer, OWN, selectedText, thingAt, type Registered } from "./dom";
 
 const hover = createHoverTrail();
 let last: { x: number; y: number } | null = null;
@@ -49,8 +49,12 @@ export function startCursorTracking(route: () => string): () => void {
   };
 }
 
-/** What the page held when a question started: the record under the point, the selection and the focused control. */
-export interface CursorStart { under: EntityRef | null; selection: { text: string; node: Node | null } | null; focus: Element | null }
+/**
+ * What the page held when a question started: the record under the point, the selection and the focused control.
+ * `thing`: what agent mode outlined there when it shows no record (a button, a heading, a tab), which the composer's
+ * About chip names; it is also the start's `focus`, so the question carries it as the focused control.
+ */
+export interface CursorStart { under: EntityRef | null; selection: { text: string; node: Node | null } | null; focus: Element | null; thing?: { el: Element; kind: string; label: string } | null }
 
 /** `selection`: what the page held selected before the browser changed it (a right-click on macOS); else read now. */
 export function captureStart(at: { x: number; y: number } | null, route: string, around?: Element | null, selection?: CursorStart["selection"]): CursorStart {
@@ -63,6 +67,20 @@ export function captureStart(at: { x: number; y: number } | null, route: string,
     selection: selection === undefined ? selectedText() : selection,
     focus: a && a !== document.body && !a.closest(OWN) ? a : null,
   };
+}
+
+/**
+ * A start at a point in agent mode (a right press, a left click while it is on): about the record there, else about the
+ * thing agent mode outlined (thingAt), which then stands as the focused control (the press itself moved no focus) and
+ * names the About chip. A label from text people typed is left out of the chip, as from the cursor.
+ */
+export function agentStart(at: { x: number; y: number }, route: string, selection?: CursorStart["selection"]): CursorStart {
+  const start = captureStart(at, route, undefined, selection);
+  if (start.under) return start;
+  const el = thingAt(at.x, at.y, route);
+  if (!el) return start;
+  const l = labelOf(el);
+  return { ...start, focus: el, thing: { el, kind: kindOf(el), label: l.untrusted ? "" : l.label.replace(/\s+/g, " ").trim().slice(0, SCREEN_LIMITS.label) } };
 }
 
 /**

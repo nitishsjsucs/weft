@@ -113,7 +113,12 @@ export function fallbackMode(error: string, hosted = HOSTED, recordable = browse
  * session ends with an error and nothing else starts (no browser speech service, no recorded clip): the "stop" ear and
  * the opt-in follow-up window, which open without a press of the mic.
  */
-export interface ListenOptions { noSpeechMs?: number | null; fallback?: boolean }
+/**
+ * `pauseEnds` false (agent mode's hands-free listening and push-to-talk): a pause never ends the turn; it ends when
+ * the person sends (stop), at `maxTurnMs`, or after `quietStopMs` of silence (null: never). A recorded clip has no
+ * pause detection, so these change nothing for it but the words it keeps.
+ */
+export interface ListenOptions { noSpeechMs?: number | null; fallback?: boolean; pauseEnds?: boolean; quietStopMs?: number | null; maxTurnMs?: number }
 
 /**
  * The person's id for the local route (the hosted front Worker knows the visitor from its own cookie). Loaded when a
@@ -133,7 +138,7 @@ export function listen(h: ListenHandlers, mode: VoiceInMode = browserVoiceInMode
   // The first voice use starts the live captions download (never a page load); this turn uses what is here now.
   if (mode !== "local" && localAsrSupported()) prepareLocalAsr();
   if (mode === "local") {
-    return listenLocal(h, { noSpeechMs: o.noSpeechMs === undefined ? TURN_NO_SPEECH_MS : o.noSpeechMs, maxTurnMs: VOICE_IN_MAX_SECONDS * 1000 }, () => {
+    return listenLocal(h, { noSpeechMs: o.noSpeechMs === undefined ? TURN_NO_SPEECH_MS : o.noSpeechMs, maxTurnMs: o.maxTurnMs ?? VOICE_IN_MAX_SECONDS * 1000, ...(o.pauseEnds === false ? { pauseEnds: false, quietStopMs: o.quietStopMs ?? null } : {}) }, () => {
       // Live captions only: the session ends here, and nothing that would send the audio anywhere starts.
       if (o.fallback === false) return VOICE_COPY.failed;
       // The model would not load, or this device is too slow: the stopgap or a clip takes over at once (the composer
@@ -172,7 +177,9 @@ export function listen(h: ListenHandlers, mode: VoiceInMode = browserVoiceInMode
       if (words && !heard) { heard = true; h.onSpeech?.(); }
       h.onPartial(words, interim.trim());
       clearTimeout(silence);
-      if (words) silence = setTimeout(endTurn, liveSilenceMs(words));
+      // A pause ends the turn, unless the person sends it (agent mode): then only a long quiet stops it.
+      const quiet = o.pauseEnds === false ? o.quietStopMs ?? null : liveSilenceMs(words);
+      if (words && quiet !== null) silence = setTimeout(endTurn, quiet);
     };
     r.onerror = (e) => {
       if (done) return;
@@ -200,7 +207,7 @@ export function listen(h: ListenHandlers, mode: VoiceInMode = browserVoiceInMode
     r.onend = () => { if (done) return; done = true; clear(); h.onState?.("idle"); const t = final.trim() || latest; if (t) h.onFinal(t); else h.onError(VOICE_COPY.noSpeech); };
     try { r.start(); h.onState?.("listening"); } catch { done = true; fail(VOICE_COPY.failed); }
     if (!done) {
-      timers.push(setTimeout(endTurn, VOICE_IN_MAX_SECONDS * 1000));
+      timers.push(setTimeout(endTurn, o.maxTurnMs ?? VOICE_IN_MAX_SECONDS * 1000));
       // Nothing heard: no speech, as live captions say it (never for a window that keeps its own clock).
       const quiet = o.noSpeechMs === undefined ? TURN_NO_SPEECH_MS : o.noSpeechMs;
       if (quiet !== null) timers.push(setTimeout(() => { if (!heard && !done) endTurn(); }, quiet));

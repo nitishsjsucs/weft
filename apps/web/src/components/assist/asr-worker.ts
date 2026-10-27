@@ -167,6 +167,8 @@ interface Stream {
 }
 let stream: Stream | null = null;
 let pumping = false;
+/** A turn longer than this (hands-free in agent mode) ends on its segments' own passes, not one more pass over all of it. */
+const FINAL_PASS_MAX_MS = 25_000;
 
 function begin(id: string, port: MessagePort, opts: StreamOptions) {
   if (stream) finishStream(stream);
@@ -182,6 +184,8 @@ function begin(id: string, port: MessagePort, opts: StreamOptions) {
     maxSegmentFrames: Math.round(TURN.maxSegmentMs / FRAME_MS),
     noSpeechMs: opts.noSpeechMs ?? Infinity,
     maxTurnFrames: Math.ceil(opts.maxTurnMs / FRAME_MS),
+    pauseEnds: opts.pauseEnds ?? true,
+    quietStopMs: opts.quietStopMs ?? Infinity,
   });
   stream = s;
   port.onmessage = (e: MessageEvent<{ type: string; samples?: Float32Array }>) => {
@@ -261,6 +265,14 @@ async function pump(): Promise<void> {
         if (s.endAsked) { s.endAsked = false; for (const ev of s.tracker.end()) handle(s, ev); continue; }
         const job = s.jobs.shift();
         if (job) {
+          // A long hands-free turn is not passed again whole (the model reads short windows best): its segments'
+          // own passes, joined, are the final words.
+          if (job.kind === "final" && (job.to - job.from + 1) * FRAME_MS > FINAL_PASS_MAX_MS) {
+            const joined = s.segTexts.filter(Boolean).join(" ").trim();
+            finishStream(s);
+            post(joined ? { type: "final", id: s.id, text: joined } : { type: "no-speech", id: s.id });
+            continue;
+          }
           const audio = span(s, job.from, job.to);
           const r = await exclusive(() => transcribePass(active!.m, audio));
           if (stream !== s) continue;

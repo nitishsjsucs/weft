@@ -1032,6 +1032,8 @@ export const ASSIST_SCREEN_FILE = "assist/screen.json";
 export const ASSIST_TID = {
   icon: "assist-icon",
   composer: "assist-composer",
+  /** The composer's About chip: the record it is about, or the control agent mode outlined. */
+  about: "assist-about",
   input: "assist-input",
   send: "assist-send",
   mic: "assist-mic",

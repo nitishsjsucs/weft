@@ -17,7 +17,7 @@ import { buildScreenMap, type Candidate } from "./screen-map-core";
  * The assistant's own surfaces, the docked Weft agent panel (earlier answers, tainted ones included, are never read
  * back as page content) and the tour's: never part of the map, never "covering" a target, never a ring's target.
  */
-export const OWN = "[data-assist-ui],[data-agent-panel],[data-tour-card],[data-tour-ring],[data-tour-mark]";
+export const OWN = "[data-assist-ui],[data-agent-panel],[data-agent-panel-overlay],[data-tour-card],[data-tour-ring],[data-tour-mark]";
 export const UNTRUSTED = "[data-assist-untrusted]";
 /** What the page marks as a control that changes data (a link that signs in as someone): never shown, never a step. */
 export const MUTATING_MARK = "[data-assist-mutating]";
@@ -260,6 +260,31 @@ export function pickAmong(selectors: readonly string[], hint: string | null): HT
 /** The nearest tagged record under a point. */
 export function entityAt(x: number, y: number, route: string): EntityRef | null {
   return entityAround(document.elementsFromPoint(x, y).find((t) => !t.closest(OWN)) ?? null, route);
+}
+
+/** What agent mode outlines when nothing tagged holds the point: a control, a heading, a row, a tab or a known section. */
+const THING = [
+  "[data-tour]", "[data-testid]", "[role=tab]", "[role=menuitem]", "[role=menuitemradio]", "[role=row]", "tr", "li",
+  "main h1", "main h2", "main h3", "a[href]", "button", "summary", "[aria-expanded]", "input:not([type=hidden])", "textarea", "select", "[data-assist-section]",
+].join(",");
+
+/**
+ * The element agent mode outlines under a point (the thing a left click there asks about): the nearest tagged record
+ * that holds it (the record the question is about, as entityAt reads it), else the nearest control, heading, row or
+ * section. Never the assistant's own surfaces or the agent panel, and never a box that fills most of the window (the
+ * page itself, a main column).
+ */
+export function thingAt(x: number, y: number, route: string): Element | null {
+  const top = document.elementsFromPoint(x, y).find((t) => !t.closest(OWN)) ?? null;
+  if (!top) return null;
+  let found: Element | null = null;
+  for (let el: Element | null = top; el && el !== document.body; el = el.parentElement) if (entityOfEl(el, route)) { found = el; break; }
+  found ??= top.closest(THING);
+  if (!found || found === document.body || found === document.documentElement) return null;
+  const r = found.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth || window.innerWidth, vh = window.innerHeight;
+  if (r.width * r.height > vw * vh * 0.6) return null;
+  return found;
 }
 
 /** The nearest tagged record that holds an element (itself or an ancestor): what a focused row or link shows. */

@@ -5,6 +5,7 @@
 // task dot on the panel toggle, and the stored conversation with the thread rebuilt from the runs list. No DOM here.
 import { answerForThread, isThreadId, type ConversationRunRow } from "../../../../../packages/contracts/src/ext/agent-page";
 import { ABBREVIATIONS, answerShape, assistPageName, visibleAnswerText, type AnswerShape, type AssistClosing, type AssistEffect, type ClosingChip } from "../../../../../packages/contracts/src/ext/assist";
+import { dialogueSummary } from "../../../../../packages/contracts/src/ext/agent-mode";
 import { ASSIST_COPY, CONVERSATION_COPY as C } from "./copy";
 
 /** A cursor question continues the active conversation when its last turn is under 10 minutes old. */
@@ -206,24 +207,35 @@ export function filedPending(t: FiledTrace | null | undefined): number {
   }).length;
 }
 
-/** `cards`: the changes the run filed that wait for a decision (filedPending), never the cards it only showed. */
-export interface SpokenInput { shape: AnswerShape; summary: string | null | undefined; tainted: boolean; cards: number }
 /**
- * What voice out says once a run is over (never for an error or a background run): a tainted answer only says where
- * it is; filed changes say their count; a short answer is said whole; a long one says its lead sentence, then "The
- * rest is in the panel." Null when there is nothing to say.
+ * The dialogue's summary of a finished run (agent mode, feature 1): the trace's `brief` (code took it from the
+ * grounded answer and added what waits for a decision), else the answer's opening sentences (dialogueSummary). Null
+ * when the run said nothing.
+ */
+export function dialogueLine(t: { brief?: string | null; run: { summary?: string | null } }): string | null {
+  return (t.brief ?? "").trim() || dialogueSummary(t.run.summary);
+}
+
+/**
+ * `cards`: the changes the run filed that wait for a decision (filedPending), never the cards it only showed. `brief`:
+ * the dialogue's summary from the trace, when it carries one.
+ */
+export interface SpokenInput { shape: AnswerShape; summary: string | null | undefined; tainted: boolean; cards: number; brief?: string | null }
+/**
+ * What voice out says once a run is over (never for an error or a background run): the dialogue's summary, never the
+ * full answer the panel shows (Nitish, 2026-10-26), short or long alike; it says what waits for a decision when the
+ * run filed changes (the brief adds that from the stored cards). Without a summary, filed changes say their count. A
+ * tainted answer (untrusted-content flagging on) only says where it is. Null when there is nothing to say.
  */
 export function spokenLine(x: SpokenInput & { agentPage?: boolean }): string | null {
   // The Agent page has no panel: the answer is in the page's feed, below.
   const below = !!x.agentPage;
   if (x.tainted) return below ? C.untrustedVoiceBelow : C.untrustedVoice;
-  if (x.cards > 0) return filedVoice(x.cards, below);
   // What the person reads: no result ids, bracketed or in parentheses ("... in March. (res_0041)" is not read as "()").
-  const visible = visibleAnswerText(answerForThread(x.summary)).replace(/\s+/g, " ").trim();
-  if (!visible) return null;
-  if (x.shape === "short") return visible;
-  const lead = leadSentence(x.summary);
-  return lead ? `${lead} ${below ? C.restBelow : C.restInPanel}` : below ? C.below : C.inPanel;
+  const line = dialogueLine({ brief: x.brief, run: { summary: x.summary } });
+  if (line && (x.cards === 0 || x.brief)) return visibleAnswerText(line).replace(/\s+/g, " ").trim() || null;
+  if (x.cards > 0) return filedVoice(x.cards, below);
+  return null;
 }
 
 const filedVoice = (n: number, below: boolean): string => (below ? (n === 1 ? C.filedOneBelow : C.filedManyBelow(n)) : n === 1 ? C.filedOne : C.filedMany(n));
@@ -351,8 +363,8 @@ export const LIVE_LINES = 4;
 export const liveFieldHeight = (scrollHeight: number, linePx = 24, padPx = 8): number => Math.min(Math.max(scrollHeight, linePx + padPx), LIVE_LINES * linePx + padPx);
 
 /** What voice out says for a finished turn, from its trace: the filed count is the run's own (filedPending). */
-export function turnVoiceLine(t: FiledTrace & { run: { summary?: string | null; tainted?: boolean | null } }, shape: AnswerShape, agentPage = false): string | null {
-  return spokenLine({ shape, summary: t.run.summary, tainted: !!t.run.tainted, cards: filedPending(t), agentPage });
+export function turnVoiceLine(t: FiledTrace & { brief?: string | null; run: { summary?: string | null; tainted?: boolean | null } }, shape: AnswerShape, agentPage = false): string | null {
+  return spokenLine({ shape, summary: t.run.summary, tainted: !!t.run.tainted, cards: filedPending(t), agentPage, brief: t.brief ?? null });
 }
 
 /** The pointer the cursor shrinks to once a long answer is in the panel (on the Agent page: below it). */

@@ -28,9 +28,6 @@ export const ASSIST_COPY = {
   voiceOff: "Answers are not spoken",
   voiceDownloading: (pct: number) => `Downloading the voice once (${pct}%)`,
   voiceUnavailable: "Spoken answers are not available in this browser.",
-  menuCopy: "Copy selected text",
-  menuAsk: "Ask about this",
-  menuLabel: "Weft",
   close: "Close",
   send: "Ask",
   mic: "Speak your question",
@@ -176,4 +173,37 @@ export const TASK_COPY = {
   expires: (when: string) => `Expires ${when}`,
   asker: (name: string) => `Asked by ${name}`,
   cardOf: (i: number, n: number) => `Card ${i} of ${n}`,
+} as const;
+
+/**
+ * Agent mode's words at the cursor (UI revamp, Nitish 2026-10-26, feature 1): the cue beside the cursor, the
+ * dialogue's "View more details", what a task or a choice says there with its context, and what hands-free listening
+ * and push-to-talk say when they stop without sending. Plain, no dashes; an answer's own words come from its summary.
+ */
+export const AGENT_MODE_COPY = {
+  modePill: "Agent mode · Esc to leave",
+  talking: "Talking… release to send",
+  viewDetails: "View more details",
+  /** A task or a handoff works in the conversation: the dialogue says on what, never only where. */
+  working: (question: string) => {
+    const q = question.trim().replace(/[.?!]+$/, "");
+    return `Working on ${q ? `“${q.length > 90 ? `${q.slice(0, 89).replace(/\s+\S*$/, "")}…` : q}”` : "it"}. The answer shows here when it is ready; its steps and any change it prepares are in more details.`;
+  },
+  /** A task or a handoff that ended without an answer (it failed or was stopped): on what, and where its steps are. */
+  taskEnded: (question: string) => {
+    const q = question.trim().replace(/[.?!]+$/, "");
+    return `${q ? `“${q.length > 90 ? `${q.slice(0, 89).replace(/\s+\S*$/, "")}…` : q}”` : "This"} stopped before it had an answer. Its steps are in more details.`;
+  },
+  /** "Show me that" with several things from the last answer: which one, by name. */
+  which: (names: readonly string[]) => `Which one did you mean: ${names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names.at(-1)}` : names[0] ?? "this"}? Type or say it.`,
+  /** An answer with no prose of its own (it only moved the page). */
+  noWords: "Done. The steps it took are in more details.",
+  speakNow: "Speak now.",
+  handsFree: "Listening hands-free. Pauses never send: double right-click or press Enter to send, Esc to cancel.",
+  holdHint: "Talking. Release the right button to send.",
+  /** Hands-free or push-to-talk stopped without the person sending: the words stay for Enter. */
+  quietStopped: "Stopped listening after a minute of quiet. Your words are kept: press Enter to send.",
+  keptWords: "Stopped listening. Your words are kept: press Enter to send.",
+  srEntered: "Agent mode. Click anything to ask about it. Escape leaves.",
+  srLeft: "Agent mode off.",
 } as const;

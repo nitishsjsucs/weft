@@ -1,11 +1,11 @@
 "use client";
-// The cursor assistant's visuals (research/cursor-assistant.md 4.5): the small icon that floats a few pixels from the
-// pointer, the pointer that glides to a target along a short curve and rings it with the guided tour's ring and a
-// two-to-four-word label, and the small Weft menu a single right-click opens. They reuse the tour's ring, geometry
-// and reduced-motion rules, so the assistant and the tour look like one system.
+// The cursor assistant's visuals (research/cursor-assistant.md 4.5): the icon docked in a phone's corner, the cards
+// placed next to the pointer, and the pointer that glides to a target along a short curve and rings it with the guided
+// tour's ring and a two-to-four-word label. They reuse the tour's ring, geometry and reduced-motion rules, so the
+// assistant and the tour look like one system. Agent mode's own visuals are in agent-mode.tsx.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Copy, MessageCircleQuestion, Sparkles } from "lucide-react";
+import { Sparkles } from "lucide-react";
 import { cn } from "@weft/ui";
 import { ASSIST_TID } from "../../../../../packages/contracts/src/ext/assist";
 import { placeCard, rectOf, type Rect } from "../tour/geometry";
@@ -162,119 +162,40 @@ export function FloatingCard({ at, avoid, sheet, children, testId, label, live, 
 }
 
 /**
- * The floating icon. It follows the pointer a few pixels down and to the right (eased; at once under reduced motion),
- * never under the pointer itself, and holds still once the pointer comes near it so it can be clicked. It takes clicks
- * only once the pointer has rested on it for ARM_MS with nothing a person could click beneath it; over a control
- * (a button, a link, a field) it moves to the other side of the pointer instead, so it never covers what the person
- * was reaching for. It hides while the person types in a field or scrolls, and when the pointer leaves the window; a
- * phone (no hovering pointer) docks it in the corner instead, where it also steps aside while they type.
+ * The docked icon: a phone's way in (it has no right button and no Ctrl or Cmd J). It sits in the corner and steps
+ * aside while the person types in a field. No icon follows a mouse pointer (agent mode, Nitish 2026-10-26: a quick
+ * right-click is the way in there).
  */
-const ARM_MS = 150;
-const ICON = 22;
-/** What a click beneath the icon would reach (the assistant's own surfaces aside). */
-const CLICKABLE = "a[href],button,input,select,textarea,summary,label,[role=button],[role=tab],[role=link],[role=menuitem],[role=checkbox],[role=switch],[tabindex]:not([tabindex='-1']),[contenteditable]:not([contenteditable='false'])";
-function controlBeneath(x: number, y: number): boolean {
-  const top = document.elementsFromPoint(x, y).find((t) => !t.closest("[data-assist-ui]"));
-  return !!top?.closest(CLICKABLE);
-}
 export function CursorIcon({ onOpen, hidden, docked }: { onOpen: (at: { x: number; y: number }, el: HTMLButtonElement) => void; hidden: boolean; docked: boolean }) {
-  const ref = useRef<HTMLButtonElement | null>(null);
-  const [away, setAway] = useState(true);
   const [quiet, setQuiet] = useState(false);
-  const [armed, setArmed] = useState(false);
   useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    let typing = false, quietUntil = 0;
-    const show = () => setQuiet(Date.now() < quietUntil || typing);
-    const onFocus = () => { const a = document.activeElement as HTMLElement | null; typing = !!a && !a.closest("[data-assist-ui]") && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT" || a.isContentEditable); show(); };
+    const onFocus = () => { const a = document.activeElement as HTMLElement | null; setQuiet(!!a && !a.closest("[data-assist-ui]") && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT" || a.isContentEditable)); };
     document.addEventListener("focusin", onFocus);
     document.addEventListener("focusout", onFocus);
-    const offFocus = () => { document.removeEventListener("focusin", onFocus); document.removeEventListener("focusout", onFocus); };
-    // Docked, the icon only steps aside while the person types (the keyboard and the field's own buttons are below it).
-    // Its corner classes alone place it: a translate left from following the pointer would move it off the window.
-    if (docked) { el.style.transform = ""; return offFocus; }
-    let x = -100, y = -100, tx = -100, ty = -100, raf = 0;
-    let armTimer: ReturnType<typeof setTimeout> | null = null;
-    const OFFSET = { x: 18, y: 22 };
-    const place = () => { el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`; };
-    const tick = () => {
-      raf = 0;
-      const reduce = reducedMotion();
-      x = reduce ? tx : x + (tx - x) * 0.22;
-      y = reduce ? ty : y + (ty - y) * 0.22;
-      place();
-      if (Math.abs(tx - x) > 0.5 || Math.abs(ty - y) > 0.5) raf = requestAnimationFrame(tick);
-    };
-    const disarm = () => { if (armTimer) { clearTimeout(armTimer); armTimer = null; } setArmed(false); };
-    // The side of the pointer it rests on: down and to the right, or up and to the left once it moved out of the way.
-    let side: 1 | -1 = 1;
-    const follow = (cx: number, cy: number) => {
-      const vw = document.documentElement.clientWidth, vh = window.innerHeight;
-      tx = side > 0 ? Math.min(vw - 30, cx + OFFSET.x) : Math.max(8, cx - OFFSET.x - ICON);
-      ty = side > 0 ? Math.min(vh - 30, cy + OFFSET.y) : Math.max(8, cy - OFFSET.y - ICON);
-      if (x < 0) { x = tx; y = ty; place(); }
-      if (!raf) raf = requestAnimationFrame(tick);
-    };
-    const onMove = (e: PointerEvent) => {
-      if (e.pointerType === "touch") return;
-      setAway(false);
-      const over = x > 0 && e.clientX >= x && e.clientX <= x + ICON && e.clientY >= y && e.clientY <= y + ICON;
-      if (over) {
-        // On the icon: it takes the click only when nothing a person could click sits beneath it; over a control it
-        // moves to the other side of the pointer, so the click reaches the control.
-        if (controlBeneath(e.clientX, e.clientY)) { disarm(); side = side > 0 ? -1 : 1; follow(e.clientX, e.clientY); return; }
-        if (!armTimer) armTimer = setTimeout(() => setArmed(true), ARM_MS);
-        return;
-      }
-      disarm();
-      // Near it (moving to click it): it holds still, so it can be reached.
-      if (Math.hypot(e.clientX - (x + ICON / 2), e.clientY - (y + ICON / 2)) < 36 && x > 0) return;
-      side = 1;
-      follow(e.clientX, e.clientY);
-    };
-    let quietTimer: ReturnType<typeof setTimeout> | null = null;
-    const onScroll = () => { quietUntil = Date.now() + 500; show(); if (quietTimer) clearTimeout(quietTimer); quietTimer = setTimeout(show, 520); };
-    const onLeave = () => { disarm(); setAway(true); };
-    window.addEventListener("pointermove", onMove, { passive: true });
-    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    document.documentElement.addEventListener("pointerleave", onLeave);
-    return () => {
-      cancelAnimationFrame(raf);
-      if (armTimer) clearTimeout(armTimer);
-      if (quietTimer) clearTimeout(quietTimer);
-      el.style.transform = "";
-      offFocus();
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("scroll", onScroll, { capture: true });
-      document.documentElement.removeEventListener("pointerleave", onLeave);
-    };
-  }, [docked]);
-  const gone = hidden || quiet || (!docked && away);
+    return () => { document.removeEventListener("focusin", onFocus); document.removeEventListener("focusout", onFocus); };
+  }, []);
+  const gone = hidden || quiet || !docked;
   return (
     <button
-      ref={ref}
       type="button"
       data-assist-ui=""
       data-testid={ASSIST_TID.icon}
-      data-armed={docked || armed ? "true" : "false"}
+      data-armed="true"
       data-quiet={quiet ? "true" : "false"}
       aria-label={ASSIST_COPY.iconLabel}
       title={ASSIST_COPY.iconLabel}
-      // The keyboard way in is Ctrl or Cmd J; the floating icon stays out of the tab order (a docked one is in it,
-      // except while it is hidden: an invisible button is no Tab stop and is not read out).
-      tabIndex={docked && !gone ? 0 : -1}
+      // An invisible button is no Tab stop and is not read out.
+      tabIndex={gone ? -1 : 0}
       aria-hidden={gone ? true : undefined}
-      // Keeps the page's text selection, so "Ask about this" can read it.
+      // Keeps the page's text selection, so the question can read it.
       onMouseDown={(e) => e.preventDefault()}
       onClick={(e) => { if (gone) return; const r = e.currentTarget.getBoundingClientRect(); onOpen({ x: r.left, y: r.top }, e.currentTarget); }}
       className={cn(
-        "weft-assist-icon fixed z-[71] grid size-[22px] place-items-center rounded-full bg-gray-12 text-white shadow-[var(--shadow-modal)] outline-none transition-opacity duration-150 focus-visible:ring-2 focus-visible:ring-[var(--blue-9)] motion-reduce:transition-none",
-        docked ? "right-4 bottom-4 size-10" : "top-0 left-0",
-        gone ? "pointer-events-none opacity-0" : docked || armed ? "pointer-events-auto" : "pointer-events-none",
+        "weft-assist-icon fixed right-4 bottom-4 z-[71] grid size-10 place-items-center rounded-full bg-gray-12 text-white shadow-[var(--shadow-modal)] outline-none transition-opacity duration-150 focus-visible:ring-2 focus-visible:ring-[var(--blue-9)] motion-reduce:transition-none",
+        gone ? "pointer-events-none opacity-0" : "pointer-events-auto",
       )}
     >
-      <Sparkles className={docked ? "size-5" : "size-3"} strokeWidth={2} aria-hidden />
+      <Sparkles className="size-5" strokeWidth={2} aria-hidden />
     </button>
   );
 }
@@ -339,37 +260,5 @@ export function AssistPointer({ target, label, from, onArrived }: { target: HTML
         </div>
       ) : null}
     </>
-  );
-}
-
-/** The small Weft menu a single right-click opens in the app: Copy selected text and Ask about this. */
-export function WeftMenu({ at, canCopy, onCopy, onAsk, onClose }: { at: { x: number; y: number }; canCopy: boolean; onCopy: () => void; onAsk: () => void; onClose: () => void }) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    const first = ref.current?.querySelector<HTMLButtonElement>("button:not([disabled])");
-    first?.focus();
-    const onDown = (e: PointerEvent) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
-    window.addEventListener("pointerdown", onDown, { capture: true });
-    return () => window.removeEventListener("pointerdown", onDown, { capture: true });
-  }, [onClose]);
-  const vw = typeof document === "undefined" ? 1024 : document.documentElement.clientWidth, vh = typeof window === "undefined" ? 768 : window.innerHeight;
-  const onKey = (e: React.KeyboardEvent) => {
-    const items = [...(ref.current?.querySelectorAll<HTMLButtonElement>("button:not([disabled])") ?? [])];
-    const i = items.indexOf(document.activeElement as HTMLButtonElement);
-    if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length]?.focus(); }
-    if (e.key === "ArrowUp") { e.preventDefault(); items[(i - 1 + items.length) % items.length]?.focus(); }
-    if (e.key === "Escape") { e.preventDefault(); onClose(); }
-  };
-  return (
-    <div ref={ref} data-assist-ui="" data-testid={ASSIST_TID.menu} role="menu" aria-label={ASSIST_COPY.menuLabel} onKeyDown={onKey}
-      className="weft-assist-card pointer-events-auto fixed z-[74] w-[200px] rounded-lg bg-card p-1 text-[13px] shadow-[var(--shadow-modal)]"
-      style={{ left: Math.min(at.x, vw - 212), top: Math.min(at.y, vh - 96) }}>
-      <button type="button" role="menuitem" data-testid={ASSIST_TID.menuCopy} disabled={!canCopy} onClick={onCopy} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left outline-none hover:bg-gray-3 focus-visible:bg-gray-3 disabled:opacity-50">
-        <Copy className="size-3.5 text-gray-10" aria-hidden /> {ASSIST_COPY.menuCopy}
-      </button>
-      <button type="button" role="menuitem" data-testid={ASSIST_TID.menuAsk} onClick={onAsk} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left outline-none hover:bg-gray-3 focus-visible:bg-gray-3">
-        <MessageCircleQuestion className="size-3.5 text-gray-10" aria-hidden /> {ASSIST_COPY.menuAsk}
-      </button>
-    </div>
   );
 }

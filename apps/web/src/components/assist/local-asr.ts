@@ -124,6 +124,9 @@ export interface LocalListenOptions {
   /** Nothing heard this long is no speech (null: never; the caller's own clock closes it). */
   noSpeechMs: number | null;
   maxTurnMs: number;
+  /** False: a pause never ends the turn (agent mode); with `quietStopMs`, a long quiet does. */
+  pauseEnds?: boolean;
+  quietStopMs?: number | null;
 }
 /** What to do when live captions cannot go on: another mode's listener, or the message to show. */
 export type LocalFallback = (reason: "failed" | "slow") => Listening | string;
@@ -223,7 +226,7 @@ export function listenLocal(h: ListenHandlers, o: LocalListenOptions, fallback: 
       const ch = new MessageChannel();
       node = new AudioWorkletNode(a, "weft-capture", { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: "explicit" });
       node.port.postMessage({ type: "port", port: ch.port1 }, [ch.port1]);
-      send({ type: "begin", id, port: ch.port2, opts: { noSpeechMs: o.noSpeechMs, maxTurnMs: o.maxTurnMs } }, [ch.port2]);
+      send({ type: "begin", id, port: ch.port2, opts: { noSpeechMs: o.noSpeechMs, maxTurnMs: o.maxTurnMs, ...(o.pauseEnds === false ? { pauseEnds: false, quietStopMs: o.quietStopMs ?? null } : {}) } }, [ch.port2]);
       src = a.createMediaStreamSource(m);
       mute = a.createGain();
       mute.gain.value = 0;

@@ -4,8 +4,10 @@
 // batch when it passed grounding. Then the Inbox finale's beats, and once the task is done its grounded answer with
 // code outcome lines per card. Its controls are the person's: Pause and Resume (Space on the card; Escape pauses),
 // Skip, Stop task (the cards it filed stay in the Inbox), Continue now while it waits, and Show me what happened. It
-// shows only for a replay the person asked for: the task itself lives in the agent panel. Every word on it is code, a
-// stored preview's, or grounded model text.
+// shows only for a replay the person asked for: the task itself lives in the agent panel. Next to the cursor
+// (`atCursor`) it carries no follow-up actions (UI revamp features 1 and 2): no approval cards, no Show me chips, no
+// Continue now or Reply. It ends instead with "View more details", which opens the panel on the run, where those
+// actions sit under the answer. Every word on it is code, a stored preview's, or grounded model text.
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { Pause, Play, ShieldAlert, SkipForward, Square } from "lucide-react";
@@ -13,14 +15,16 @@ import { ShimmerText } from "@weft/ui/components";
 import { cn } from "@weft/ui";
 import { formatCents, type ProposalStatus } from "@weft/contracts";
 import { ASSIST_TID, type ClosingChip } from "../../../../../packages/contracts/src/ext/assist";
+import { AGENT_MODE_TID } from "../../../../../packages/contracts/src/ext/agent-mode";
 import { FINALE_COPY, HOLD_CAPTION, lastRound, type TaskFinale, type TaskInfo } from "../../../../../packages/contracts/src/ext/present";
 import { invalidate } from "@/lib/api/hooks";
 import { AnswerView } from "../app/agent/answer-view";
 import { ApprovalCard } from "../app/agent/approval-card";
 import { taintText } from "../app/agent/untrusted";
+import { shownTaint, useUntrustedFlagging } from "@/lib/untrusted-flag";
 import { fmtDateTime } from "../app/format";
 import { humanLine } from "../app/copy";
-import { ASSIST_COPY, TASK_COPY } from "./copy";
+import { AGENT_MODE_COPY, ASSIST_COPY, TASK_COPY } from "./copy";
 import type { PresenterView } from "./presenter";
 import { PILL_WORDS, pillState, roundLabel, type FinaleBeat } from "./presenter-core";
 import type { AssistTrace } from "./run-core";
@@ -58,6 +62,12 @@ export interface TaskCardProps {
   onChip: (c: ClosingChip) => void;
   /** A task that ended on a question: open the composer to answer it (the task goes on in the same thread). */
   onReply: () => void;
+  /**
+   * The card is the cursor's replay: its follow-up actions (approval cards, Show me chips, Continue now, Reply) are the
+   * panel's, so it drops them and ends with "View more details" (`onDetails`), which opens the panel on the run.
+   */
+  atCursor?: boolean;
+  onDetails?: () => void;
 }
 
 const working = (s: string | undefined) => !s || s === "queued" || s === "running";
@@ -123,6 +133,8 @@ function StateLine({ task, status, queued }: { task: TaskInfo | null | undefined
 
 export function TaskCard(p: TaskCardProps) {
   const [decided, setDecided] = useState<Record<string, ProposalStatus>>({});
+  // Untrusted-content flagging is archived (lib/untrusted-flag.tsx): the task's taint banner shows only while it is on.
+  const flag = useUntrustedFlagging();
   const t = p.trace;
   const run = t?.run ?? null;
   const task = t?.task ?? null;
@@ -141,8 +153,9 @@ export function TaskCard(p: TaskCardProps) {
   const answer = summary ? clipAnswer(summary) : null;
   const outcomes = task?.outcomes ?? {};
   const headlineOf = (id: string) => t?.cards?.find((c) => c.proposalId === id)?.headline ?? t?.proposals?.find((x) => x.id === id)?.headline ?? id;
-  const cards = p.status === "waiting" && !p.onInbox ? (finale?.cards ?? []) : [];
-  const chips = over ? (t?.closing?.chips ?? []).filter((c) => c.intent !== "approval.card") : [];
+  const atCursor = !!p.atCursor;
+  const cards = p.status === "waiting" && !p.onInbox && !atCursor ? (finale?.cards ?? []) : [];
+  const chips = over && !atCursor ? (t?.closing?.chips ?? []).filter((c) => c.intent !== "approval.card") : [];
   // A caption that names a card carries its stored headline: its ids and dates read as words, as on the card.
   const caption = v.scene?.caption ? humanLine(v.scene.caption) : null;
   const scenes = t?.scenes ?? [];
@@ -186,7 +199,7 @@ export function TaskCard(p: TaskCardProps) {
   return (
     <section data-testid={ASSIST_TID.task} data-status={p.status ?? "starting"} data-run-id={p.runId ?? run?.id} className="flex flex-col gap-2">
       <StateLine task={task} status={p.status} queued={(t as { queuePosition?: number | null } | null)?.queuePosition ?? null} />
-      {run?.tainted ? <p className="flex items-start gap-1.5 rounded-lg bg-amber-3 px-2 py-1.5 text-1 text-amber-11"><ShieldAlert className="mt-px size-3.5 shrink-0" aria-hidden /><span title={run.taintedBy ?? undefined}>This task read untrusted content: {taintText(run.taintedBy)}. It shows captions only.</span></p> : null}
+      {run && shownTaint(flag, run.taintedBy, run.tainted) ? <p className="flex items-start gap-1.5 rounded-lg bg-amber-3 px-2 py-1.5 text-1 text-amber-11"><ShieldAlert className="mt-px size-3.5 shrink-0" aria-hidden /><span title={run.taintedBy ?? undefined}>This task read untrusted content: {taintText(run.taintedBy)}. It shows captions only.</span></p> : null}
       {task?.note ? <p role="status" className="text-1 text-amber-11">{task.note}</p> : null}
 
       <span role="status" className="sr-only">{announce}</span>
@@ -231,7 +244,7 @@ export function TaskCard(p: TaskCardProps) {
       ) : null}
       {cards.map((c) => (
         <div key={c.proposalId} data-testid={ASSIST_TID.card}>
-          <ApprovalCard compact card={c} status={decided[c.proposalId] ?? t?.proposals?.find((x) => x.id === c.proposalId)?.status} taintedBy={t?.proposals?.find((x) => x.id === c.proposalId)?.taintedBy ?? null} known={!!t?.proposals}
+          <ApprovalCard compact card={c} status={decided[c.proposalId] ?? t?.proposals?.find((x) => x.id === c.proposalId)?.status} taintedBy={t?.proposals?.find((x) => x.id === c.proposalId)?.taintedBy ?? null} known={!!t?.proposals} proposal={t?.proposals?.find((x) => x.id === c.proposalId)}
             onDecided={(r) => { if (r.ok) setDecided((d) => ({ ...d, [c.proposalId]: r.proposal.status })); invalidate(); }} />
         </div>
       ))}
@@ -248,13 +261,16 @@ export function TaskCard(p: TaskCardProps) {
             : <Btn testId={ASSIST_TID.taskPause} big={big} onClick={p.onPause}><Pause className="size-3" aria-hidden /> {TASK_COPY.pause}</Btn>
         ) : null}
         {playing && !stopped ? <Btn testId={ASSIST_TID.taskSkip} big={big} onClick={p.onSkip}><SkipForward className="size-3" aria-hidden /> {TASK_COPY.skip}</Btn> : null}
-        {task?.state === "needs_reply" && !stopped ? <Btn testId={ASSIST_TID.taskReplyOpen} big={big} primary onClick={p.onReply}>{TASK_COPY.reply}</Btn> : null}
-        {p.status === "waiting" && !stopped && !last ? <Btn testId={ASSIST_TID.taskContinue} big={big} primary disabled={p.continueState === "sending"} onClick={p.onContinue}>{p.continueState === "sending" ? TASK_COPY.continuing : TASK_COPY.continueNow}</Btn> : null}
+        {task?.state === "needs_reply" && !stopped && !atCursor ? <Btn testId={ASSIST_TID.taskReplyOpen} big={big} primary onClick={p.onReply}>{TASK_COPY.reply}</Btn> : null}
+        {p.status === "waiting" && !stopped && !last && !atCursor ? <Btn testId={ASSIST_TID.taskContinue} big={big} primary disabled={p.continueState === "sending"} onClick={p.onContinue}>{p.continueState === "sending" ? TASK_COPY.continuing : TASK_COPY.continueNow}</Btn> : null}
         {!over && !stopped ? (
           <Btn testId={ASSIST_TID.taskStop} big={big} disabled={p.stop === "sending"} onClick={() => { if (p.stop !== "sending") p.onStop(); }}><Square className="size-3" aria-hidden /> {p.stop === "sending" ? TASK_COPY.stopping : TASK_COPY.stopTask}</Btn>
         ) : null}
         {!live && scenes.length && !v.replaying ? <Btn testId={ASSIST_TID.taskReplay} big={big} onClick={p.onReplay}>{TASK_COPY.replay}</Btn> : null}
       </div>
+      {atCursor && p.onDetails ? (
+        <button type="button" data-testid={AGENT_MODE_TID.details} onClick={p.onDetails} className="w-fit rounded-md text-1 font-medium text-gray-11 underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-[var(--blue-9)]">{AGENT_MODE_COPY.viewDetails}</button>
+      ) : null}
       {p.sheet ? <button type="button" onClick={() => p.onExpand(false)} className="min-h-11 w-fit text-1 text-gray-10 hover:text-foreground">{TASK_COPY.collapse}</button> : null}
     </section>
   );

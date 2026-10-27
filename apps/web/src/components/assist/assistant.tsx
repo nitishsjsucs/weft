@@ -1,27 +1,35 @@
 "use client";
 // The cursor assistant (research/cursor-assistant.md; the conversation spec; the manifest is packages/contracts/src/
-// ext/assist.ts). Mounted once in the app shell, so the marketing pages and the portal keep the browser's own menu. It
-// is the quick way into the conversation the docked Weft agent panel holds: the floating icon, the small Weft menu a
-// right-click opens, the composer (typed, or spoken after a double right-click) and one card next to the pointer.
-// Every question is an `assist` run (POST /v1/agent/runs) in the active thread, with the screen map, the cursor
-// context, the records the page holds and the trail, and every turn is written into the panel's thread too. A short
-// answer stays at the pointer (and is spoken when voice is on); anything longer, a task, a handoff, a card to
-// approve, opens the panel and the card shrinks to a pointer to it. Nothing moves the page unless the request asked to
-// be shown (the run's show tier, enforced by the server's allowlist and again here by tierPlays) or the person presses
-// a "Show me" chip. This component is also the one owner of the ask path, the effect queue and voice out, which the
-// panel reaches through bridge.tsx. Nothing here approves, submits, saves, deletes, sends or runs anything: a change
-// is a proposal and its approval card, in the panel, is the person's to press.
+// ext/assist.ts; agent mode is ext/agent-mode.ts and agent-mode-core.ts). Mounted once in the app shell, so the
+// marketing pages and the portal keep the browser's own menu. It is the quick way into the conversation the docked
+// Weft agent panel holds. A quick right-click starts agent mode at once (UI revamp, Nitish 2026-10-26): the cursor
+// becomes the agent cursor, a composer opens next to it about the thing under it, the thing under the cursor is
+// outlined, and a left click asks about what it clicks instead of clicking the page, until Esc. Holding the right
+// button talks (sent on release); a double right-click listens hands-free (pauses never send; a second double
+// right-click or Enter sends; Esc cancels; a minute of quiet stops and keeps the words). Shift and right-click is the
+// browser's own menu. Ctrl or Cmd J opens the composer from the keyboard, and a phone keeps its docked icon (it has no
+// right button). Every question is an `assist` run (POST /v1/agent/runs) in the active thread, with the screen map, the
+// cursor context, the records the page holds and the trail, and every turn is written into the panel's thread too.
+// The answer is a dialogue next to the cursor: its summary (three to four lines that always say what it is about),
+// "View more details", which opens the panel on the full answer (the panel never opens on its own), and a follow-up
+// field; the follow-up actions (Show me, approval cards, Open run) are the panel's alone. Voice out reads the summary.
+// Nothing moves the page unless the request asked to be shown (the run's show tier, enforced by the server's allowlist
+// and again here by tierPlays) or the person presses a "Show me" button in the panel. This component is also the one
+// owner of the ask path, the effect queue and voice out, which the panel reaches through bridge.tsx. Nothing here
+// approves, submits, saves, deletes, sends or runs anything: a change is a proposal and its approval card, in the
+// panel, is the person's to press, and voice never approves.
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { ArrowUp, Ear, EarOff, MapPin, Mic, Sparkles, Square, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowUp, Ear, EarOff, Mic, Sparkles, Square, Volume2, VolumeX, X } from "lucide-react";
 import { ShimmerText } from "@weft/ui/components";
 import { cn } from "@weft/ui";
 import { TID, W3_TOPBAR_SHELL_DOM } from "@weft/contracts";
 import {
-  ASSIST_ANCHORS, ASSIST_TID, checkIntent, checkRoute, choiceText, fillSelectors, isShowTier, SHORT_ANSWER,
+  ASSIST_ANCHORS, ASSIST_TID, checkIntent, checkRoute, fillSelectors, isShowTier, SHORT_ANSWER,
   type AssistPlace, type AssistRunAccepted, type ClosingChip, type EntityRef, type ShowTier, type WalkStepEffect,
 } from "../../../../../packages/contracts/src/ext/assist";
+import { AGENT_MODE_TID, fitDialogue } from "../../../../../packages/contracts/src/ext/agent-mode";
 import type { Scene } from "../../../../../packages/contracts/src/ext/present";
 import { client, errorText, getPrincipal, invalidate, mountedQueries, PRINCIPALS, rawFetch, usePrincipal } from "@/lib/api/hooks";
 import { isTerminal, watchRun, type RunWatch } from "@/lib/api/sse";
@@ -33,24 +41,27 @@ import { TourRing } from "../tour/tour-ring";
 import { reducedMotion } from "../tour/dom";
 import { useAgent } from "../app/agent-context";
 import type { Rect } from "../tour/geometry";
-import { AnswerView } from "../app/agent/answer-view";
 import { answerPlain } from "../app/agent/answer";
 import { stepSummary } from "../app/agent/run-steps";
 import { taintText } from "../app/agent/untrusted";
+import { shownTaint, useUntrustedFlagging } from "@/lib/untrusted-flag";
 import { selectionFromSearch } from "../app/agent-page/threads";
-import { ASSIST_COPY, CONVERSATION_COPY as C, TASK_COPY } from "./copy";
-import { buildCursor, captureStart, keyboardStart, lastPointer, startCursorTracking, type CursorStart } from "./context";
-import { PREFIX_KIND } from "./context-core";
-import { openLayer, readScreen, selectedText, type Registered } from "./dom";
+import { AGENT_MODE_COPY as M, ASSIST_COPY, CONVERSATION_COPY as C, TASK_COPY } from "./copy";
+import { agentStart, buildCursor, captureStart, keyboardStart, lastPointer, startCursorTracking, type CursorStart } from "./context";
+import { openLayer, OWN, readScreen, selectedText, thingAt, type Registered } from "./dom";
 import { applyEffect, type EffectEnv } from "./effects";
 import { offeredIntents } from "./intents";
-import { overflowMode, presentScenes, setAssistPref, useAssistIcon, useAssistVoice, useKeepListening } from "./prefs";
+import { presentScenes, setAssistPref, useAssistIcon, useAssistVoice, useKeepListening } from "./prefs";
 import { summarizeRecords } from "./records-core";
-import { createRightClickDetector } from "./right-click";
+import {
+  agentClickWasDrag, agentCue, agentModeTakesClick, createControlClickGuard, createMenuGuard, createRightButton, escapeLeavesAgentMode, HANDS_FREE_LISTEN, HOLD_LISTEN,
+  HOLD_TO_TALK_MS, isControlClick, isMacPlatform, isRightPress, PANEL_SURFACES, rightPressIsOurs, type VoiceKind,
+} from "./agent-mode-core";
+import { AgentCueNearCursor, AgentCursor, AgentOutline } from "./agent-mode";
 import { chipLabel, effectsToPlay, effectTrailLabel, fitAssistRequest, progressSteps, refusedChange, type AssistTrace } from "./run-core";
 import { closingPlays, composing, iconHidden, isAssistHotkey, sheetReserve, stopAfterCancel, type StopState } from "./surface-core";
 import { pushTrail, startTrail, syncTrail, trailEvents } from "./trail";
-import { AssistPointer, CursorIcon, FloatingCard, InLayer, useLayerHost, useTrackedRect, WeftMenu } from "./visuals";
+import { AssistPointer, CursorIcon, FloatingCard, InLayer, useLayerHost, useTrackedRect } from "./visuals";
 import { browserNoVoiceMessage, browserVoiceInMode, dictationKnown, listen, useVoiceInMode, type Listening } from "./voice-in";
 import { CaptionsLine, LevelMeter, LiveWords, liveFieldClass, useMicTitle } from "./live-words";
 import { primeVoice, speak, stopSpeaking } from "./voice-out";
@@ -60,9 +71,14 @@ import { cardHeld, holdOn, isTakeOver, lastSegment, NO_HOLD, spokenCaption, watc
 import { TaskCard } from "./task-card";
 import { useAddAssistNote, useRegisterAssistOwner, type AskOptions } from "./bridge";
 import {
-  autoCloseMs, chipsFor, chipText, continuesConversation, cursorShape, deicticChips, deicticPlan, DOCK_MIN_PX, draftTurn, escapeLayer, filedNotice, filedPending, FOLLOW_WINDOW_LISTEN, followWindowListens, KEEP_LISTENING_MS,
-  keepTalkingLine, listenCopy, liveFieldHeight, pageOfRoute, panelOverlays, placeAnswer, pointerLine, pointerStatus, readsDeictic, readsNewQuestion, readsStopWord, runErrorLine, turnVoiceLine, type Placement, type TurnChips,
+  continuesConversation, cursorShape, deicticChips, deicticPlan, dialogueLine, DOCK_MIN_PX, draftTurn, escapeLayer, filedNotice, filedPending, FOLLOW_WINDOW_LISTEN, followWindowListens, KEEP_LISTENING_MS,
+  keepTalkingLine, listenCopy, liveFieldHeight, pageOfRoute, panelOverlays, readsDeictic, readsNewQuestion, readsStopWord, runErrorLine, turnVoiceLine, type TurnChips,
 } from "./conversation-core";
+
+/** Open layers that close on Escape themselves (a drawer, the command menu, a menu, a popover, a listbox). */
+const OPEN_LAYER = "[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[data-radix-popper-content-wrapper]";
+/** In agent mode a press on these is cancelled (no focus, no drag, no action); on anything else it may select text. */
+const PRESS_KEEPS_NO_DEFAULT = "a[href],button,input,select,textarea,label,summary,img,[role=button],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=option],[contenteditable]:not([contenteditable='false']),[draggable='true']";
 
 function useMedia(q: string): boolean {
   const [m, setM] = useState(false);
@@ -116,15 +132,16 @@ interface Exchange {
   /** "task": a narrated task (or a handoff), held in the panel; "replay": "Show me what happened" on the card. */
   lane: "assist" | "task" | "replay";
   tier: ShowTier | null;
-  /** Where the finished answer went (null while it works). */
+  /** The finished answer's shape for the panel's log (null while it works); the dialogue shows either one. */
   shape: "short" | "long" | null;
-  placement: Placement | null;
-  /** "Show me that" with several chips from the previous turn: "Pick one:". */
+  /** "Show me that" with several chips from the previous turn: the dialogue asks which one; the buttons are the panel's. */
   pick: ClosingChip[] | null;
-  /** Focus was in the card when the answer arrived (it then moves to the panel's turn). */
-  focusWasHere?: boolean;
-  /** A task or handoff settled waiting on the changes it filed: the pointer names how many ("1 change waits..."). */
-  filed?: number;
+  /**
+   * The dialogue's summary when it is not a finished assist answer's (a task or handoff that settled waiting on the
+   * changes it filed: its trace's brief), and the run "View more details" opens the panel on.
+   */
+  summary?: string | null;
+  detailsRun?: string | null;
 }
 
 /** The API refused the thread a request named (another person's conversation): it answers 404 as if it did not exist. */
@@ -145,18 +162,25 @@ function useLiveGrow(field: React.RefObject<HTMLTextAreaElement | null>, on: boo
   }, [field, on, text, tail]);
 }
 interface Pointing { key: number; target: HTMLElement; label: string; from: { x: number; y: number }; done: () => void }
-/** `returnTo`: what had focus before the right-click, where focus goes back when the menu or what it opened closes. */
-interface MenuState { at: { x: number; y: number }; copy: string; start: CursorStart; returnTo: HTMLElement | null }
 
 /**
  * A modal app menu (a Radix dropdown such as the persona menu) traps focus and turns the page's pointer events off, so
- * the assistant's own menu or composer could not be clicked or typed into beside it: it is closed first, as a
- * right-click outside it would close it (a right-click, so Radix leaves focus where the assistant puts it).
+ * the assistant's composer could not be clicked or typed into beside it: it is closed first, as a right-click outside
+ * it would close it (a right-click, so Radix leaves focus where the assistant puts it).
  */
 function closeAppMenu(): void {
   if (![...document.querySelectorAll("[role=menu][data-state=open]")].some((m) => !m.closest("[data-assist-ui]"))) return;
   try { document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 2, pointerType: "mouse" })); } catch { /* old engine */ }
 }
+
+/** What the composer's About chip names: a record (its entity), or a control agent mode outlined (no entity). */
+type AboutRef = Pick<EntityRef, "kind" | "label"> & { entity?: string };
+
+/**
+ * A mic on the page that is listening: the agent panel's, or the Agent page composer's. Its own Escape cancels it, so
+ * agent mode's Escape waits for it (the assistant's listener runs first, and the mic's ignores a handled key).
+ */
+const MIC_LISTENING = "[data-agent-panel][data-listening],[data-agent-page-composer][data-listening]";
 
 /** Focus is on nothing (the page body) or on one of the assistant's own surfaces, so closing them may move it back. */
 const focusIsOurs = (): boolean => {
@@ -193,8 +217,28 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
 
   const [phase, setPhase] = useState<"idle" | "composer" | "card">("idle");
   const [at, setAt] = useState<{ x: number; y: number }>({ x: 120, y: 120 });
-  const [menu, setMenu] = useState<MenuState | null>(null);
-  const [about, setAbout] = useState<EntityRef | null>(null);
+  /** Agent mode (a quick right-click starts it, Esc ends it): the agent cursor, the outline, click to ask. */
+  const [agentMode, setAgentMode] = useState(false);
+  const agentModeRef = useRef(agentMode);
+  agentModeRef.current = agentMode;
+  /** What agent mode outlines under the cursor. */
+  const [outlined, setOutlined] = useState<Element | null>(null);
+  /** Which listening is on (push-to-talk, hands-free, or a turn the mic started), for the cue and for what ends it. */
+  const [listenKind, setListenKindNow] = useState<VoiceKind | null>(null);
+  const listenKindRef = useRef<VoiceKind | null>(null);
+  const setListenKind = (k: VoiceKind | null) => { listenKindRef.current = k; setListenKindNow(k); };
+  /** The person asked to send what hands-free or push-to-talk heard (release, a double right-click, Enter). */
+  const sendAsked = useRef(false);
+  /**
+   * Words hands-free or push-to-talk heard and kept unsent (a minute of quiet): Enter sends them as spoken, as long as
+   * nobody typed over them (a spoken decision stays refused in code however it is sent).
+   */
+  const keptVoice = useRef<string | null>(null);
+  const spokenIfKept = (t: string): boolean => keptVoice.current !== null && t.trim() === keptVoice.current;
+  /** What a screen reader hears as agent mode starts and ends. */
+  const [modeSaid, setModeSaid] = useState("");
+  /** What the composer is about: a record, or the control agent mode outlined (no entity). */
+  const [about, setAbout] = useState<AboutRef | null>(null);
   /** The composer continues the active conversation (the Continues chip); its X starts a new one. */
   const [continuing, setContinuing] = useState(false);
   /** The composer answers a task that ended on a question (the task chip). */
@@ -252,7 +296,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
   const [earOpen, setEarOpen] = useState(false);
   const speakCtrl = useRef<AbortController | null>(null);
   const returnFocus = useRef<Element | null>(null);
-  const detector = useRef(createRightClickDetector());
+  const rightButton = useRef(createRightButton());
   const pointKey = useRef(0);
   /**
    * The previous finished turn's closing chips, with its thread, run, time and person: "show me that" plays its one
@@ -263,16 +307,12 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     const chips = t.closing?.chips ?? [];
     lastChips.current = chips.length ? { chips, threadId, runId: t.run.id, at: Date.now(), principal: getPrincipal() } : null;
   };
-  /** A task's settled filed count, waiting for its "Working on it" line to finish before the pointer takes over. */
-  const filedLater = useRef<{ runId: string; n: number } | null>(null);
   const routerRef = useRef(router);
   routerRef.current = router;
   const exRef = useRef(exchange);
   exRef.current = exchange;
   const atRef = useRef(at);
   atRef.current = at;
-  const menuRef = useRef(menu);
-  menuRef.current = menu;
   const sheetRef = useRef(sheet);
   sheetRef.current = sheet;
   const phaseRef = useRef(phase);
@@ -297,12 +337,6 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
   useEffect(() => startTrail(), []);
   useEffect(() => { syncTrail(); setPointer(null); }, [pathname]);
 
-  /** The menu closes (Escape, a click outside, Copy) and focus goes back to where it was before the right-click. */
-  const closeMenu = useCallback(() => {
-    const back = menuRef.current?.returnTo ?? null;
-    setMenu(null);
-    if (back?.isConnected && focusIsOurs()) back.focus({ preventScroll: true });
-  }, []);
   const addNote = useCallback((t: string) => setNotes((n) => (n.includes(t) ? n : [...n, t])), []);
 
   const stopWatching = () => { for (const s of stops.current.splice(0)) s(); };
@@ -318,7 +352,8 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
   };
 
   /**
-   * Ends everything the cursor has open: effects in flight, listening, speech, the pointer, the card, the menu.
+   * Ends everything the cursor has open: effects in flight, listening, speech, the pointer, the card. Agent mode itself
+   * stays on until Esc (leaveAgentMode).
    * `keepSpeech`: a line Weft is saying goes on to its end (a phone's long answer, whose sheet closes for the panel).
    */
   const closeAll = useCallback((restore = true, opts: { keepSpeech?: boolean } = {}) => {
@@ -327,9 +362,11 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     stopWatching();
     listening.current?.cancel();
     listening.current = null;
+    setListenKind(null);
+    sendAsked.current = false;
+    keptVoice.current = null;
     closeEar();
     if (!opts.keepSpeech) quiet();
-    filedLater.current = null;
     seq.current++;
     // An assist run still working is interrupted. One that handed off before its end was seen is cancelled too: the
     // server stops the chat run it opened, since the person never saw that handoff. Once the handoff is known the chat
@@ -339,10 +376,9 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     if (e?.assistId && !e.chatId && (!ended(seen?.status) || seen?.terminalReason === "HANDED_OFF")) void client.post("/v1/agent/runs/:id/cancel", { params: { id: e.assistId } }).catch(() => undefined);
     endPresenter();
     setExchange(null);
-    const menuBack = menuRef.current?.returnTo ?? null;
-    setPhase("idle"); setMenu(null); setPointer(null); setSaid(""); setWalk(null); setNotes([]); setVoice("idle"); setVoiceNote(null); setText(""); setTail(""); setLevel(null); setReplying(false); setContinuing(false);
+    setPhase("idle"); setPointer(null); setSaid(""); setWalk(null); setNotes([]); setVoice("idle"); setVoiceNote(null); setText(""); setTail(""); setLevel(null); setReplying(false); setContinuing(false);
     setFollowUntil(null); setEdited(false);
-    const back = returnFocus.current ?? menuBack;
+    const back = returnFocus.current;
     returnFocus.current = null;
     // Only from the assistant's own surfaces (or nowhere): a field the person moved to while the card was open keeps it.
     // While the panel overlays the page (a modal dialog), the page behind it is out of reach: focus goes into the
@@ -352,16 +388,35 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     if (back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => { if (tour.active) closeAll(false); }, [tour.active, closeAll]);
+  /** Agent mode ends: the normal cursor and clicks come back, and what it had open closes. */
+  const leaveAgentMode = useCallback((restore = true) => {
+    closeAll(restore);
+    if (!agentModeRef.current) return;
+    agentModeRef.current = false;
+    setAgentMode(false);
+    setOutlined(null);
+    setModeSaid(M.srLeft);
+  }, [closeAll]);
+  useEffect(() => { if (tour.active) leaveAgentMode(false); }, [tour.active, leaveAgentMode]);
+  // While agent mode is on the root element says so: the agent cursor's rules (agent-mode.tsx) apply to the page.
+  useEffect(() => {
+    const root = document.documentElement;
+    if (agentMode) root.setAttribute("data-agent-mode", ""); else root.removeAttribute("data-agent-mode");
+    return () => root.removeAttribute("data-agent-mode");
+  }, [agentMode]);
   // Leaving the app shell ends everything: watches, the microphone, speech, effects, and an assist run still working.
   useEffect(() => () => { closeAll(false); for (const s of panelStops.current.splice(0)) s(); panelCtrl.current.abort(); }, [closeAll]);
 
   const routeNow = () => `${normalizePath(window.location.pathname)}${window.location.search}`;
   const onAgentPage = () => normalizePath(window.location.pathname) === AGENT_PAGE;
 
-  /** `returnTo`: where focus goes when the composer or its card closes (from the menu: what had focus before the right-click). */
-  const openComposer = useCallback((point: { x: number; y: number }, start: CursorStart, opts: { listen?: boolean; returnTo?: HTMLElement | null } = {}) => {
+  /**
+   * `returnTo`: where focus goes when the composer or its card closes (what had focus before the right-click). `agent`:
+   * the composer opens in agent mode (a right-click, a click in agent mode), which then lasts until Esc.
+   */
+  const openComposer = useCallback((point: { x: number; y: number }, start: CursorStart, opts: { listen?: VoiceKind; returnTo?: HTMLElement | null; agent?: boolean } = {}) => {
     const focus = opts.returnTo !== undefined ? opts.returnTo : focusedNow();
+    if (opts.agent && !agentModeRef.current) { agentModeRef.current = true; setAgentMode(true); setModeSaid(M.srEntered); }
     closeAppMenu();
     closeAll(false);
     const a = agentRef.current;
@@ -372,9 +427,9 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     returnFocus.current = focus;
     startRef.current = start;
     setAt(point);
-    setAbout(start.under);
+    setAbout(start.under ?? (start.thing ? { kind: start.thing.kind, label: start.thing.label } : null));
     setPhase("composer");
-    if (opts.listen) startListening("");
+    if (opts.listen) startListening("", opts.listen);
   }, [closeAll]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- effects ---------------------------------------------------------------------------------------------------
@@ -528,10 +583,9 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
   };
 
   /**
-   * A cursor turn is over. A short answer stays on the card and is spoken whole; a long one (a list, a card to approve,
-   * a tainted answer) opens the panel on its own (below 1280 px with the switch on "offer", the pointer offers it),
-   * the card shrinks to a pointer, and voice says the lead sentence and "The rest is in the panel." Nothing moves the
-   * page: what used to play on its own (an approval card ringed in the Inbox) is a chip the person presses.
+   * A cursor turn is over: the dialogue shows its summary (agent mode, feature 1), short or long alike, with "View more
+   * details" for the panel, which never opens on its own; voice out says that summary, never the full answer. Nothing
+   * moves the page: what used to play on its own (an approval card ringed in the Inbox) is a button in the panel.
    */
   const finish = (exId: number, t: AssistTrace) => {
     if (seq.current !== exId) return;
@@ -540,26 +594,13 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     if (!closingPlays(t.run.status, e?.stop ?? "idle")) return;
     if (t.run.status !== "done" && t.run.status !== "waiting") { agentRef.current.setShape(t.run.id, "long"); return; }
     const shape = shapeOf(t);
-    const agentPage = onAgentPage();
-    const placement = agentPage ? "panel" : placeAnswer({ shape, width: window.innerWidth, overflow: overflowMode() });
-    // On a phone a long answer closes the sheet and opens the full-screen panel, with focus on the answer's heading.
-    const phone = sheetRef.current && shape === "long" && placement === "panel" && !agentPage;
-    const focusWasHere = !!document.activeElement?.closest(`[data-testid="${ASSIST_TID.popover}"]`) || phone;
     agentRef.current.setShape(t.run.id, shape);
-    setExchange((x) => (x && x.id === exId ? { ...x, shape, placement, focusWasHere } : x));
-    if (shape === "long" && placement === "panel" && !agentPage) {
-      const a = agentRef.current;
-      if (!a.open) a.setOpen(true, { auto: true });
-      // The panel scrolls to the turn; focus follows only when it was in the card.
-      a.requestFocus(t.run.id, focusWasHere);
-    }
+    setExchange((x) => (x && x.id === exId ? { ...x, shape } : x));
     if (voiceRef.current) {
-      // Only the changes this run filed count: a copy of an existing card it only showed was not filed by it.
-      const line = turnVoiceLine(t, shape, agentPage);
-      void say(line).then((done) => { if (done && shape === "short" && exRef.current?.id === exId && exRef.current.spoken) openFollowWindow(exId, exRef.current.threadId); });
+      // The dialogue's summary, which says what waits for a decision from the run's own filed cards.
+      const line = turnVoiceLine(t, shape, onAgentPage());
+      void say(line).then((done) => { if (done && exRef.current?.id === exId && exRef.current.spoken) openFollowWindow(exId, exRef.current.threadId); });
     }
-    // The sheet would cover the panel's composer and the answer: it closes, and the lead sentence is heard to its end.
-    if (phone) closeAll(false, { keepSpeech: true });
   };
 
   /** "Working on it in the panel." (on the Agent page, which has no panel: below). */
@@ -567,14 +608,17 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
 
   /**
    * A task or handoff that settles waiting on the changes it filed says so: voice out speaks the filed line (when it is
-   * on and the tab is visible), and, from the pointer, the card shows the pointer with the count once its "Working on
-   * it" line is done, or on its own when nothing else is open. Counts are the run's own filed cards, still pending.
-   * `lead`: a panel turn that handed off, whose answer nobody hears otherwise: when the chat run ends done, voice out
-   * says its lead sentence and "The rest is in the panel." (on and visible only, as for the filed line).
+   * on and the tab is visible), and, from the pointer, the dialogue shows the run's summary (its trace's brief, which
+   * names what waits) in place of its "Working on" line, or on its own when nothing else is open. Counts are the run's
+   * own filed cards, still pending. A task from the pointer that ends done shows its summary in the dialogue too, if
+   * the dialogue still shows it. `lead`: a panel turn that handed off, whose answer nobody hears otherwise: when the
+   * chat run ends done, voice out says its summary (on and visible only, as for the filed line).
    */
   const announceFiled = (runId: string, opts: { pointer: boolean; lead?: boolean }) => {
     let settled = false;
     let stop: (() => void) | null = null;
+    /** The dialogue shows this task's "Working on" line now. */
+    const showsTask = () => { const x = exRef.current; return phaseRef.current === "card" && x?.lane === "task" && x.chatId === runId; };
     stop = watchRun(runId, (w) => {
       const status = w.run?.status;
       if (settled || !status || !ended(status)) return;
@@ -589,7 +633,24 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
         })();
         return;
       }
-      if (status !== "waiting") return;
+      if (status === "done" && opts.pointer) {
+        void (async () => {
+          const seen = traceOf(w);
+          const t = seen?.brief || seen?.run?.summary ? seen : (await readTrace(runId)) ?? seen;
+          // A done task with no prose of its own still stops saying it works.
+          const line = (t ? dialogueLine(t) : null) ?? M.noWords;
+          if (!showsTask()) return;
+          const x = exRef.current!;
+          setExchange((e) => (e && e.id === x.id ? { ...e, summary: line } : e));
+          if (t && voiceRef.current && document.visibilityState === "visible") void say(turnVoiceLine(t, "long", onAgentPage()));
+        })();
+        return;
+      }
+      if (status !== "waiting") {
+        // A task from the pointer that failed or was stopped: the dialogue no longer says it is working.
+        if (status !== "done" && opts.pointer && showsTask()) { const x = exRef.current!; setExchange((e) => (e && e.id === x.id ? { ...e, summary: M.taskEnded(x.question) } : e)); }
+        return;
+      }
       void (async () => {
         const seen = traceOf(w);
         const t = seen?.cardsFiled ? seen : (await readTrace(runId)) ?? seen;
@@ -598,24 +659,25 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
         if (!notice || document.visibilityState !== "visible") return;
         if (voiceRef.current) void say(notice.voice);
         if (!opts.pointer) return;
-        const x = exRef.current;
-        if (phaseRef.current === "card" && x?.lane === "task" && x.chatId === runId && !x.filed) { filedLater.current = { runId, n }; return; }
+        const line = (t ? dialogueLine(t) : null) ?? notice.pointer;
+        if (showsTask()) { const x = exRef.current!; setExchange((e) => (e && e.id === x.id ? { ...e, summary: line } : e)); return; }
         if (phaseRef.current !== "idle" || live.current.walk) return;
         const exId = ++seq.current;
-        setExchange({ id: exId, question: "", threadId: agentRef.current.activeThreadId ?? "", spoken: false, assistId: null, assist: null, chatId: runId, chat: null, error: null, stop: "idle", lane: "task", tier: null, shape: "long", placement: "panel", pick: null, filed: n });
+        setExchange({ id: exId, question: "", threadId: agentRef.current.activeThreadId ?? "", spoken: false, assistId: null, assist: null, chatId: runId, chat: null, error: null, stop: "idle", lane: "task", tier: null, shape: "long", pick: null, summary: line, detailsRun: runId });
         setPhase("card");
       })();
     });
     panelStops.current.push(() => stop?.());
   };
 
-  /** A task or a handoff is the panel's: it opens at once, and the card says so for 3 s. */
+  /**
+   * A task or a handoff is the conversation's: the dialogue says what it works on, and "View more details" opens the
+   * panel on it (it never opens on its own). The panel, or the Agent page's feed, is scrolled to the task's turn; focus
+   * moves into the panel only when it is already open as a modal overlay below the docked width.
+   */
   const toPanel = (runId: string) => {
     const a = agentRef.current;
-    if (!onAgentPage()) { if (!a.open) a.setOpen(true, { auto: true }); }
-    // The panel (or, on the Agent page, the page's feed) scrolls to the task's turn; focus stays where it is, except
-    // below the docked width, where the panel is a modal overlay over the page: focus moves into it, to the turn.
-    a.requestFocus(runId, !onAgentPage() && window.innerWidth < DOCK_MIN_PX);
+    a.requestFocus(runId, a.open && !onAgentPage() && window.innerWidth < DOCK_MIN_PX);
     if (voiceRef.current) void say(taskLine());
     announceFiled(runId, { pointer: true });
   };
@@ -701,7 +763,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     // nothing is asked. The composer it was said into closes; a card keeps its answer.
     if (opts.spoken && !opts.choice && readsStopWord(q)) {
       if (phaseRef.current === "composer") closeAll();
-      else { listening.current?.cancel(); listening.current = null; setText(""); setTail(""); setVoice("idle"); setFollowUntil((f) => (f === null ? f : "ended")); }
+      else { listening.current?.cancel(); listening.current = null; setListenKind(null); setText(""); setTail(""); setVoice("idle"); setFollowUntil((f) => (f === null ? f : "ended")); }
       return;
     }
     // "Show me that" with one chip from the previous turn of this same conversation plays it here: no run, no model
@@ -717,6 +779,9 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     stopWatching();
     listening.current?.cancel();
     listening.current = null;
+    setListenKind(null);
+    sendAsked.current = false;
+    keptVoice.current = null;
     closeEar();
     quiet();
     setPointer(null); setWalk(null); setNotes([]); setVoice("idle"); setText(""); setTail(""); setLevel(null); setFollowUntil(null); setEdited(false);
@@ -724,13 +789,20 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     endPresenter();
     const spoken = !!opts.spoken;
     if (plan.kind === "pick") {
-      setExchange({ id: exId, question: q, threadId: continued ?? "", spoken, assistId: null, assist: null, chatId: null, chat: null, error: null, stop: "idle", lane: "assist", tier: null, shape: null, placement: null, pick: plan.chips });
+      // The choices are buttons, and buttons are the panel's: the dialogue names them and asks which one (a typed or
+      // spoken answer in the follow-up field sends it), and the panel's turn holds the buttons.
+      if (continued) {
+        const route = routeNow();
+        agentRef.current.beginTurn({ text: q, threadId: continued, source: "cursor", spoken, route, page: pageOfRoute(route) });
+        agentRef.current.push({ kind: "pick", chips: plan.chips, threadId: continued });
+      }
+      setExchange({ id: exId, question: q, threadId: continued ?? "", spoken, assistId: null, assist: null, chatId: null, chat: null, error: null, stop: "idle", lane: "assist", tier: null, shape: null, pick: plan.chips, summary: M.which(plan.chips.map((c) => chipLabel(c))) });
       setPhase("card");
       return;
     }
     let threadId = threadFor(opts);
     setContinuing(false); setReplying(false);
-    setExchange({ id: exId, question: q, threadId, spoken, assistId: null, assist: null, chatId: null, chat: null, error: null, stop: "idle", lane: "assist", tier: null, shape: null, placement: null, pick: null });
+    setExchange({ id: exId, question: q, threadId, spoken, assistId: null, assist: null, chatId: null, chat: null, error: null, stop: "idle", lane: "assist", tier: null, shape: null, pick: null });
     setPhase("card");
     try {
       const start = startRef.current;
@@ -901,11 +973,11 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
    * Never over something the cursor already holds.
    */
   const answerAtPointer = (x: { question: string; threadId: string; spoken: boolean; runId: string; watch: RunWatch; tier: ShowTier | null; shape: "short" | "long"; notes: readonly string[] }): number | null => {
-    if (phaseRef.current !== "idle" || live.current.walk || live.current.menu) return null;
+    if (phaseRef.current !== "idle" || live.current.walk) return null;
     const exId = ++seq.current;
     setAt({ x: Math.max(16, window.innerWidth - 400), y: Math.max(16, window.innerHeight - 360) });
     setNotes([...x.notes]);
-    setExchange({ id: exId, question: x.question, threadId: x.threadId, spoken: x.spoken, assistId: x.runId, assist: x.watch, chatId: null, chat: null, error: null, stop: "idle", lane: "assist", tier: x.tier, shape: x.shape, placement: x.shape === "short" ? "cursor" : "panel", pick: null });
+    setExchange({ id: exId, question: x.question, threadId: x.threadId, spoken: x.spoken, assistId: x.runId, assist: x.watch, chatId: null, chat: null, error: null, stop: "idle", lane: "assist", tier: x.tier, shape: x.shape, pick: null });
     setPhase("card");
     return exId;
   };
@@ -949,7 +1021,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     if (!opts.live) closeAll(false);
     const exId = ++seq.current;
     setAt({ x: Math.max(16, window.innerWidth - 400), y: Math.max(16, window.innerHeight - 360) });
-    setExchange({ id: exId, question: TASK_COPY.replay, threadId: agentRef.current.activeThreadId ?? "", spoken: false, assistId: null, assist: null, chatId: runId, chat: null, error: null, stop: "idle", lane: "replay", tier: null, shape: null, placement: null, pick: null });
+    setExchange({ id: exId, question: TASK_COPY.replay, threadId: agentRef.current.activeThreadId ?? "", spoken: false, assistId: null, assist: null, chatId: runId, chat: null, error: null, stop: "idle", lane: "replay", tier: null, shape: null, pick: null });
     setReplayFolded(false);
     setPhase("card");
     const p = startPresenter();
@@ -995,8 +1067,11 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
   /**
    * `draft`: what the field holds as listening starts (the composer or the reply field). Typed words are kept: the live
    * words go after them, and the end of the turn leaves the whole for Enter instead of sending only what was said.
+   * `kind`: "turn" (the mic button: a pause ends the turn and sends it), "hold" (push-to-talk, sent on release) or
+   * "hands-free" (sent by a second double right-click or Enter). For the last two a pause never sends: whatever ends
+   * the listening without the person sending it (a minute of quiet, the cap, a lost microphone) keeps the words for Enter.
    */
-  const startListening = (draft: string = textRef.current) => {
+  const startListening = (draft: string = textRef.current, kind: VoiceKind = "turn") => {
     const mode = browserVoiceInMode();
     const typed = draftTurn(draft);
     setVoiceNote(null);
@@ -1007,30 +1082,48 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     // Capture is closed while Weft speaks (no barge-in on the speaker until echo cancellation is measured).
     quiet();
     if (voiceRef.current) primeVoice();
+    sendAsked.current = false;
+    setListenKind(kind);
     // Each session's handlers act only while it is the current one: a late word from one that was cancelled never
     // clears or notes over the session that replaced it.
     let me: Listening | null = null;
     const mine = () => listening.current === me;
+    /** Listening ended on its own for a kind the person sends: the words stay in the field for Enter, with a note why. */
+    const keep = (t: string, why: string) => {
+      const words = typed.text(t).trim();
+      setText(words);
+      if (words) { setEdited(true); editedRef.current = true; setVoiceNote(why); keptVoice.current = typed.holds ? null : words; }
+    };
     me = listen({
       onPartial: (t, tl) => { if (mine() && !editedRef.current) { setText(typed.text(t)); setTail(tl ?? ""); } },
       onLevel: (l) => { if (mine()) setLevel(l); },
       onFinal: (t) => {
         if (!mine()) return;
         listening.current = null;
+        setListenKind(null);
         setTail("");
         // Clicked into or typed over: the words stay for Enter.
         if (editedRef.current) { setText((cur) => cur || typed.text(t)); return; }
+        // Push-to-talk and hands-free send only when the person sends.
+        if (kind !== "turn" && !sendAsked.current) { keep(t, kind === "hands-free" && mode !== "record" ? M.quietStopped : M.keptWords); return; }
+        sendAsked.current = false;
         // "Stop" while a turn works stops it.
         const e = exRef.current;
         if (readsStopWord(t) && e && phaseRef.current === "card" && !e.shape && !e.error) { stopTurn(); return; }
-        // Added to a typed draft: the words join it, and the whole is sent with Enter.
-        if (typed.holds) { setText(typed.text(t)); setEdited(true); return; }
-        void ask(t, { spoken: true, ...(phaseRef.current === "card" && exRef.current?.threadId ? { threadId: exRef.current.threadId } : {}) });
+        // Added to a typed draft: the words join it, and the whole is sent with Enter (or at once, when the person sent it).
+        if (typed.holds && kind === "turn") { setText(typed.text(t)); setEdited(true); return; }
+        void ask(typed.text(t), { spoken: true, ...(phaseRef.current === "card" && exRef.current?.threadId ? { threadId: exRef.current.threadId } : {}) });
       },
-      onError: (m) => { if (!mine()) return; listening.current = null; setVoice("idle"); setTail(""); setVoiceNote(m); },
+      onError: (m) => { if (!mine()) return; listening.current = null; setListenKind(null); sendAsked.current = false; setVoice("idle"); setTail(""); setVoiceNote(m); },
       onState: (s) => { if (!mine()) return; setVoice(s); if (s !== "listening") setLevel(null); },
-    }, mode);
+    }, mode, kind === "hands-free" ? HANDS_FREE_LISTEN : kind === "hold" ? HOLD_LISTEN : {});
     listening.current = me;
+  };
+  /** The person sends what push-to-talk or hands-free heard (release, a second double right-click, Enter). */
+  const sendListening = () => {
+    if (!listening.current) return;
+    sendAsked.current = true;
+    listening.current.stop();
   };
   /** Clicking into or typing in the live words cancels the send at the end of the turn; the text stays editable. */
   const editLive = () => { if (!listening.current || editedRef.current) return; setEdited(true); editedRef.current = true; setTail(""); listening.current.stop(); };
@@ -1060,8 +1153,8 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     setEarOpen(true);
   };
 
-  // ---- the hotkey, Escape and the right-click menu ---------------------------------------------------------------
-  const live = useRef({ phase, menu, walk, pointer, tourActive: tour.active, answered: false });
+  // ---- the hotkey, Escape, the right button and agent mode -----------------------------------------------------
+  const live = useRef({ phase, walk, pointer, tourActive: tour.active, answered: false });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const l = live.current;
@@ -1073,7 +1166,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
         // A held key repeats about 30 times a second: only the press itself toggles.
         if (e.repeat) return;
         // Over a finished answer it opens the composer to continue the conversation; over anything else open it closes it.
-        if ((l.phase !== "idle" && !l.answered) || l.walk || l.menu) { closeAll(); return; }
+        if ((l.phase !== "idle" && !l.answered) || l.walk) { closeAll(); return; }
         // From the keyboard: at the focused control and about its record when focus moved there after the pointer
         // last did, else at the pointer (context.ts keyboardStart).
         const k = keyboardStart(routeNow());
@@ -1081,74 +1174,232 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
         return;
       }
       // Escape is the assistant's while it has anything open, in layers: speech stops, then listening is cancelled
-      // (its words dropped), then the card or pointer closes and focus goes back. The window's capture phase runs
-      // before a drawer's own Escape listener, so one Escape never also closes the drawer a chip opened.
-      if (e.key === "Escape" && (l.phase !== "idle" || l.walk || l.menu || l.pointer || talkingRef.current)) {
+      // (its words dropped: hands-free's Esc cancels), then the card or pointer closes, focus goes back, and agent mode
+      // ends (the normal cursor and clicks return). The window's capture phase runs before a drawer's own Escape
+      // listener, so one Escape never also closes the drawer a chip opened. When agent mode is all that is open, its
+      // Escape waits for the bubble phase (onAgentEscape below): a menu, a dialog, a field or the panel's mic on the
+      // page takes it first.
+      const assistOpen = l.phase !== "idle" || l.walk || l.pointer || talkingRef.current || !!listening.current;
+      if (e.key === "Escape" && assistOpen) {
         e.preventDefault();
         e.stopPropagation();
-        if (l.menu) { closeMenu(); return; }
         const layer = escapeLayer({ speaking: talkingRef.current, listening: !!listening.current, open: true });
         if (layer === "speech") { quiet(); return; }
-        if (layer === "listening") { listening.current?.cancel(); listening.current = null; setVoice("idle"); setText(""); setFollowUntil(null); setEdited(false); return; }
-        closeAll();
+        if (layer === "listening") { listening.current?.cancel(); listening.current = null; setListenKind(null); sendAsked.current = false; rightButton.current.reset(); setVoice("idle"); setText(""); setTail(""); setFollowUntil(null); setEdited(false); return; }
+        leaveAgentMode();
       }
     };
+    // Agent mode's own Escape, when it is the only layer the assistant holds: it leaves agent mode unless something on
+    // the page took the key first (a Radix menu or dialog prevents it, a React field stops it) or would have (focus in
+    // an open layer, the panel's mic listening).
+    const onAgentEscape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || composing(e) || !agentModeRef.current) return;
+      const inLayer = [e.target, document.activeElement].some((el) => el instanceof Element && !el.closest("[data-assist-ui]") && !!el.closest(OPEN_LAYER));
+      if (!escapeLeavesAgentMode({ handled: e.defaultPrevented, inLayer, panelListening: !!document.querySelector(MIC_LISTENING) })) return;
+      e.preventDefault();
+      leaveAgentMode();
+    };
     window.addEventListener("keydown", onKey, { capture: true });
-    return () => window.removeEventListener("keydown", onKey, { capture: true });
-  }, [closeAll, closeMenu, openComposer]); // eslint-disable-line react-hooks/exhaustive-deps
+    window.addEventListener("keydown", onAgentEscape);
+    return () => {
+      window.removeEventListener("keydown", onKey, { capture: true });
+      window.removeEventListener("keydown", onAgentEscape);
+    };
+  }, [closeAll, leaveAgentMode, openComposer]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     // On macOS a right-click (or a Control-click) selects the word under the pointer before contextmenu fires, and
-    // preventDefault does not undo it. The selection as it was at the press is the person's.
-    let pressed: { at: number; text: string; selection: CursorStart["selection"]; range: Range | null } | null = null;
-    const onPress = (e: MouseEvent) => {
-      if (e.button !== 2 && !(e.button === 0 && e.ctrlKey)) return;
-      const s = window.getSelection?.();
-      pressed = { at: performance.now(), text: s?.toString() ?? "", selection: selectedText(), range: s && s.rangeCount ? s.getRangeAt(0).cloneRange() : null };
-    };
-    const atPress = (): { text: string; selection: CursorStart["selection"] } | null => {
+    // preventDefault does not undo it. The selection as it was at the press is the person's: it is read at the press
+    // (the question is about it) and put back when the context menu event comes.
+    let pressed: { at: number; text: string; range: Range | null } | null = null;
+    /** The context menu that follows a right press the assistant took is the assistant's too (on the press or the release). */
+    const menu = createMenuGuard();
+    /** The pointerup, mouseup and click a Control left-click the assistant took still owes (a driver may fire them). */
+    const control = createControlClickGuard();
+    /** A Control left-click is a right-click only on macOS; on Windows and Linux it stays the browser's (a new tab). */
+    const mac = isMacPlatform(navigator as Navigator & { userAgentData?: { platform?: string } });
+    /** The button the press went down with (2, or 0 for a macOS Control-click), until it comes up. */
+    let down: number | null = null;
+    let hold: ReturnType<typeof setTimeout> | null = null;
+    /** A touch screen's long press opens the browser's own menu (a phone has no right button). */
+    let touch = false;
+    const clearHold = () => { if (hold) clearTimeout(hold); hold = null; };
+    const restore = () => {
       const p = pressed;
       pressed = null;
-      if (!p || performance.now() - p.at > 5_000) return null;
+      if (!p || performance.now() - p.at > 5_000) return;
       const s = window.getSelection?.();
       if (s && s.toString() !== p.text) {
         s.removeAllRanges();
         if (p.range) s.addRange(p.range);
       }
-      return { text: p.text, selection: p.selection };
     };
-    const onContext = (e: MouseEvent) => {
-      if (live.current.tourActive) { pressed = null; return; }
+    const ours = (e: MouseEvent, button = e.button): boolean => {
+      if (touch) return false;
       const t = e.target instanceof Element ? e.target : null;
-      if (!t || t.closest("input,textarea,select,[contenteditable]:not([contenteditable='false'])")) { pressed = null; return; }
-      if (t.closest("[data-assist-ui]") && !t.closest(`[data-testid="${ASSIST_TID.menu}"]`)) { pressed = null; return; }
-      e.preventDefault();
-      const before = atPress();
-      // Manual barge-in: while Weft speaks, the first right-click of the pair stops the speech.
+      return rightPressIsOurs({
+        button, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, mac, tour: live.current.tourActive, handsFree: listenKindRef.current === "hands-free",
+        inField: !!t?.closest("input,textarea,select,[contenteditable]:not([contenteditable='false'])"), inOwnUi: !t || !!t.closest("[data-assist-ui]"),
+      });
+    };
+    /** A press the assistant took: agent mode at once, push-to-talk if it is held, hands-free on a second press. */
+    const act = (point: { x: number; y: number }, selection: CursorStart["selection"]) => {
+      // Manual barge-in: while Weft speaks, a right press stops the speech.
       if (talkingRef.current) quiet();
-      const r = t.getBoundingClientRect();
-      const point = Number.isFinite(e.clientX) && Number.isFinite(e.clientY) ? { x: e.clientX, y: e.clientY } : { x: r.left + 8, y: r.top + 8 };
-      if (detector.current.press({ t: performance.now(), ...point }) === "double") {
-        // A single right-click while listening ends the turn at once; a double one listens (again).
-        const m = live.current.menu;
-        openComposer(point, m?.start ?? captureStart(point, routeNow(), undefined, before?.selection), { listen: true, returnTo: m ? m.returnTo : focusedNow() });
+      // A turn the mic started ends at once on a right-click (sent, as its pause would).
+      if (listening.current && listenKindRef.current === "turn" && phaseRef.current === "composer") { rightButton.current.reset(); listening.current.stop(); return; }
+      const what = rightButton.current.press({ t: performance.now(), ...point }, { handsFree: listenKindRef.current === "hands-free" });
+      if (what === "wait") return;
+      if (what === "send") { sendListening(); return; }
+      if (what === "hands-free") {
+        clearHold();
+        if (phaseRef.current === "composer" && !listening.current) { startListening(textRef.current, "hands-free"); return; }
+        openComposer(point, agentStart(point, routeNow(), selection), { listen: "hands-free", agent: true });
         return;
       }
-      if (listening.current && phaseRef.current === "composer") { listening.current.stop(); return; }
-      const copy = before ? before.text : window.getSelection?.()?.toString() ?? "";
-      const start = captureStart(point, routeNow(), undefined, before?.selection);
-      const a = document.activeElement;
-      const returnTo = a instanceof HTMLElement && a !== document.body && !a.closest(`[data-testid="${ASSIST_TID.menu}"]`) ? a : live.current.menu?.returnTo ?? null;
-      closeAppMenu();
-      setMenu({ at: point, copy, start, returnTo });
+      openComposer(point, agentStart(point, routeNow(), selection), { agent: true, returnTo: focusedNow() });
+      clearHold();
+      hold = setTimeout(() => {
+        hold = null;
+        if (down === null || !rightButton.current.held(performance.now()) || phaseRef.current !== "composer") return;
+        startListening(textRef.current, "hold");
+      }, HOLD_TO_TALK_MS);
     };
-    window.addEventListener("mousedown", onPress, { capture: true });
+    const onPointer = (e: PointerEvent) => {
+      touch = e.pointerType === "touch";
+      // A Control left-click the assistant takes never reaches the page: not its pointerdown either (a control that acts
+      // on press). Not cancelled, so the mousedown that follows still comes.
+      if (isControlClick({ button: e.button, ctrlKey: e.ctrlKey, mac }) && ours(e)) e.stopPropagation();
+    };
+    /** The rest of a taken Control left-click (its pointerup, mouseup and click) is swallowed, so it never presses what it is on. */
+    const swallowControl = (e: MouseEvent) => {
+      if (!control.swallows(e.type, performance.now())) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    const onDown = (e: MouseEvent) => {
+      const press = { button: e.button, ctrlKey: e.ctrlKey, mac };
+      if (!isRightPress(press) || !ours(e)) { control.other(); return; }
+      if (isControlClick(press)) { control.taken(performance.now()); e.preventDefault(); e.stopPropagation(); }
+      const s = window.getSelection?.();
+      const selection = selectedText();
+      pressed = { at: performance.now(), text: s?.toString() ?? "", range: s && s.rangeCount ? s.getRangeAt(0).cloneRange() : null };
+      menu.taken(performance.now());
+      down = e.button;
+      act({ x: e.clientX, y: e.clientY }, selection);
+    };
+    const onUp = (e: MouseEvent) => {
+      if (down === null || e.button !== down) return;
+      down = null;
+      // Windows fires the press's context menu after the release: a held push-to-talk still owes it.
+      menu.released(performance.now());
+      control.released(performance.now());
+      clearHold();
+      // Push-to-talk: the release sends what was said.
+      if (rightButton.current.release(performance.now()) === "send") sendListening();
+    };
+    // The window lost the press (another app took focus): push-to-talk stops and keeps the words, unsent.
+    const onBlur = () => {
+      if (down === null) return;
+      down = null;
+      clearHold();
+      if (rightButton.current.release(performance.now()) === "send") listening.current?.stop();
+    };
+    const onContext = (e: MouseEvent) => {
+      // The menu that follows a press the assistant took (macOS fires it on the press, Windows on the release).
+      if (menu.menu(performance.now())) { e.preventDefault(); restore(); return; }
+      // A menu with no press before it (the keyboard's menu key, or one a script sends) is a quick right-click on its target.
+      if (!ours(e, 2)) return;
+      e.preventDefault();
+      const t = e.target instanceof Element ? e.target : null;
+      const r = t?.getBoundingClientRect();
+      const point = e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : r ? { x: r.left + 8, y: r.top + 8 } : { x: 120, y: 120 };
+      act(point, selectedText());
+      rightButton.current.release(performance.now());
+      clearHold();
+    };
+    window.addEventListener("pointerdown", onPointer, { capture: true, passive: true });
+    window.addEventListener("mousedown", onDown, { capture: true });
+    window.addEventListener("mouseup", onUp, { capture: true });
+    for (const ev of ["pointerup", "mouseup", "click"] as const) window.addEventListener(ev, swallowControl, { capture: true });
+    window.addEventListener("blur", onBlur);
     document.addEventListener("contextmenu", onContext);
     return () => {
-      window.removeEventListener("mousedown", onPress, { capture: true });
+      clearHold();
+      window.removeEventListener("pointerdown", onPointer, { capture: true });
+      window.removeEventListener("mousedown", onDown, { capture: true });
+      window.removeEventListener("mouseup", onUp, { capture: true });
+      for (const ev of ["pointerup", "mouseup", "click"] as const) window.removeEventListener(ev, swallowControl, { capture: true });
+      window.removeEventListener("blur", onBlur);
       document.removeEventListener("contextmenu", onContext);
     };
   }, [closeAll, openComposer]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // While agent mode is on: the thing under the cursor is outlined, and a left click asks about it (the composer opens
+  // about what was clicked) instead of reaching the page. The assistant's own surfaces and the agent panel keep their
+  // clicks, and so does a click with a modifier or one the keyboard made (Enter or Space on a focused control).
+  useEffect(() => {
+    if (!agentMode) return;
+    let raf = 0;
+    let at = lastPointer();
+    const look = () => {
+      raf = 0;
+      if (!at) return;
+      const top = document.elementFromPoint(at.x, at.y);
+      const el = !top || top.closest(OWN) || top.closest(PANEL_SURFACES) ? null : thingAt(at.x, at.y, routeNow());
+      setOutlined((cur) => (cur === el ? cur : el));
+    };
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType === "touch") return;
+      at = { x: e.clientX, y: e.clientY };
+      if (!raf) raf = requestAnimationFrame(look);
+    };
+    const mac = isMacPlatform(navigator as Navigator & { userAgentData?: { platform?: string } });
+    const takes = (e: MouseEvent): boolean => {
+      if (e.type === "click" && e.detail === 0) return false;
+      const t = e.target instanceof Element ? e.target : null;
+      return agentModeTakesClick({
+        button: e.button, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, altKey: e.altKey, trusted: e.isTrusted, mac,
+        inOwnUi: !!t?.closest("[data-assist-ui]"), inPanel: !!t?.closest(PANEL_SURFACES), onLink: !!t?.closest("a[href]"),
+      });
+    };
+    // Where the press went down and the selection it found, so a drag (a text selection) is told from a click.
+    let press: { x: number; y: number; selection: string } | null = null;
+    const block = (e: MouseEvent) => {
+      if (!takes(e)) return;
+      e.stopPropagation();
+      if (e.type === "pointerdown") press = { x: e.clientX, y: e.clientY, selection: window.getSelection?.()?.toString() ?? "" };
+      // The press keeps its default on text, so a drag selects it (and Cmd+C copies); on a control or a link it is
+      // cancelled, so nothing takes focus, starts a drag or acts.
+      const t = e.target instanceof Element ? e.target : null;
+      if ((e.type === "pointerdown" || e.type === "mousedown") && !t?.closest(PRESS_KEEPS_NO_DEFAULT)) return;
+      e.preventDefault();
+    };
+    const onClick = (e: MouseEvent) => {
+      if (!takes(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const point = { x: e.clientX, y: e.clientY };
+      const sel = window.getSelection?.();
+      const made = !!sel && !sel.isCollapsed && sel.toString() !== (press?.selection ?? "");
+      const from = press;
+      press = null;
+      if (agentClickWasDrag(from, point, made)) return;
+      openComposer(point, agentStart(point, routeNow()), { agent: true, returnTo: focusedNow() });
+    };
+    const blocked = ["pointerdown", "mousedown", "pointerup", "mouseup", "dblclick", "auxclick"] as const;
+    look();
+    window.addEventListener("pointermove", onMove, { capture: true, passive: true });
+    for (const ev of blocked) window.addEventListener(ev, block, { capture: true });
+    window.addEventListener("click", onClick, { capture: true });
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("pointermove", onMove, { capture: true });
+      for (const ev of blocked) window.removeEventListener(ev, block, { capture: true });
+      window.removeEventListener("click", onClick, { capture: true });
+      setOutlined(null);
+    };
+  }, [agentMode, openComposer]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // During a replay, the person's own input outside the card hands them the screen (the scenes go on as captions until
   // Resume); every input counts toward the idle time a live replay waits for. Escape and the hotkey have their own
@@ -1180,16 +1431,15 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
   const finalT = exchange && !exchange.chatId && assistT && isTerminal(assistT.run.status) && assistT.run.terminalReason !== "HANDED_OFF" ? assistT : null;
   const view: CardView = !exchange ? "working"
     : exchange.lane === "replay" ? "replay"
-    : exchange.filed ? "pointer"
-    : exchange.pick ? "pick"
+    : exchange.summary ? "notice"
     : exchange.error ? "error"
     : exchange.lane === "task" ? "task"
     : exchange.stop === "stopped" || finalT?.run.status === "cancelled" ? "stopped"
     : finalT && finalT.run.status !== "done" && finalT.run.status !== "waiting" ? "failed"
-    : finalT && exchange.shape === "short" ? "short"
-    : finalT && exchange.shape === "long" ? "pointer"
+    : finalT && exchange.shape ? "answer"
     : "working";
-  live.current = { phase, menu, walk, pointer, tourActive: tour.active, answered: phase === "card" && (view === "short" || view === "pointer" || view === "stopped" || view === "failed") };
+  const answered = phase === "card" && (view === "answer" || view === "notice" || view === "stopped" || view === "failed");
+  live.current = { phase, walk, pointer, tourActive: tour.active, answered };
   // The working card's Stop goes with the Working block when the turn stops or its answer arrives: focus that fell to
   // the page body with it moves to the reply field the new view shows, or to the card.
   const viewSeen = useRef(view);
@@ -1205,22 +1455,8 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     });
     return () => cancelAnimationFrame(r);
   }, [view, phase]);
-  // A long answer's pointer closes after 5 s; a task's line after 3 s; neither while Weft is speaking (the countdown
-  // starts once speech ends, so the lead sentence and "The rest is in the panel." are heard whole). Focus still in the
-  // card goes back to where it was (closeAll leaves focus the person moved, or that moved to the panel, alone). A task
-  // that settled waiting on its cards while its line showed gets the pointer with the count next.
-  useEffect(() => {
-    const ms = phase === "card" ? autoCloseMs(view, talking) : null;
-    if (ms === null) return;
-    const t = setTimeout(() => {
-      const later = filedLater.current;
-      const e = exRef.current;
-      if (view === "task" && later && e?.chatId === later.runId) { filedLater.current = null; setExchange((x) => (x && x.id === e.id ? { ...x, filed: later.n } : x)); return; }
-      closeAll(true);
-    }, ms);
-    return () => clearTimeout(t);
-  }, [phase, view, talking, exchange?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  // A press outside the card closes a finished answer, its pointer, a choice or a note (never a turn still working).
+  // A press outside the card closes a finished answer or a note (never a turn still working). In agent mode a left
+  // click asks about what it clicked instead, which opens a new composer there.
   const outsideCloses = phase === "card" && view !== "working" && view !== "replay" && !walk;
   useEffect(() => {
     if (!outsideCloses) return;
@@ -1243,149 +1479,119 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
   // The ringed target, followed each frame: after a scroll or a resize the card is placed clear of where it is now.
   const avoid: Rect | null = useTrackedRect(pointer?.target ?? taskView.point?.el ?? taskView.rings[0] ?? null);
   const agentPage = pathname === AGENT_PAGE;
-  const filedCount = exchange?.filed ?? filedPending(finalT);
-  const status = view === "working" ? `${C.srAsked(exchange?.question ?? "")} ${ASSIST_COPY.working}` : view === "short" && !voiceOn ? answerPlain(finalT?.run.summary ?? "")
-    : view === "pointer" ? (filedCount > 0 ? pointerLine({ cards: filedCount, placement: "panel", agentPage }) : pointerStatus({ focusMoved: !!exchange?.focusWasHere && exchange.placement === "panel", agentPage }))
-    : view === "task" ? (agentPage ? C.workingBelow : C.working) : view === "stopped" ? C.stopped : "";
-  /** "Read it": the panel opens on the turn and focus moves to its heading (on the Agent page, the page's feed does). */
-  const readIt = () => {
+  /** The dialogue's summary: the run's own (its brief, else its answer's opening), or the notice's, or the task's line with its question. */
+  const summary = view === "answer" && finalT ? dialogueLine(finalT) ?? M.noWords
+    : view === "notice" ? exchange?.summary ?? ""
+    : view === "task" ? M.working(exchange?.question ?? "")
+    : "";
+  const status = view === "working" ? `${C.srAsked(exchange?.question ?? "")} ${ASSIST_COPY.working}`
+    : (view === "answer" && !voiceOn) || view === "notice" || view === "task" ? summary
+    : view === "stopped" ? C.stopped : "";
+  /** "View more details": the panel opens on the turn (only on this click) and focus moves to its heading; on the Agent page, the page's feed does. */
+  const viewDetails = () => {
     const e = exRef.current;
-    const runId = e?.filed ? e.chatId : finalT?.run.id;
-    if (!e || !runId) return;
+    const runId = e?.detailsRun ?? (e?.lane === "task" || e?.lane === "replay" ? e.chatId : null) ?? finalT?.run.id ?? null;
     const a = agentRef.current;
     if (!onAgentPage() && !a.open) a.setOpen(true, { auto: true });
-    a.requestFocus(runId, true);
-    returnFocus.current = null;
-    closeAll(false);
-  };
-  /** "More in the panel": the short answer moves to the panel, which opens on it. */
-  const moreInPanel = () => {
-    const runId = finalT?.run.id;
-    if (!runId) return;
-    const a = agentRef.current;
-    a.setShape(runId, "long");
-    if (!onAgentPage() && !a.open) a.setOpen(true, { auto: true });
-    a.requestFocus(runId, true);
+    if (runId) a.requestFocus(runId, true);
     returnFocus.current = null;
     closeAll(false);
   };
   const replyThread = exchange?.threadId || undefined;
+  const working = phase === "card" && (view === "working" || (view === "task" && !exchange?.summary));
+  const cue = agentCue({ agentMode, listening: listenKind, thinking: working });
 
   return (
     <InLayer host={host}>
+      {/* Agent mode: the agent cursor's rules, the outline on the thing under it, the cue beside it, and what a screen reader hears. */}
+      {docked ? null : <AgentCursor />}
+      {agentMode ? <AgentOutline target={outlined} /> : null}
+      <AgentCueNearCursor cue={cue} level={level} />
+      {/* A polite live region (not a status role: the page's own status lines stay the only ones a page has). */}
+      <p aria-live="polite" data-assist-ui="" className="sr-only">{modeSaid}</p>
       {/* The replay's ring set on the page (pointer events off; it covers nothing a person could click). */}
       {exchange?.lane === "replay" ? taskView.rings.map((el, i) => <TourRing key={`${i}:${taskView.scene?.key ?? taskView.beat?.kind ?? ""}`} target={el} found secondary={[]} />) : null}
       {exchange?.lane === "replay" && taskView.point ? <AssistPointer key={`task:${taskView.beat?.kind === "card" ? taskView.beat.id : ""}`} target={taskView.point.el} label={taskView.point.label} from={pointerFrom()} /> : null}
-      {/* Docked on a phone, the icon would sit over the right-hand button of what fills the screen there (the agent's
-          Send, a drawer's Submit): it steps aside whenever one is open. */}
-      <CursorIcon hidden={iconHidden({ on: iconOn, tour: tour.active, busy: phase !== "idle" || !!walk || !!menu, docked, agentComposer: pathname === AGENT_PAGE || agent.open, layer: host !== null })} docked={docked}
-        onOpen={(p, el) => {
-          if (!docked) { openComposer(p, captureStart(lastPointer(), routeNow())); return; }
-          // A phone's keyboard opens only for a focus made inside the tap itself (iOS Safari): the composer is
-          // rendered now, and its field focused before the tap's handler returns.
-          flushSync(() => openComposer(p, captureStart(lastPointer(), routeNow()), { returnTo: el }));
-          document.querySelector<HTMLTextAreaElement>(`[data-testid="${ASSIST_TID.input}"]`)?.focus({ preventScroll: true });
-        }} />
-      {menu ? (
-        <WeftMenu at={menu.at} canCopy={!!menu.copy.trim()}
-          onCopy={() => { const c = menu.copy; closeMenu(); void navigator.clipboard?.writeText(c).catch(() => undefined); }}
-          onAsk={() => openComposer(menu.at, menu.start, { returnTo: menu.returnTo })}
-          onClose={closeMenu} />
+      {/* A phone has no right button: its way in is the icon docked in the corner (nothing follows a mouse pointer). Docked,
+          it would sit over the right-hand button of what fills the screen there (the agent's Send, a drawer's Submit):
+          it steps aside whenever one is open. */}
+      {docked ? (
+        <CursorIcon hidden={iconHidden({ on: iconOn, tour: tour.active, busy: phase !== "idle" || !!walk, docked, agentComposer: pathname === AGENT_PAGE || agent.open, layer: host !== null })} docked
+          onOpen={(p, el) => {
+            // A phone's keyboard opens only for a focus made inside the tap itself (iOS Safari): the composer is
+            // rendered now, and its field focused before the tap's handler returns.
+            flushSync(() => openComposer(p, captureStart(lastPointer(), routeNow()), { returnTo: el }));
+            document.querySelector<HTMLTextAreaElement>(`[data-testid="${ASSIST_TID.input}"]`)?.focus({ preventScroll: true });
+          }} />
       ) : null}
       {phase === "composer" ? (
-        <Composer at={at} sheet={sheet} about={about} onClearAbout={() => { setAbout(null); startRef.current = { ...startRef.current, under: null }; }}
-          text={text} setText={setText} voice={voice} voiceNote={voiceNote} edited={edited} onEdit={editLive}
+        <Composer at={at} sheet={sheet} about={about} onClearAbout={() => { setAbout(null); const s = startRef.current; startRef.current = { ...s, under: null, thing: null, focus: s.thing && s.focus === s.thing.el ? null : s.focus }; }}
+          text={text} setText={setText} voice={voice} voiceNote={voiceNote} edited={edited} onEdit={editLive} kind={listenKind}
           replying={replying} onClearReply={() => setReplying(false)}
           continues={continuing && !replying ? agent.conversationTitle || null : null} onNewConversation={() => setContinuing(false)}
-          onSubmit={() => { if (listening.current) { listening.current.stop(); return; } void ask(text); }} onClose={() => closeAll()}
+          onSubmit={() => { if (listening.current) { sendListening(); return; } void ask(text, { spoken: spokenIfKept(text) }); }} onClose={() => closeAll()}
           tail={tail} level={level}
-          onTypeInstead={() => { listening.current?.cancel(); listening.current = null; setVoice("idle"); setTail(""); setEdited(true); }}
-          onMic={() => (listening.current ? listening.current.stop() : startListening())} />
+          onTypeInstead={() => { listening.current?.cancel(); listening.current = null; setListenKind(null); setVoice("idle"); setTail(""); setEdited(true); }}
+          onMic={() => (listening.current ? sendListening() : startListening())} />
       ) : null}
       {phase === "card" && exchange && !(walk && finalT) ? (
-        <FloatingCard at={at} avoid={avoid} sheet={sheet} testId={ASSIST_TID.popover} label={view === "replay" ? TASK_COPY.label : C.label} focusKey={exchange.filed ? undefined : exchange.id}
+        <FloatingCard at={at} avoid={avoid} sheet={sheet} testId={ASSIST_TID.popover} label={view === "replay" ? TASK_COPY.label : C.label} focusKey={exchange.id}
           handlers={view === "replay" ? {
             onPointerMove: (e) => { hover.current = holdOn(hover.current, { type: "pointermove", trusted: e.isTrusted, touch: e.pointerType === "touch" }); },
             onPointerLeave: () => { hover.current = holdOn(hover.current, { type: "pointerleave" }); },
           } : undefined}>
-          {/* One polite status region: what was asked, Working, then the short answer (when voice is off) or where the long one is. */}
+          {/* One polite status region: what was asked, Working, then the summary (when voice is off). */}
           <p role="status" data-testid={ASSIST_TID.pointed} className="sr-only">{said || status}</p>
-          {view === "pointer" ? (
-            <div data-testid={ASSIST_TID.panelPointer} className="flex items-center gap-2 px-3 py-2.5">
-              <Sparkles className="size-3.5 shrink-0 text-[var(--accent-9)]" aria-hidden />
-              <span className="min-w-0 flex-1 text-[13px] text-gray-12">{pointerLine({ cards: filedCount, placement: exchange.placement ?? "panel", agentPage })}</span>
-              <button type="button" data-testid={ASSIST_TID.readIt} onClick={readIt} className="inline-flex h-7 shrink-0 items-center rounded-md bg-gray-12 px-2 text-1 font-medium text-white hover:bg-gray-11">{exchange.placement === "offer" ? C.openPanel : C.readIt}</button>
-              <button type="button" data-testid={ASSIST_TID.close} aria-label={ASSIST_COPY.close} onClick={() => closeAll()} className="grid size-6 place-items-center rounded-md text-gray-10 hover:bg-gray-3 hover:text-foreground"><X className="size-3.5" /></button>
-            </div>
-          ) : view === "task" ? (
-            <div data-testid={ASSIST_TID.progress} className="flex items-center gap-2 px-3 py-2.5">
-              <Sparkles className="size-3.5 shrink-0 text-[var(--accent-9)]" aria-hidden />
-              <span className="min-w-0 flex-1 text-[13px] text-gray-12">{agentPage ? C.workingBelow : C.working}</span>
-              <button type="button" data-testid={ASSIST_TID.close} aria-label={ASSIST_COPY.close} onClick={() => closeAll()} className="grid size-6 place-items-center rounded-md text-gray-10 hover:bg-gray-3 hover:text-foreground"><X className="size-3.5" /></button>
-            </div>
-          ) : (
-            <>
-              <div className="flex items-center gap-1.5 border-b border-[var(--app-border)] px-3 py-2">
-                <Sparkles className="size-3.5 shrink-0 text-[var(--accent-9)]" aria-hidden />
-                <span className="line-clamp-2 min-w-0 flex-1 text-1 text-gray-11" title={exchange.question}>&ldquo;{exchange.question}&rdquo;</span>
-                <button type="button" data-testid={ASSIST_TID.voiceOut} aria-pressed={voiceOn} aria-label={ASSIST_COPY.voiceOn} title={voiceOn ? ASSIST_COPY.voiceOn : ASSIST_COPY.voiceOff}
-                  onClick={() => { const on = !voiceOn; setAssistPref("voice", on); if (on) primeVoice(); else quiet(); }}
-                  className={cn("grid size-6 place-items-center rounded-md text-gray-10 hover:bg-gray-3 hover:text-foreground", voiceOn && "text-[var(--accent-11)]")}>
-                  {voiceOn ? <Volume2 className="size-3.5" /> : <VolumeX className="size-3.5" />}
-                </button>
-                {voiceOn ? (
-                  <button type="button" data-testid={ASSIST_TID.keepListening} aria-pressed={keepListening} aria-label={C.keepListening} title={keepListening ? C.keepListeningOn : C.keepListening}
-                    onClick={() => setAssistPref("keepListening", !keepListening)}
-                    className={cn("grid size-6 place-items-center rounded-md text-gray-10 hover:bg-gray-3 hover:text-foreground", keepListening && "text-[var(--accent-11)]")}>
-                    {keepListening ? <Ear className="size-3.5" /> : <EarOff className="size-3.5" />}
-                  </button>
-                ) : null}
-                <button type="button" data-testid={ASSIST_TID.close} aria-label={ASSIST_COPY.close} onClick={() => closeAll()} className="grid size-6 place-items-center rounded-md text-gray-10 hover:bg-gray-3 hover:text-foreground"><X className="size-3.5" /></button>
+          <div className="flex items-center gap-1.5 border-b border-[var(--app-border)] px-3 py-2">
+            <Sparkles className="size-3.5 shrink-0 text-agent" aria-hidden />
+            <span className="line-clamp-2 min-w-0 flex-1 text-1 text-gray-11" title={exchange.question}>{exchange.question ? <>&ldquo;{exchange.question}&rdquo;</> : C.label}</span>
+            <button type="button" data-testid={ASSIST_TID.voiceOut} aria-pressed={voiceOn} aria-label={ASSIST_COPY.voiceOn} title={voiceOn ? ASSIST_COPY.voiceOn : ASSIST_COPY.voiceOff}
+              onClick={() => { const on = !voiceOn; setAssistPref("voice", on); if (on) primeVoice(); else quiet(); }}
+              className={cn("grid size-6 place-items-center rounded-md text-gray-10 hover:bg-gray-3 hover:text-foreground", voiceOn && "text-[var(--accent-11)]")}>
+              {voiceOn ? <Volume2 className="size-3.5" /> : <VolumeX className="size-3.5" />}
+            </button>
+            {voiceOn ? (
+              <button type="button" data-testid={ASSIST_TID.keepListening} aria-pressed={keepListening} aria-label={C.keepListening} title={keepListening ? C.keepListeningOn : C.keepListening}
+                onClick={() => setAssistPref("keepListening", !keepListening)}
+                className={cn("grid size-6 place-items-center rounded-md text-gray-10 hover:bg-gray-3 hover:text-foreground", keepListening && "text-[var(--accent-11)]")}>
+                {keepListening ? <Ear className="size-3.5" /> : <EarOff className="size-3.5" />}
+              </button>
+            ) : null}
+            <button type="button" data-testid={ASSIST_TID.close} aria-label={ASSIST_COPY.close} onClick={() => closeAll()} className="grid size-6 place-items-center rounded-md text-gray-10 hover:bg-gray-3 hover:text-foreground"><X className="size-3.5" /></button>
+          </div>
+          <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3 py-2.5">
+            {view === "error" || view === "failed" ? (
+              <div role="alert" className="flex items-center gap-2 text-1 text-red-11">
+                {/* The spec's line (or one the person can act on); the error's own tag and message are in the tooltip. */}
+                <span className="min-w-0 flex-1" title={view === "error" ? exchange.error ?? undefined : undefined}>{view === "error" ? exchange.errorLine ?? C.runFailed : C.runFailed}</span>
+                <button type="button" data-testid={ASSIST_TID.retry} onClick={() => void ask(exchange.question, { threadId: exchange.threadId || undefined })} className="font-medium underline">{C.retry}</button>
               </div>
-              <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3 py-2.5">
-                {view === "error" || view === "failed" ? (
-                  <div role="alert" className="flex items-center gap-2 text-1 text-red-11">
-                    {/* The spec's line (or one the person can act on); the error's own tag and message are in the tooltip. */}
-                    <span className="min-w-0 flex-1" title={view === "error" ? exchange.error ?? undefined : undefined}>{view === "error" ? exchange.errorLine ?? C.runFailed : C.runFailed}</span>
-                    <button type="button" data-testid={ASSIST_TID.retry} onClick={() => void ask(exchange.question, { threadId: exchange.threadId || undefined })} className="font-medium underline">{C.retry}</button>
-                  </div>
-                ) : null}
-                {view === "stopped" ? <p className="text-1 text-gray-11">{C.stopped}</p> : null}
-                {view === "working" ? (
-                  <Working watch={exchange.assist} ear={earOpen} stop={exchange.stop} onStop={stopTurn} />
-                ) : null}
-                {view === "pick" ? (
-                  <div className="flex flex-col gap-1.5" role="group" aria-label={ASSIST_COPY.choose}>
-                    <span className="text-1 text-gray-10">{ASSIST_COPY.choose}</span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {exchange.pick!.map((c) => <button key={c.id} type="button" data-testid={ASSIST_TID.chip} data-entity={c.id} onClick={() => { closeAll(true); playChip(c); }} className="rounded-full bg-gray-3 px-2.5 py-1 text-1 text-gray-12 hover:bg-gray-4">{chipText(c, pathname, chipLabel)}</button>)}
-                    </div>
-                  </div>
-                ) : null}
-                {view === "short" && finalT ? (
-                  <ShortAnswer trace={finalT} pathname={pathname} onChip={(c) => playChip(c)} onPlace={(p) => playPlace(p)} onMore={moreInPanel}
-                    onChoose={(o) => void ask(choiceText(o), { threadId: exchange.threadId, choice: true, under: { entity: o.id, kind: PREFIX_KIND[o.id.slice(0, 4)] ?? "record", label: o.label.slice(0, 120) } })} />
-                ) : null}
-                {view === "replay" ? (
-                  <TaskCard runId={exchange.chatId} trace={traceOf(exchange.chat)} status={exchange.chat?.run?.status} view={taskView} threadId={exchange.threadId} sheet={sheet} collapsed={replayFolded} onExpand={(open) => setReplayFolded(!open)}
-                    stop={exchange.stop} continueState="idle" onInbox={normalizePath(pathname) === "/app/inbox"} canProposeSetting={null} admin={admin} reducedMotion={reducedMotion()}
-                    onPause={() => presenter.current?.pause()} onResume={() => presenter.current?.resume()} onSkip={() => presenter.current?.skip()} onStop={() => closeAll()}
-                    onContinue={() => undefined} onReplay={() => { const sc = exchange.chat?.scenes ?? traceOf(exchange.chat)?.scenes ?? []; presenter.current?.replay(sc, lastSegment(sc)); }} onShowFinale={() => undefined} onChip={(c) => playChip(c)}
-                    onReply={() => openComposer(atRef.current, startRef.current)} />
-                ) : null}
-                {notes.length ? <ul role="status" className="flex flex-col gap-1">{notes.map((n) => <li key={n} data-testid={ASSIST_TID.note} className="text-1 text-amber-11">{n}</li>)}</ul> : null}
-                {speech ? <p data-testid={ASSIST_TID.voiceProgress} role="status" className="text-1 text-gray-10">{speech}</p> : null}
-              </div>
-              {view === "short" || view === "stopped" || view === "failed" ? (
-                <ReplyRow sheet={sheet} touch={docked || sheet} text={text} setText={(t) => { setText(t); setTail(""); }} tail={tail} voice={voice} talking={talking} title={agent.conversationTitle} follow={followUntil} now={now}
-                  edited={edited} onEdit={editLive} voiceNote={voiceNote}
-                  onSend={() => { if (listening.current) { listening.current.stop(); return; } void ask(text, { threadId: replyThread }); }}
-                  onMic={() => (listening.current ? listening.current.stop() : startListening())}
-                  onStopTalking={quiet} onStopListening={() => { listening.current?.cancel(); listening.current = null; setVoice("idle"); setFollowUntil("ended"); }}
-                  onNewConversation={() => { setExchange((x) => (x ? { ...x, threadId: "" } : x)); }} continuing={!!replyThread} />
-              ) : null}
-            </>
-          )}
+            ) : null}
+            {view === "stopped" ? <p className="text-1 text-gray-11">{C.stopped}</p> : null}
+            {view === "working" ? (
+              <Working watch={exchange.assist} ear={earOpen} stop={exchange.stop} onStop={stopTurn} />
+            ) : null}
+            {view === "answer" || view === "notice" || view === "task" ? (
+              <Dialogue summary={summary} runId={finalT?.run.id ?? exchange.detailsRun ?? exchange.chatId ?? null} status={finalT?.run.status ?? null} taint={view === "answer" && finalT ? finalT.run : null} onDetails={viewDetails} />
+            ) : null}
+            {view === "replay" ? (
+              <TaskCard runId={exchange.chatId} trace={traceOf(exchange.chat)} status={exchange.chat?.run?.status} view={taskView} threadId={exchange.threadId} sheet={sheet} collapsed={replayFolded} onExpand={(open) => setReplayFolded(!open)}
+                stop={exchange.stop} continueState="idle" onInbox={normalizePath(pathname) === "/app/inbox"} canProposeSetting={null} admin={admin} reducedMotion={reducedMotion()}
+                onPause={() => presenter.current?.pause()} onResume={() => presenter.current?.resume()} onSkip={() => presenter.current?.skip()} onStop={() => closeAll()}
+                onContinue={() => undefined} onReplay={() => { const sc = exchange.chat?.scenes ?? traceOf(exchange.chat)?.scenes ?? []; presenter.current?.replay(sc, lastSegment(sc)); }} onShowFinale={() => undefined} onChip={(c) => playChip(c)}
+                onReply={() => openComposer(atRef.current, startRef.current)} atCursor onDetails={viewDetails} />
+            ) : null}
+            {notes.length ? <ul role="status" className="flex flex-col gap-1">{notes.map((n) => <li key={n} data-testid={ASSIST_TID.note} className="text-1 text-amber-11">{n}</li>)}</ul> : null}
+            {speech ? <p data-testid={ASSIST_TID.voiceProgress} role="status" className="text-1 text-gray-10">{speech}</p> : null}
+          </div>
+          {view === "answer" || view === "notice" || view === "stopped" || view === "failed" ? (
+            <ReplyRow sheet={sheet} touch={docked || sheet} text={text} setText={(t) => { setText(t); setTail(""); }} tail={tail} voice={voice} talking={talking} title={agent.conversationTitle} follow={followUntil} now={now}
+              edited={edited} onEdit={editLive} voiceNote={voiceNote}
+              onSend={() => { if (listening.current) { sendListening(); return; } void ask(text, { threadId: replyThread, spoken: spokenIfKept(text) }); }}
+              onMic={() => (listening.current ? sendListening() : startListening())}
+              onStopTalking={quiet} onStopListening={() => { listening.current?.cancel(); listening.current = null; setListenKind(null); setVoice("idle"); setFollowUntil("ended"); }}
+              onNewConversation={() => { setExchange((x) => (x ? { ...x, threadId: "" } : x)); }} continuing={!!replyThread} />
+          ) : null}
         </FloatingCard>
       ) : null}
       {pointer ? <AssistPointer key={pointer.key} target={pointer.target} label={pointer.label} from={pointer.from} onArrived={() => { setSaid(pointer.label); pointer.done(); }} /> : null}
@@ -1394,7 +1600,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
   );
 }
 
-type CardView = "working" | "short" | "pointer" | "task" | "stopped" | "failed" | "error" | "pick" | "replay";
+type CardView = "working" | "answer" | "notice" | "task" | "stopped" | "failed" | "error" | "replay";
 
 /** A note under the composer (no voice here, the microphone refused, nothing heard), numbered per time it is set. */
 export interface VoiceNote { text: string; n: number }
@@ -1416,29 +1622,35 @@ function Working({ watch, ear, stop, onStop }: { watch: RunWatch | null; ear: bo
   );
 }
 
-/** A short answer at the pointer: its words and citations, at most one "Show me" chip (or "Take me there"), a choice, and "More in the panel". */
-function ShortAnswer({ trace, pathname, onChip, onPlace, onMore, onChoose }: { trace: AssistTrace; pathname: string; onChip: (c: ClosingChip) => void; onPlace: (p: AssistPlace) => void; onMore: () => void; onChoose: (o: ClosingChip) => void }) {
-  const run = trace.run;
-  const closing = trace.closing ?? null;
-  const chips = chipsFor(closing?.chips, "cursor");
-  const place = chips.length ? null : closing?.place ?? null;
+/**
+ * The answer at the cursor (agent mode, feature 1): its summary, three to four lines at most, that always says what it
+ * is about (the run's brief, never "go to the panel" alone), and "View more details", which opens the panel on the
+ * full answer. No buttons that act: Show me, Take me there, choices and approval cards are the panel's. With
+ * untrusted-content flagging on (archived, off by default), a tainted answer keeps its caution line.
+ */
+export function Dialogue({ summary, runId, status, taint, onDetails }: { summary: string; runId: string | null; status: string | null; taint: { tainted?: boolean | null; taintedBy?: string | null } | null; onDetails: () => void }) {
+  const flag = useUntrustedFlagging();
+  const ref = useRef<HTMLParagraphElement | null>(null);
+  const [shown, setShown] = useState(summary);
+  // Four lines at the dialogue's own width: whole sentences that fit (fitDialogue), measured on a hidden copy of the
+  // line before paint, so the clamp never cuts a sentence mid-way. The clamp stays as the last guard.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el?.parentElement || !el.clientWidth) { setShown(summary); return; }
+    const probe = el.cloneNode(false) as HTMLElement;
+    probe.removeAttribute("data-testid");
+    probe.setAttribute("aria-hidden", "true");
+    probe.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;width:${el.clientWidth}px`;
+    el.parentElement.appendChild(probe);
+    const fits = (s: string) => { probe.textContent = s; return probe.scrollHeight <= probe.clientHeight + 1; };
+    setShown(fitDialogue(summary, fits));
+    probe.remove();
+  }, [summary]);
   return (
-    <div className="flex flex-col gap-2.5" data-run-id={run.id} data-status={run.status}>
-      {run.tainted ? <p className="flex items-start gap-1.5 rounded-lg bg-amber-3 px-2 py-1.5 text-1 text-amber-11"><span title={run.taintedBy ?? undefined}>This answer read untrusted content: {taintText(run.taintedBy)}.</span></p> : null}
-      {run.summary ? <AnswerView text={run.summary} runId={run.id} testId={ASSIST_TID.answer} untrusted={!!run.tainted} /> : null}
-      {closing?.choose ? (
-        <div className="flex flex-col gap-1.5" role="group" aria-label={ASSIST_COPY.choose}>
-          <span className="text-1 text-gray-10">{ASSIST_COPY.choose}</span>
-          <div className="flex flex-wrap gap-1.5">
-            {closing.choose.options.map((o) => <button key={o.id} type="button" data-testid={ASSIST_TID.choice} data-entity={o.id} onClick={() => onChoose(o)} className="rounded-full px-2.5 py-1 text-1 text-gray-12 shadow-[var(--shadow-border)] hover:bg-gray-2">{o.label}</button>)}
-          </div>
-        </div>
-      ) : null}
-      <div className="flex flex-wrap items-center gap-1.5">
-        {chips.map((c) => <button key={c.id} type="button" data-testid={ASSIST_TID.chip} data-entity={c.id} onClick={() => onChip(c)} className="rounded-full bg-gray-3 px-2.5 py-1 text-1 text-gray-12 hover:bg-gray-4">{chipText(c, pathname, chipLabel)}</button>)}
-        {place ? <button type="button" data-testid={ASSIST_TID.place} data-route={place.route} onClick={() => onPlace(place)} className="inline-flex items-center gap-1 rounded-full bg-gray-3 px-2.5 py-1 text-1 text-gray-12 hover:bg-gray-4"><MapPin className="size-3" aria-hidden />{C.takeMeThere}</button> : null}
-        <button type="button" data-testid={ASSIST_TID.toPanel} onClick={onMore} className="inline-flex h-7 items-center rounded-md px-1.5 text-1 text-gray-10 hover:bg-gray-2 hover:text-foreground">{C.morePanel}</button>
-      </div>
+    <div className="flex flex-col gap-2" data-run-id={runId ?? undefined} data-status={status ?? undefined}>
+      {taint && shownTaint(flag, taint.taintedBy ?? null, !!taint.tainted) ? <p className="flex items-start gap-1.5 rounded-lg bg-amber-3 px-2 py-1.5 text-1 text-amber-11"><span title={taint.taintedBy ?? undefined}>This answer read untrusted content: {taintText(taint.taintedBy ?? null)}.</span></p> : null}
+      <p ref={ref} data-testid={AGENT_MODE_TID.summary} className="line-clamp-4 text-2 leading-[22px] break-words text-gray-12 motion-safe:animate-fade-in">{shown}</p>
+      <button type="button" data-testid={AGENT_MODE_TID.details} onClick={onDetails} className="w-fit rounded-md text-1 font-medium text-gray-11 underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-[var(--blue-9)]">{M.viewDetails}</button>
     </div>
   );
 }
@@ -1521,9 +1733,11 @@ function useShownNote(voiceNote: VoiceNote | null): string {
   return shown;
 }
 
-function Composer({ at, sheet, about, onClearAbout, replying, onClearReply, continues, onNewConversation, text, setText, tail, level, voice, voiceNote, edited, onEdit, onSubmit, onClose, onMic, onTypeInstead }: {
-  at: { x: number; y: number }; sheet: boolean; about: EntityRef | null; onClearAbout: () => void; replying: boolean; onClearReply: () => void; continues: string | null; onNewConversation: () => void;
+function Composer({ at, sheet, about, onClearAbout, replying, onClearReply, continues, onNewConversation, text, setText, tail, level, voice, voiceNote, edited, onEdit, kind, onSubmit, onClose, onMic, onTypeInstead }: {
+  at: { x: number; y: number }; sheet: boolean; about: AboutRef | null; onClearAbout: () => void; replying: boolean; onClearReply: () => void; continues: string | null; onNewConversation: () => void;
   text: string; setText: (t: string) => void; tail: string; level: number | null; voice: "idle" | "listening" | "transcribing"; voiceNote: VoiceNote | null; edited: boolean; onEdit: () => void;
+  /** Which listening is on: push-to-talk and hands-free say how they send (a pause never does). */
+  kind: VoiceKind | null;
   onSubmit: () => void; onClose: () => void; onMic: () => void; onTypeInstead: () => void;
 }) {
   const input = useRef<HTMLTextAreaElement | null>(null);
@@ -1535,14 +1749,17 @@ function Composer({ at, sheet, about, onClearAbout, replying, onClearReply, cont
   // menu that was open as it opened holds focus inside itself until it is gone: focus comes back here then.
   useEffect(() => {
     const r = requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
-    const again = () => { const a = document.activeElement; if (input.current && (!a || a === document.body || a.closest("[role=menu]"))) input.current.focus({ preventScroll: true }); };
+    // A menu that closed as the composer opened gives focus back to its trigger a moment later: it comes back here too.
+    const again = () => { const a = document.activeElement; if (input.current && (!a || a === document.body || a.closest("[role=menu]") || a.getAttribute("aria-haspopup") === "menu")) input.current.focus({ preventScroll: true }); };
     const t = [setTimeout(again, 200), setTimeout(again, 450)];
     return () => { cancelAnimationFrame(r); t.forEach(clearTimeout); };
   }, []);
   const micMode = useVoiceInMode();
   const micTitle = useMicTitle(ASSIST_COPY.mic, micMode);
-  // Live words end on a pause; a recorded clip ends when the person sends it.
-  const words = listenCopy(micMode);
+  // Live words end on a pause; a recorded clip ends when the person sends it; push-to-talk and hands-free send when the
+  // person does (release; a double right-click or Enter).
+  const plain = listenCopy(micMode);
+  const words = kind === "hands-free" ? { placeholder: M.speakNow, hint: M.handsFree } : kind === "hold" ? { placeholder: M.speakNow, hint: M.holdHint } : plain;
   const aboutLabel = about ? about.label || about.kind.replaceAll("_", " ") : null;
   const hearing = voice === "listening";
   useLiveGrow(input, hearing, text, tail);
@@ -1570,7 +1787,7 @@ function Composer({ at, sheet, about, onClearAbout, replying, onClearReply, cont
           </span>
         ) : null}
         {aboutLabel ? (
-          <span className="inline-flex w-fit max-w-full items-center gap-1 rounded-md bg-gray-3 px-1.5 py-0.5 text-1 text-gray-11" data-entity={about!.entity}>
+          <span data-testid={ASSIST_TID.about} className="inline-flex w-fit max-w-full items-center gap-1 rounded-md bg-gray-3 px-1.5 py-0.5 text-1 text-gray-11" data-entity={about!.entity}>
             <span className="truncate">{ASSIST_COPY.aboutThis(aboutLabel)}</span>
             <button type="button" aria-label={ASSIST_COPY.clearAbout(aboutLabel)} title={ASSIST_COPY.clearAbout(aboutLabel)} onClick={() => { onClearAbout(); toField(); }} className="text-gray-10 hover:text-foreground"><X className="size-3" /></button>
           </span>
