@@ -158,6 +158,28 @@ describe("listen (live recognition, mocked)", () => {
     vi.stubGlobal("window", { SpeechRecognition: fakeRecognition((r) => r.onend?.()) });
     expect(await new Promise((resolve) => listen({ onPartial: () => undefined, onFinal: () => undefined, onError: resolve }, "live"))).toBe(VOICE_COPY.noSpeech);
   });
+  it("when the person ends the turn, a session the browser ends on its own (or its no-speech) starts again and keeps the words", async () => {
+    // Chrome ends a continuous session on its own after a silence; a pause never ends the turn (Nitish, 2026-10-27).
+    let starts = 0;
+    vi.stubGlobal("window", { SpeechRecognition: fakeRecognition((r) => {
+      starts += 1;
+      if (starts === 1) { r.onresult?.(result([["Who is out", true]])); r.onend?.(); return; }
+      if (starts === 2) { r.onerror?.({ error: "no-speech" }); r.onend?.(); return; }
+      if (starts === 3) r.onresult?.(result([["next month", true]]));
+    }) });
+    const partial: string[] = [];
+    let final: string | null = null;
+    const me = listen({ onPartial: (t) => partial.push(t), onFinal: (t) => { final = t; }, onError: (m) => { throw new Error(m); } }, "live", { pauseEnds: false, quietStopMs: 60_000, noSpeechMs: 60_000 });
+    await vi.waitFor(() => expect(partial.at(-1)).toBe("Who is out next month"));
+    expect(starts).toBe(3);
+    expect(final).toBeNull();
+    // The person sends: the turn ends with every word.
+    me.stop();
+    expect(final).toBe("Who is out next month");
+    // Without pauseEnds false the browser's end is the turn's end, as before.
+    vi.stubGlobal("window", { SpeechRecognition: fakeRecognition((r) => { r.onresult?.(result([["Where is the audit log?", true]])); r.onend?.(); }) });
+    expect(await new Promise((resolve, reject) => listen({ onPartial: () => undefined, onFinal: resolve, onError: reject }, "live"))).toBe("Where is the audit log?");
+  });
   it("says why voice is unavailable when the browser has none (here: it cannot record either)", async () => {
     expect(await new Promise((resolve) => listen({ onPartial: () => undefined, onFinal: () => undefined, onError: resolve }, "none"))).toBe(VOICE_COPY.noRecorder);
   });

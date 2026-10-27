@@ -68,10 +68,16 @@ async function fakeSpeech(page: Page, heard: string): Promise<void> {
       onerror: ((e: unknown) => void) | null = null;
       onend: (() => void) | null = null;
       private live = true;
+      private started = false;
+      // Like Chrome, it ends its session on its own a moment after the words; Weft starts it again until the person
+      // sends (a pause never ends a turn), and a session started again hears nothing new.
       start() {
+        const first = !this.started;
+        this.started = true;
+        this.live = true;
         const text = String(w.__assistHeard ?? "");
         const result = (t: string, isFinal: boolean) => Object.assign([{ transcript: t }], { isFinal });
-        setTimeout(() => { if (this.live) this.onresult?.({ resultIndex: 0, results: [result(text, true)] }); }, 200);
+        if (first) setTimeout(() => { if (this.live) this.onresult?.({ resultIndex: 0, results: [result(text, true)] }); }, 200);
         setTimeout(() => { if (this.live) { this.live = false; this.onend?.(); } }, 300);
       }
       stop() { if (this.live) { this.live = false; this.onend?.(); } }
@@ -261,6 +267,9 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
       const accepted = acceptedRun(page);
       const sent = page.waitForRequest((r) => r.method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname));
       await panel(page).getByTestId(CT.mic).click();
+      // A pause never sends: the person sends what they said (Nitish, 2026-10-27).
+      await expect(page.getByTestId(TID.agentComposer)).toHaveValue("Approve it");
+      await panel(page).getByTestId(TID.agentSend).click();
       const body = (await sent).postDataJSON() as { text: string; spoken?: boolean; source?: string };
       expect(body).toMatchObject({ text: "Approve it", spoken: true, source: "panel" });
       const refusal = await accepted;
@@ -323,13 +332,20 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
       await expect(page.getByTestId(A.popover)).toHaveCount(0);
     });
 
-    await test.step("the panel's microphone fills its composer with the same live words and sends at the end of the turn", async () => {
+    await test.step("the panel's microphone fills its composer with the same live words, waits through a pause, and sends when the person presses Send", async () => {
       const composer = page.getByTestId(TID.agentComposer);
-      const accepted = acceptedRun(page);
+      let posted = 0;
+      page.on("request", (r) => { if (r.method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname)) posted++; });
       await panel(page).getByTestId(CT.mic).click();
       await expect(panel(page).getByTestId(CT.mic)).toHaveAttribute("aria-pressed", "true");
       await expect(composer).toHaveValue("Where is the clock?");
       await expect(panel(page).getByTestId(A.liveWords).locator("[data-tentative]")).toHaveText("clock?");
+      // A pause never sends (Nitish, 2026-10-27): the words wait, still listening, until the person sends them.
+      await page.waitForTimeout(3_000);
+      expect(posted, "a pause sent nothing").toBe(0);
+      await expect(panel(page).getByTestId(CT.mic)).toHaveAttribute("aria-pressed", "true");
+      const accepted = acceptedRun(page);
+      await panel(page).getByTestId(TID.agentSend).click();
       const run = await accepted;
       expect(run.show).toBe("locate");
       await expect(lastTurn(page).getByTestId(TID.agentAnswer)).toContainText("The pill in the top bar holds the simulated clock");

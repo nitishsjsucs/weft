@@ -118,6 +118,8 @@ export function fallbackMode(error: string, hosted = HOSTED, recordable = browse
  * the person sends (stop), at `maxTurnMs`, or after `quietStopMs` of silence (null: never). A recorded clip has no
  * pause detection, so these change nothing for it but the words it keeps.
  */
+/** How many times one turn starts the browser's speech session again after the browser ended it on its own. */
+export const LIVE_RESTARTS = 60;
 export interface ListenOptions { noSpeechMs?: number | null; fallback?: boolean; pauseEnds?: boolean; quietStopMs?: number | null; maxTurnMs?: number }
 
 /**
@@ -157,22 +159,32 @@ export function listen(h: ListenHandlers, mode: VoiceInMode = browserVoiceInMode
     // Continuous, so the browser's own endpointer never ends the turn mid-sentence: Weft's silence timer does (900 ms
     // after the last words, 1.5 s after a trailing "and"), and the turn stops at 30 s, inside Chrome's own limit.
     r.lang = "en-US"; r.interimResults = true; r.continuous = true; r.maxAlternatives = 1;
+    /** Words from sessions the browser ended on its own (see `keepGoing`); `final` is this session's. */
+    let prior = "";
     let final = "";
     let latest = "";
     let done = false;
     let heard = false;
+    /** Weft asked the session to end (Stop, the person's send, a long quiet, the cap): the browser's end is the turn's. */
+    let ending = false;
+    let restarts = 0;
     let silence: ReturnType<typeof setTimeout> | undefined;
     const timers: ReturnType<typeof setTimeout>[] = [];
     const clear = () => { clearTimeout(silence); timers.forEach(clearTimeout); };
     const fail = (message: string) => { clear(); h.onState?.("idle"); h.onError(message); };
-    const endTurn = () => { try { r.stop(); } catch { /* ended */ } };
+    const endTurn = () => { ending = true; try { r.stop(); } catch { /* ended */ } };
+    const joined = (a: string, b: string) => `${a.trim()} ${b.trim()}`.trim();
+    // When the person ends the turn (pauseEnds false), the browser ending its session on its own (Chrome's continuous
+    // recognition still stops after a silence or a dropped connection, and says "no-speech") does not: the session
+    // starts again and the words so far are kept (Nitish, 2026-10-27: the person chooses when to stop transcribing).
+    const keepGoing = () => o.pauseEnds === false && !ending && !cancelled && restarts < LIVE_RESTARTS;
     r.onresult = (e) => {
       let interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const res = e.results[i]!;
         if (res.isFinal) final += res[0]!.transcript; else interim += res[0]!.transcript;
       }
-      const words = `${final}${interim}`.trim();
+      const words = joined(prior, `${final}${interim}`);
       latest = words;
       if (words && !heard) { heard = true; h.onSpeech?.(); }
       h.onPartial(words, interim.trim());
@@ -183,11 +195,13 @@ export function listen(h: ListenHandlers, mode: VoiceInMode = browserVoiceInMode
     };
     r.onerror = (e) => {
       if (done) return;
+      // Silence the browser gave up on: its end starts the session again (onend below).
+      if (e.error === "no-speech" && keepGoing()) return;
       done = true;
       clear();
       if (!SERVICE_ERRORS.has(e.error)) { fail(liveErrorMessage(e.error, browserEnv())); return; }
       // The service went away after some words were written down: they are the question, as when it ends.
-      if (final.trim()) { h.onState?.("idle"); h.onFinal(final.trim()); return; }
+      if (joined(prior, final)) { h.onState?.("idle"); h.onFinal(joined(prior, final)); return; }
       // Live words only (a window that opened without a press of the mic): no clip takes over.
       if (o.fallback === false) { fail(liveErrorMessage(e.error, browserEnv())); return; }
       // The service is the problem: a clip, once health has said whether the local route takes one.
@@ -204,7 +218,18 @@ export function listen(h: ListenHandlers, mode: VoiceInMode = browserVoiceInMode
     };
     // Stopped by the silence timer, the cap or Stop: the browser writes its last words down first; any it did not
     // finalize are still the question.
-    r.onend = () => { if (done) return; done = true; clear(); h.onState?.("idle"); const t = final.trim() || latest; if (t) h.onFinal(t); else h.onError(VOICE_COPY.noSpeech); };
+    r.onend = () => {
+      if (done) return;
+      if (keepGoing()) {
+        restarts += 1;
+        prior = joined(prior, final);
+        final = "";
+        try { r.start(); return; } catch { /* the browser will not start it again: the turn ends with what was heard */ }
+      }
+      done = true; clear(); h.onState?.("idle");
+      const t = joined(prior, final) || latest;
+      if (t) h.onFinal(t); else h.onError(VOICE_COPY.noSpeech);
+    };
     try { r.start(); h.onState?.("listening"); } catch { done = true; fail(VOICE_COPY.failed); }
     if (!done) {
       timers.push(setTimeout(endTurn, o.maxTurnMs ?? VOICE_IN_MAX_SECONDS * 1000));

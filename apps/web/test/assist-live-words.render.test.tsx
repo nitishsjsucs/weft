@@ -82,7 +82,7 @@ describe("the cursor and the panel use live words (source)", () => {
   });
   it("the follow-up window keeps its own 8 s clock (no 6 s no-speech) and counts speech that has no words yet", () => {
     expect(cursor).toMatch(/onSpeech: \(\) => \{ if \(mine\(\)\) heard = true; \}/);
-    expect(cursor).toMatch(/\}, mode, FOLLOW_WINDOW_LISTEN\);/);
+    expect(cursor).toContain("}, mode, { ...FOLLOW_WINDOW_LISTEN, pauseEnds: false, quietStopMs: UNTIL_SENT_LISTEN.quietStopMs });");
   });
   it("the 'say stop' ear opens only for a spoken question on live captions, and closes when the answer is in, before it is spoken", () => {
     expect(cursor).toMatch(/if \(spoken\) openEar\(exId\);/);

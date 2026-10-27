@@ -280,7 +280,7 @@ export const followWindowListens = (mode: string): boolean => mode === "local" |
  * ends it with Send.
  */
 export function listenCopy(mode: string): { placeholder: string; hint: string } {
-  return mode === "record" ? { placeholder: ASSIST_COPY.listening, hint: C.recordHint } : { placeholder: C.speakNow, hint: C.pauseHint };
+  return mode === "record" ? { placeholder: ASSIST_COPY.listening, hint: C.recordHint } : { placeholder: C.speakNow, hint: C.finishHint };
 }
 
 /**

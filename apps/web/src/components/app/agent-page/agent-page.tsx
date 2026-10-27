@@ -16,7 +16,7 @@
 // a back arrow.
 // The selection lives in the query (?thread=thr_... or ?run=run_...), so the same page works from the static export's
 // one prerendered file. Lists poll through useGet; runs stream through RunFeed's watchRun.
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { type MutableRefObject, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { useRouter } from "next/navigation";
 import { Archive, ArchiveRestore, ArrowLeft, ChevronDown, Info, MessageSquare, Mic, Minimize2, MoreHorizontal, Pencil, Repeat, Search, Square, SquarePen, Trash2 } from "lucide-react";
 import {
@@ -40,6 +40,7 @@ import { ComposerShell, SendStopButton } from "../agent/composer";
 import { useAgent } from "../agent-context";
 import { askedMeta, focusToPlay } from "../../assist/conversation-core";
 import { listen, useVoiceInMode, type Listening } from "../../assist/voice-in";
+import { UNTIL_SENT_LISTEN } from "../../assist/agent-mode-core";
 import { useMicTitle } from "../../assist/live-words";
 import { CONVERSATION_COPY } from "../../assist/copy";
 import { routineIdOf } from "../agent/follow";
@@ -358,10 +359,10 @@ function BackgroundView({ run }: { run: BgRow }) {
 
 /**
  * The composer's microphone on a local app (the hosted app has its own, DictateButton): the panel's voice in, with its
- * live words written into the field. The words stay there for Enter; speaking never sends on this page, and Escape
- * drops them.
+ * live words written into the field. The words stay there for Enter; speaking never sends on this page, a pause never
+ * stops it (the mic again does, Nitish 2026-10-27), Escape drops them, and sending stops it (`stopRef`).
  */
-function PageMic({ text, setText, onListening }: { text: string; setText: (fn: (cur: string) => string) => void; onListening?: (on: boolean) => void }) {
+function PageMic({ text, setText, onListening, stopRef }: { text: string; setText: (fn: (cur: string) => string) => void; onListening?: (on: boolean) => void; stopRef?: MutableRefObject<(() => void) | null> }) {
   const mode = useVoiceInMode();
   const title = useMicTitle(CONVERSATION_COPY.panelMic, mode);
   const listening = useRef<Listening | null>(null);
@@ -370,6 +371,12 @@ function PageMic({ text, setText, onListening }: { text: string; setText: (fn: (
   /** The field as it was when the mic was pressed: the live words go after it. */
   const base = useRef("");
   useEffect(() => () => { listening.current?.cancel(); listening.current = null; }, []);
+  // A send takes the field as it reads now: the mic stops, and no late word is added to the next message.
+  useEffect(() => {
+    if (!stopRef) return;
+    stopRef.current = () => { listening.current?.cancel(); listening.current = null; setOn(false); };
+    return () => { stopRef.current = null; };
+  }, [stopRef]);
   useEffect(() => { onListening?.(on); }, [on]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!on) return;
@@ -391,7 +398,7 @@ function PageMic({ text, setText, onListening }: { text: string; setText: (fn: (
       onFinal: (t) => { if (!mine()) return; listening.current = null; setText(() => appendDictation(base.current, t)); },
       onError: (m) => { if (!mine()) return; listening.current = null; setOn(false); setNote(m); },
       onState: (st) => { if (mine()) setOn(st !== "idle"); },
-    });
+    }, undefined, UNTIL_SENT_LISTEN);
     listening.current = me;
   };
   return (
@@ -415,6 +422,9 @@ function PageComposer({ fieldRef, text, setText, onSend, onStop, working, busy, 
   working: boolean; busy: boolean; placeholder: string; note: string | null; error: string | null; className?: string;
 }) {
   const [listening, setListening] = useState(false);
+  /** Sending stops the mic first, so the message is the field as it reads. */
+  const micStop = useRef<(() => void) | null>(null);
+  const sendNow = () => { micStop.current?.(); onSend(); };
   return (
     <div className={className} data-agent-page-composer="" data-listening={listening ? "" : undefined}>
       <ComposerShell
@@ -424,7 +434,7 @@ function PageComposer({ fieldRef, text, setText, onSend, onStop, working, busy, 
             data-testid={T.composer}
             value={text}
             onChange={(e) => { const v = e.target.value; setText(() => v); }}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (!working) onSend(); } }}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (!working) sendNow(); } }}
             rows={2}
             placeholder={placeholder}
             aria-label="Message the agent"
@@ -433,7 +443,7 @@ function PageComposer({ fieldRef, text, setText, onSend, onStop, working, busy, 
         )}
         start={(
           <>
-            {HOSTED ? <DictateButton onText={(t) => setText((cur) => appendDictation(cur, t))} /> : <PageMic text={text} setText={setText} onListening={setListening} />}
+            {HOSTED ? <DictateButton onText={(t) => setText((cur) => appendDictation(cur, t))} /> : <PageMic text={text} setText={setText} onListening={setListening} stopRef={micStop} />}
             {note ? (
               <Hint label={note}>
                 <span data-testid={T.composerNote} role="img" aria-label={note} tabIndex={0} className="inline-flex size-7 items-center justify-center rounded-md text-gray-10 outline-none hover:text-gray-12 focus-visible:ring-2 focus-visible:ring-[var(--blue-9)]">
@@ -443,7 +453,7 @@ function PageComposer({ fieldRef, text, setText, onSend, onStop, working, busy, 
             ) : null}
           </>
         )}
-        end={<SendStopButton stop={working} onStop={onStop} stopTestId={CHAT_TURN_TID.pageStop} sendTestId={T.send} onSend={onSend} disabled={busy || !text.trim()} />}
+        end={<SendStopButton stop={working} onStop={onStop} stopTestId={CHAT_TURN_TID.pageStop} sendTestId={T.send} onSend={sendNow} disabled={busy || !text.trim()} />}
       />
       {error ? <p role="alert" className="mt-1.5 text-1 text-red-11">{error}</p> : null}
     </div>

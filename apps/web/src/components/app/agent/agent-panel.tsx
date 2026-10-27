@@ -21,7 +21,8 @@ import { PanelStart } from "./panel-start";
 import { RunFeed, type TurnReport } from "./run-feed";
 import { QuestionBubble, TurnActions, TurnNote } from "./turn";
 import { ComposerShell, SendStopButton } from "./composer";
-import { ASSIST_COPY, CONVERSATION_COPY as C } from "../../assist/copy";
+import { AGENT_MODE_COPY, ASSIST_COPY, CONVERSATION_COPY as C } from "../../assist/copy";
+import { UNTIL_SENT_LISTEN } from "../../assist/agent-mode-core";
 import { askedMeta, chipText, draftTurn, focusToPlay, listenCopy, logLine, spokenStopPlan } from "../../assist/conversation-core";
 import { chipLabel } from "../../assist/run-core";
 import { useAssistVoice } from "../../assist/prefs";
@@ -137,6 +138,10 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
   // ---- the composer and its microphone ---------------------------------------------------------------------------
   const listening = useRef<Listening | null>(null);
   const typed = useRef(false);
+  /** The person ended the turn (Send, Enter, the mic again): only then are the words sent. A pause never sends. */
+  const asked = useRef(false);
+  /** Words kept when listening stopped on its own: sent as they are, they are still a spoken question. */
+  const keptSpoken = useRef<string | null>(null);
   const [voice, setVoice] = useState<"idle" | "listening" | "transcribing">("idle");
   const [voiceNote, setVoiceNote] = useState<string | null>(null);
   /** The live words' tentative tail, and whether the person clicked or typed in them (then they stay for Enter). */
@@ -188,6 +193,9 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
   function send(prompt?: string, spoken = false) {
     const t = (prompt ?? text).trim();
     if (!t) return;
+    // Kept spoken words, sent unchanged, are still spoken (a spoken decision is refused in code either way).
+    if (prompt === undefined && keptSpoken.current !== null && t === keptSpoken.current) spoken = true;
+    keptSpoken.current = null;
     if (lastWorking && prompt === undefined) return;
     setText("");
     // What the last voice turn left under the composer (its edit hint, a note) is not about this message.
@@ -211,11 +219,14 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
     me = listen({
       onPartial: (t, tl) => { if (mine() && !typed.current) { setText(draft.text(t)); setTail(tl ?? ""); } },
       onLevel: (l) => { if (mine()) setLevel(l); },
-      // End of turn sends, unless the person clicked into or typed in the words: then they stay for Enter.
+      // The person's end of the turn sends, unless they clicked into or typed in the words: then they stay for Enter.
       onFinal: (t) => {
         if (!mine()) return;
         listening.current = null; setTail("");
         if (typed.current) { setText((cur) => cur || draft.text(t)); return; }
+        // Listening that ended on its own (a minute of quiet, the longest turn) keeps the words for Enter.
+        if (!asked.current) { setText(draft.text(t)); setEdited(true); typed.current = true; keptSpoken.current = draft.holds ? null : draft.text(t).trim(); setVoiceNote(AGENT_MODE_COPY.quietStopped); return; }
+        asked.current = false;
         // "Stop", "cancel", "never mind": the Stop path while the last turn works (not a task, which has its own Stop
         // task); otherwise the words are dropped. Never sent, and never a cancel of a turn that is over or waits.
         const s = stopRef.current;
@@ -228,9 +239,12 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
       },
       onError: (m) => { if (!mine()) return; listening.current = null; setVoice("idle"); setTail(""); setVoiceNote(m); },
       onState: (s) => { if (!mine()) return; setVoice(s); if (s !== "listening") setLevel(null); },
-    });
+    }, undefined, UNTIL_SENT_LISTEN);
+    asked.current = false;
     listening.current = me;
   };
+  /** The person ends the turn and sends what was heard. */
+  const sendHeard = () => { if (!listening.current) return; typed.current = false; asked.current = true; listening.current.stop(); };
   /** A click or a key in the live words: the end of the turn no longer sends them, and they can be edited. */
   const editLive = () => { if (!listening.current || typed.current) return; typed.current = true; setEdited(true); setTail(""); listening.current.stop(); };
 
@@ -338,7 +352,7 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
                   if (e.key !== "Enter" || e.shiftKey) return;
                   e.preventDefault();
                   // Enter while listening sends now (the words so far end the turn).
-                  if (listening.current) { typed.current = false; listening.current.stop(); return; }
+                  if (listening.current) { sendHeard(); return; }
                   send();
                 }}
                 rows={2}
@@ -351,7 +365,7 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
           )}
           start={micMode !== "none" ? (
             <InputGroupButton data-testid={CONVERSATION_TID.mic} data-mode={micMode} aria-label={C.panelMic} aria-pressed={voice === "listening"} title={micTitle} size="icon-sm"
-              onClick={() => (listening.current ? listening.current.stop() : startListening())}
+              onClick={() => (listening.current ? sendHeard() : startListening())}
               className={cn("rounded-full text-gray-11", voice === "listening" && "bg-red-3 text-red-11 hover:bg-red-3")}>
               {voice === "listening" ? <Square className="size-3" /> : <Mic className="size-3.5" />}
             </InputGroupButton>
@@ -359,7 +373,7 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
           /* Send becomes Stop while the last turn works (a task has its own Stop task in its row). While the mic
              listens, Send ends the turn now (a recorded clip has no pause to end it). */
           end={<SendStopButton stop={stoppable} onStop={() => stopLast(lastRun!)} sendTestId={TID.agentSend} stopTestId={CONVERSATION_TID.stopTurn} sendLabel={C.send}
-            onSend={() => { if (listening.current) { typed.current = false; listening.current.stop(); return; } send(); }}
+            onSend={() => { if (listening.current) { sendHeard(); return; } send(); }}
             disabled={!text.trim() && voice !== "listening"} waiting={lastWorking && voice !== "listening"} waitTitle={C.sendWait} />}
           notes={(
             <>

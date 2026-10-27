@@ -115,8 +115,9 @@ export const CONVERSATION_COPY = {
   keepTalking: "Double right-click to keep talking.",
   /** A phone has no double right-click. */
   keepTalkingTouch: "Press the mic to keep talking.",
-  speakNow: "Speak now. I send when you pause.",
-  pauseHint: "Pause to send. Click the words to edit. Esc to cancel.",
+  speakNow: "Speak now.",
+  /** Live words: a pause never sends (Nitish, 2026-10-27); the person sends when they finish. */
+  finishHint: "Press Enter or Send when you finish. Click the words to edit. Esc to cancel.",
   /** A recorded clip (no live words) has no pause to end it: the person sends it. */
   recordHint: "Press Send when you finish. Esc to cancel.",
   editHint: "Edit, then press Enter to ask.",
@@ -207,7 +208,7 @@ export const AGENT_MODE_COPY = {
   sendTitle: "Send (Enter or a double right-click)",
   sendTitleHold: "Send (release the right button)",
   /** The composer's mic: live words send on a pause, a recorded clip when the person sends it. */
-  sendTitleTurn: "Send now (Enter). A pause sends too.",
+  sendTitleTurn: "Send (Enter)",
   sendTitleRecord: "Send (Enter)",
   /** Hands-free or push-to-talk stopped without the person sending: the words stay for Enter. */
   quietStopped: "Stopped listening after a minute of quiet. Your words are kept: press Enter to send.",

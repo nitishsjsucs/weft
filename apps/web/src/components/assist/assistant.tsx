@@ -54,7 +54,7 @@ import { offeredIntents } from "./intents";
 import { presentScenes, setAssistPref, useAssistIcon, useAssistVoice, useKeepListening } from "./prefs";
 import { summarizeRecords } from "./records-core";
 import {
-  agentClickWasDrag, agentCue, agentModeTakesClick, createControlClickGuard, createMenuGuard, createRightButton, escapeLeavesAgentMode, HANDS_FREE_LISTEN, HOLD_LISTEN,
+  agentClickWasDrag, agentCue, agentModeTakesClick, createControlClickGuard, createMenuGuard, createRightButton, escapeLeavesAgentMode, HANDS_FREE_LISTEN, HOLD_LISTEN, UNTIL_SENT_LISTEN,
   HOLD_TO_TALK_MS, isControlClick, isMacPlatform, isRightPress, PANEL_SURFACES, rightPressIsOurs, type VoiceKind,
 } from "./agent-mode-core";
 import { AgentCueNearCursor, AgentCursor, AgentOutline } from "./agent-mode";
@@ -553,6 +553,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     setFollowUntil(until);
     setText("");
     setEdited(false);
+    sendAsked.current = false;
     let heard = false;
     let me: Listening | null = null;
     const mine = () => listening.current === me;
@@ -573,12 +574,15 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
         if (editedRef.current) { setText((cur) => cur || t); return; }
         // "Never mind", "stop": the window closes, and nothing is asked.
         if (readsStopWord(t)) { setText(""); setFollowUntil("ended"); return; }
+        // A pause never sends: listening that ended without the person sending keeps the words for Enter.
+        if (!sendAsked.current) { setText(t); setEdited(true); editedRef.current = true; setVoiceNote(M.quietStopped); setFollowUntil("ended"); return; }
+        sendAsked.current = false;
         void ask(t, { threadId, spoken: true });
       },
       // A window that heard nothing closes without a word (no "nothing was heard" note), and its tracks stop.
       onError: () => { clearTimeout(timer); if (!mine()) return; listening.current = null; setVoice("idle"); setTail(""); setFollowUntil("ended"); },
       onState: (s) => { if (!mine()) return; setVoice(s); if (s !== "listening") setLevel(null); },
-    }, mode, FOLLOW_WINDOW_LISTEN);
+    }, mode, { ...FOLLOW_WINDOW_LISTEN, pauseEnds: false, quietStopMs: UNTIL_SENT_LISTEN.quietStopMs });
     listening.current = me;
   };
 
@@ -1104,19 +1108,19 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
         setTail("");
         // Clicked into or typed over: the words stay for Enter.
         if (editedRef.current) { setText((cur) => cur || typed.text(t)); return; }
-        // Push-to-talk and hands-free send only when the person sends.
-        if (kind !== "turn" && !sendAsked.current) { keep(t, kind === "hands-free" && mode !== "record" ? M.quietStopped : M.keptWords); return; }
+        // Every kind sends only when the person sends (a pause never does): listening that ended on its own (a minute of
+        // quiet, the longest turn) keeps the words for Enter.
+        if (!sendAsked.current) { keep(t, kind !== "hold" && mode !== "record" ? M.quietStopped : M.keptWords); return; }
         sendAsked.current = false;
         // "Stop" while a turn works stops it.
         const e = exRef.current;
         if (readsStopWord(t) && e && phaseRef.current === "card" && !e.shape && !e.error) { stopTurn(); return; }
-        // Added to a typed draft: the words join it, and the whole is sent with Enter (or at once, when the person sent it).
-        if (typed.holds && kind === "turn") { setText(typed.text(t)); setEdited(true); return; }
+        // Added to a typed draft, the words join it and the whole is sent.
         void ask(typed.text(t), { spoken: true, ...(phaseRef.current === "card" && exRef.current?.threadId ? { threadId: exRef.current.threadId } : {}) });
       },
       onError: (m) => { if (!mine()) return; listening.current = null; setListenKind(null); sendAsked.current = false; setVoice("idle"); setTail(""); setVoiceNote(m); },
       onState: (s) => { if (!mine()) return; setVoice(s); if (s !== "listening") setLevel(null); },
-    }, mode, kind === "hands-free" ? HANDS_FREE_LISTEN : kind === "hold" ? HOLD_LISTEN : {});
+    }, mode, kind === "hands-free" ? HANDS_FREE_LISTEN : kind === "hold" ? HOLD_LISTEN : UNTIL_SENT_LISTEN);
     listening.current = me;
   };
   /** The person sends what push-to-talk or hands-free heard (release, a second double right-click, Enter). */

@@ -378,8 +378,9 @@ describe("the dialogue", () => {
     expect(press).toContain('startListening(textRef.current, "hands-free");');
     expect(press).toContain('if (what === "send") { sendListening(); return; }');
     expect(between(assistant, "const onUp = ", "const onBlur = ")).toContain('if (rightButton.current.release(performance.now()) === "send") sendListening();');
-    // A pause never sends hold or hands-free words: they stay for Enter unless the person sent them.
-    expect(between(assistant, "const startListening = (", "const sendListening = ")).toContain('if (kind !== "turn" && !sendAsked.current) { keep(t, kind === "hands-free" && mode !== "record" ? M.quietStopped : M.keptWords); return; }');
+    // A pause never sends any listening's words (hold, hands-free, the mic: Nitish 2026-10-27): they stay for Enter
+    // unless the person sent them.
+    expect(between(assistant, "const startListening = (", "const sendListening = ")).toContain('if (!sendAsked.current) { keep(t, kind !== "hold" && mode !== "record" ? M.quietStopped : M.keptWords); return; }');
     // Escape: speech, then listening (hands-free's Esc cancels), then everything and agent mode itself.
     const esc = between(assistant, 'if (e.key === "Escape"', 'window.addEventListener("keydown"');
     expect(esc.indexOf('layer === "listening"')).toBeLessThan(esc.indexOf("leaveAgentMode();"));

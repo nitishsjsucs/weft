@@ -69,9 +69,9 @@ describe("a spoken stop in the panel", () => {
 });
 
 describe("the words while the mic listens", () => {
-  it("live words end on a pause and can be clicked; a recorded clip says to press Send", () => {
-    expect(listenCopy("local")).toEqual({ placeholder: C.speakNow, hint: C.pauseHint });
-    expect(listenCopy("live")).toEqual({ placeholder: C.speakNow, hint: C.pauseHint });
+  it("live words wait for the person (a pause never sends) and can be clicked; a recorded clip says to press Send", () => {
+    expect(listenCopy("local")).toEqual({ placeholder: C.speakNow, hint: C.finishHint });
+    expect(listenCopy("live")).toEqual({ placeholder: C.speakNow, hint: C.finishHint });
     expect(listenCopy("record")).toEqual({ placeholder: ASSIST_COPY.listening, hint: C.recordHint });
     expect(C.recordHint).toBe("Press Send when you finish. Esc to cancel.");
     expect(C.recordHint).not.toMatch(/pause/i);
@@ -79,12 +79,20 @@ describe("the words while the mic listens", () => {
   it("the composer, the reply row and the panel all choose their words by mode, and the panel's Send ends a clip", () => {
     const assistant = srcOf("assist/assistant.tsx");
     const panel = srcOf("app/agent/agent-panel.tsx");
-    expect(assistant).not.toMatch(/C\.speakNow|C\.pauseHint/);
-    expect(panel).not.toMatch(/C\.pauseHint/);
+    expect(assistant).not.toMatch(/C\.speakNow|C\.finishHint/);
+    expect(panel).not.toMatch(/C\.finishHint/);
+    // Nothing that writes words for the person ends on a pause (Nitish, 2026-10-27): every listening waits for them.
+    expect(C.speakNow).toBe("Speak now.");
+    expect(C.finishHint).not.toMatch(/pause to send/i);
+    expect(assistant).toContain('kind === "hands-free" ? HANDS_FREE_LISTEN : kind === "hold" ? HOLD_LISTEN : UNTIL_SENT_LISTEN');
+    expect(panel).toContain("}, undefined, UNTIL_SENT_LISTEN);");
+    expect(panel).toMatch(/if \(!asked\.current\) \{ setText\(draft\.text\(t\)\)/);
+    expect(srcOf("app/agent-page/agent-page.tsx")).toContain("}, undefined, UNTIL_SENT_LISTEN);");
     expect(assistant.match(/listenCopy\(micMode\)/g)).toHaveLength(2);
     expect(panel).toMatch(/listenCopy\(micMode\)\.hint/);
-    // The panel's Send (composer.tsx SendStopButton) ends a clip while the mic listens.
-    expect(panel).toMatch(/onSend=\{\(\) => \{ if \(listening\.current\) \{ typed\.current = false; listening\.current\.stop\(\); return; \} send\(\); \}\}/);
+    // The panel's Send (composer.tsx SendStopButton), Enter and the mic end the turn and send what was heard.
+    expect(panel).toContain("onSend={() => { if (listening.current) { sendHeard(); return; } send(); }}");
+    expect(panel).toContain("const sendHeard = () => { if (!listening.current) return; typed.current = false; asked.current = true; listening.current.stop(); };");
   });
 });
 
@@ -196,11 +204,11 @@ describe("the reply row on a short answer", () => {
     expect(writing).toContain(ASSIST_COPY.transcribing);
     const hearing = renderToStaticMarkup(<ReplyRow {...props} voice="listening" />);
     // Server rendered, no voice in mode is known yet: the live words' hint.
-    expect(hearing).toContain(C.pauseHint);
+    expect(hearing).toContain(C.finishHint);
     expect(renderToStaticMarkup(<ReplyRow {...props} voice="listening" edited text="Where is" />)).toContain(C.editHint);
     // Listening, the row's buttons are the listening pill (Cancel, the bars, the time, Send), and the hint is for screen readers.
     expect(hearing).toContain(`data-testid="${ASSIST_TID.listenPill}"`);
-    expect(hearing).toContain(`<p id="assist-reply-keys" class="sr-only">${C.pauseHint}</p>`);
+    expect(hearing).toContain(`<p id="assist-reply-keys" class="sr-only">${C.finishHint}</p>`);
     expect(hearing).not.toContain(`data-testid="${ASSIST_TID.mic}"`);
   });
   it("the cursor passes its voice note to the reply row", () => {

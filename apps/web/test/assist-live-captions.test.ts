@@ -585,7 +585,8 @@ describe("listening through live captions (local-asr.ts, mocked)", () => {
     // The window passes exactly these options.
     const assistant = readFileSync(new URL("../src/components/assist/assistant.tsx", import.meta.url), "utf8");
     const win = assistant.slice(assistant.indexOf("const openFollowWindow"), assistant.indexOf("const finish = (exId"));
-    expect(win).toContain("}, mode, FOLLOW_WINDOW_LISTEN);");
+    // A pause never ends it either: once someone speaks, the words wait for the person to send them (Nitish 2026-10-27).
+    expect(win).toContain("}, mode, { ...FOLLOW_WINDOW_LISTEN, pauseEnds: false, quietStopMs: UNTIL_SENT_LISTEN.quietStopMs });");
   });
 
   it("with no fallback, the browser's own service failing ends the window: no clip is recorded", async () => {

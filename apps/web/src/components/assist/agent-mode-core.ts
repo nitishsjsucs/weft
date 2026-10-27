@@ -17,6 +17,13 @@ export const HOLD_MAX_MS = 120_000;
 /** How each way of talking listens: a pause never sends; the person does (release, a double right-click, Enter). */
 export const HANDS_FREE_LISTEN = { pauseEnds: false, quietStopMs: HANDS_FREE_QUIET_MS, noSpeechMs: HANDS_FREE_QUIET_MS, maxTurnMs: HANDS_FREE_MAX_MS } as const;
 export const HOLD_LISTEN = { pauseEnds: false, quietStopMs: null, noSpeechMs: null, maxTurnMs: HOLD_MAX_MS } as const;
+/**
+ * Every other listening (the composer's mic, a short answer's follow-up field, the panel's and the Agent page's mic)
+ * waits for the person too, as hands-free does: a pause never ends it, the person sends (Send, Enter, the mic again),
+ * and a minute of quiet stops it with the words kept for Enter (Nitish, 2026-10-27: "leave it up to the user to choose
+ * when to stop transcribing").
+ */
+export const UNTIL_SENT_LISTEN = HANDS_FREE_LISTEN;
 
 /** Which listening is on: push-to-talk ("hold"), hands-free, or a plain turn the mic button started ("turn"). */
 export type VoiceKind = "hold" | "hands-free" | "turn";
