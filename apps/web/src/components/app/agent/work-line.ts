@@ -98,6 +98,18 @@ export function liveTitle(steps: readonly RunStepRow[], woken = false): string {
   return head(captionFor(registryName(last.toolName), outcomeData(last)));
 }
 
+/** A narrated task's scene caption as the live title: no closing period (the line adds its own ellipsis). */
+export const captionTitle = (c: string) => c.replace(/[.;]\s*$/, "").split(":")[0]!.trim();
+
+/**
+ * The live title of a working run, as the panel's work line shows it: a narrated task's latest scene caption, else the
+ * step it is on (liveTitle). The status pill at the cursor shows the same words.
+ */
+export function runLiveTitle(x: { steps: readonly RunStepRow[]; captions?: readonly string[] | null; woken?: boolean }): string {
+  const last = x.captions?.at(-1);
+  return last ? captionTitle(last) : liveTitle(x.steps, x.woken);
+}
+
 /** When the open round started (wall clock, ms), for the live timer; null before the first step. */
 export function roundStartMs(steps: readonly RunStepRow[], work?: TurnWork | null): number | null {
   const at = work?.roundStartedAt ?? turnWork(steps).roundStartedAt;

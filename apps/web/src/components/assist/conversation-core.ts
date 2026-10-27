@@ -275,6 +275,15 @@ export const keepTalkingLine = (touch: boolean): string => (touch ? C.keepTalkin
 export const followWindowListens = (mode: string): boolean => mode === "local" || mode === "live";
 
 /**
+ * The follow-up window for a spoken answer the panel holds (its follow-ups are the panel's): once the answer was said,
+ * the cursor asks the composer that holds the conversation (the panel's, or the Agent page's) to open its mic. Each
+ * request is taken once, by one composer, and only while fresh, so a panel opened later never opens the mic for an old
+ * answer.
+ */
+export const FOLLOW_FRESH_MS = 2_000;
+export const takesFollowRequest = (req: { n: number; at: number } | null, taken: number, now: number): boolean => !!req && req.n > taken && now - req.at <= FOLLOW_FRESH_MS;
+
+/**
  * The words while the mic listens, by voice in mode. Live words ("local", "live") end the turn on a pause and can be
  * clicked to edit; a recorded clip ("record") has no pause detection and no words until it is sent, so the person
  * ends it with Send.

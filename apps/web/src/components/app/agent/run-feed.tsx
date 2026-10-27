@@ -24,7 +24,7 @@ import { parseAnswer } from "./answer";
 import { routineIdOf } from "./follow";
 import { taintText } from "./untrusted";
 import { AnswerFooter, TurnActions, TurnNote, WorkLine, type TurnAction } from "./turn";
-import { answerCopyText, citeInfo, elapsedWords, liveTitle, roundStartMs, WORK_COPY, workSummary } from "./work-line";
+import { answerCopyText, citeInfo, elapsedWords, roundStartMs, runLiveTitle, WORK_COPY, workSummary } from "./work-line";
 import { shownTaint, useUntrustedFlagging } from "@/lib/untrusted-flag";
 import { routineSummaryText } from "../copy";
 
@@ -32,8 +32,6 @@ import { routineSummaryText } from "../copy";
 export interface TurnReport { runId: string; status: string | undefined; working: boolean; lead: string | null }
 
 const WORKING = new Set(["queued", "running"]);
-/** A caption as the live title: no closing period (the line adds its own ellipsis). */
-const liveWords = (c: string) => c.replace(/[.;]\s*$/, "").split(":")[0]!.trim();
 
 /**
  * One run in the agent panel or on the Agent page, as one turn reads (UI revamp features 2 and 4): one quiet work line
@@ -137,7 +135,7 @@ export function RunFeed({ runId, label, latest = true, background = false, ownTa
     return () => clearInterval(t);
   }, [working]);
   const settled = workSummary(settledWork, { status, taskState: w.task?.state ?? null });
-  const liveCaption = task && lines.length ? liveWords(lines[lines.length - 1]!.caption) : liveTitle(w.steps, woken);
+  const liveCaption = runLiveTitle({ steps: w.steps, captions: lines.map((l) => l.caption), woken });
   const title = !known ? WORK_COPY.loading : working ? liveCaption : settled.title;
   const timer = working ? elapsedWords(roundStartMs(w.steps, trace?.work) ?? mountedAt.current, now) : null;
 

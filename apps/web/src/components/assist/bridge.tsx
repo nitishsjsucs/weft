@@ -3,9 +3,11 @@
 // the app shell, is the one owner of the screen read, the request, the effect queue and voice out; it registers them
 // here, and the panel calls them through useAssistAsk(). There is exactly one owner, so an effect never plays twice.
 // Notes an effect leaves for a panel turn ("X is not on the page right now") are kept per run for its RunFeed (or per
-// "Pick one:" row), so a chip pressed in the panel says there why nothing moved.
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+// "Pick one:" row), so a chip pressed in the panel says there why nothing moved. A spoken answer the panel holds asks
+// the composer that holds the conversation (the panel's, or the Agent page's) to open the follow-up window.
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AssistPlace, ClosingChip } from "../../../../../packages/contracts/src/ext/assist";
+import { takesFollowRequest } from "./conversation-core";
 
 export interface AskOptions { source: "cursor" | "panel"; spoken?: boolean }
 export interface AssistOwner {
@@ -24,10 +26,18 @@ export interface AssistOwner {
   stopSpeech(): void;
 }
 
+/** A request that the composer holding the conversation open its mic for the follow-up window (numbered, timed). */
+interface FollowRequest { n: number; at: number }
+/** Requests made and taken in this page's life (a remounted provider or composer never takes one twice). */
+let followAsked = 0;
+let followTaken = 0;
+
 interface Bridge {
   owner: React.MutableRefObject<AssistOwner | null>;
   notes: Readonly<Record<string, readonly string[]>>;
   addNote: (runId: string, text: string) => void;
+  follow: FollowRequest | null;
+  requestFollow: () => void;
 }
 const Ctx = createContext<Bridge | null>(null);
 
@@ -35,7 +45,9 @@ export function AssistProvider({ children }: { children: ReactNode }) {
   const owner = useRef<AssistOwner | null>(null);
   const [notes, setNotes] = useState<Record<string, readonly string[]>>({});
   const addNote = useCallback((runId: string, text: string) => setNotes((n) => (n[runId]?.includes(text) ? n : { ...n, [runId]: [...(n[runId] ?? []), text] })), []);
-  const value = useMemo(() => ({ owner, notes, addNote }), [notes, addNote]);
+  const [follow, setFollow] = useState<FollowRequest | null>(null);
+  const requestFollow = useCallback(() => setFollow({ n: ++followAsked, at: Date.now() }), []);
+  const value = useMemo(() => ({ owner, notes, addNote, follow, requestFollow }), [notes, addNote, follow, requestFollow]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
@@ -63,4 +75,23 @@ export function useAssistNotes(runId: string): readonly string[] { return useCon
 export function useAddAssistNote(): (runId: string, text: string) => void {
   const b = useContext(Ctx);
   return b?.addNote ?? (() => undefined);
+}
+
+/**
+ * Keep listening after a spoken answer, for an answer the panel holds (hand-off variant 1: that conversation's
+ * follow-ups are the panel's): the cursor asks once the answer was said to its end, and the composer that holds the
+ * conversation opens its mic for the window (takesFollowRequest: once, by one composer, while fresh).
+ */
+export function useRequestFollowWindow(): () => void {
+  return useContext(Ctx)?.requestFollow ?? (() => undefined);
+}
+export function useFollowWindow(open: () => void): void {
+  const req = useContext(Ctx)?.follow ?? null;
+  const openRef = useRef(open);
+  openRef.current = open;
+  useEffect(() => {
+    if (!takesFollowRequest(req, followTaken, Date.now())) return;
+    followTaken = req!.n;
+    openRef.current();
+  }, [req]);
 }

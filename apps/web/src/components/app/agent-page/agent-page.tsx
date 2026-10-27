@@ -38,8 +38,9 @@ import { RunFeed } from "../agent/run-feed";
 import { Hint, QuestionBubble } from "../agent/turn";
 import { ComposerShell, SendStopButton } from "../agent/composer";
 import { useAgent } from "../agent-context";
-import { askedMeta, focusToPlay } from "../../assist/conversation-core";
-import { listen, useVoiceInMode, type Listening } from "../../assist/voice-in";
+import { askedMeta, focusToPlay, FOLLOW_WINDOW_LISTEN, followWindowListens, KEEP_LISTENING_MS } from "../../assist/conversation-core";
+import { browserVoiceInMode, listen, useVoiceInMode, type Listening } from "../../assist/voice-in";
+import { useFollowWindow } from "../../assist/bridge";
 import { UNTIL_SENT_LISTEN } from "../../assist/agent-mode-core";
 import { useMicTitle } from "../../assist/live-words";
 import { CONVERSATION_COPY } from "../../assist/copy";
@@ -360,7 +361,9 @@ function BackgroundView({ run }: { run: BgRow }) {
 /**
  * The composer's microphone on a local app (the hosted app has its own, DictateButton): the panel's voice in, with its
  * live words written into the field. The words stay there for Enter; speaking never sends on this page, a pause never
- * stops it (the mic again does, Nitish 2026-10-27), Escape drops them, and sending stops it (`stopRef`).
+ * stops it (the mic again does, Nitish 2026-10-27), Escape drops them, and sending stops it (`stopRef`). After a spoken
+ * answer at the pointer that lands in this page's feed, Keep listening opens it for the follow-up window
+ * (useFollowWindow): silence for its 8 s closes it without a word.
  */
 function PageMic({ text, setText, onListening, stopRef }: { text: string; setText: (fn: (cur: string) => string) => void; onListening?: (on: boolean) => void; stopRef?: MutableRefObject<(() => void) | null> }) {
   const mode = useVoiceInMode();
@@ -387,20 +390,28 @@ function PageMic({ text, setText, onListening, stopRef }: { text: string; setTex
     window.addEventListener("keydown", esc);
     return () => window.removeEventListener("keydown", esc);
   }, [on]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (mode === "none") return null;
-  const start = () => {
+  const start = (opts: { window?: boolean } = {}) => {
     setNote(null);
     let me: Listening | null = null;
     const mine = () => listening.current === me;
     base.current = text;
+    let heard = !opts.window;
+    const timer = opts.window ? setTimeout(() => {
+      if (!mine() || heard) return;
+      me?.cancel(); listening.current = null; setOn(false); setText(() => base.current);
+    }, KEEP_LISTENING_MS) : null;
     me = listen({
-      onPartial: (t) => { if (mine()) setText(() => appendDictation(base.current, t)); },
-      onFinal: (t) => { if (!mine()) return; listening.current = null; setText(() => appendDictation(base.current, t)); },
-      onError: (m) => { if (!mine()) return; listening.current = null; setOn(false); setNote(m); },
+      onPartial: (t) => { if (!mine()) return; if (t) heard = true; setText(() => appendDictation(base.current, t)); },
+      onSpeech: () => { if (mine()) heard = true; },
+      onFinal: (t) => { if (timer) clearTimeout(timer); if (!mine()) return; listening.current = null; setText(() => appendDictation(base.current, t)); },
+      // A window that heard nothing closes without a word.
+      onError: (m) => { if (timer) clearTimeout(timer); if (!mine()) return; listening.current = null; setOn(false); if (!opts.window) setNote(m); },
       onState: (st) => { if (mine()) setOn(st !== "idle"); },
-    }, undefined, UNTIL_SENT_LISTEN);
+    }, opts.window ? browserVoiceInMode() : undefined, opts.window ? { ...FOLLOW_WINDOW_LISTEN, pauseEnds: false, quietStopMs: UNTIL_SENT_LISTEN.quietStopMs } : UNTIL_SENT_LISTEN);
     listening.current = me;
   };
+  useFollowWindow(() => { if (mode !== "none" && !listening.current && followWindowListens(browserVoiceInMode())) start({ window: true }); });
+  if (mode === "none") return null;
   return (
     <>
       <InputGroupButton data-testid={T.mic} data-mode={mode} aria-label={CONVERSATION_COPY.panelMic} aria-pressed={on} title={note ?? title} size="icon-sm"
@@ -651,8 +662,8 @@ export function AgentPage() {
   const agent = useAgent();
   const selThread = sel.kind === "thread" ? sel.threadId : current?.threadId ?? null;
   useEffect(() => { if (selThread) agent.adoptThread(selThread, current?.title); }, [selThread, current?.title]); // eslint-disable-line react-hooks/exhaustive-deps
-  // The panel is closed here, so "View more details" and a task started at the pointer bring the turn into view in
-  // this page's feed (and, when asked, move focus to its question). The turn may still be on its way. Each request is
+  // The panel is closed here, so the card's "Open in panel" and a task started at the pointer bring the turn into view
+  // in this page's feed (and, when asked, move focus to its question). The turn may still be on its way. Each request is
   // acted on once (by this page or the panel): a later visit never scrolls back to an old turn.
   useEffect(() => {
     const f = focusToPlay(agent.focusTurn, agent.usedFocus);

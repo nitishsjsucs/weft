@@ -23,11 +23,11 @@ import { QuestionBubble, TurnActions, TurnNote } from "./turn";
 import { ComposerShell, SendStopButton } from "./composer";
 import { AGENT_MODE_COPY, ASSIST_COPY, CONVERSATION_COPY as C } from "../../assist/copy";
 import { UNTIL_SENT_LISTEN } from "../../assist/agent-mode-core";
-import { askedMeta, chipText, draftTurn, focusToPlay, listenCopy, logLine, spokenStopPlan } from "../../assist/conversation-core";
+import { askedMeta, chipText, draftTurn, focusToPlay, FOLLOW_WINDOW_LISTEN, followWindowListens, KEEP_LISTENING_MS, listenCopy, logLine, spokenStopPlan } from "../../assist/conversation-core";
 import { chipLabel } from "../../assist/run-core";
 import { useAssistVoice } from "../../assist/prefs";
-import { useAssistAsk, useAssistNotes } from "../../assist/bridge";
-import { listen, useVoiceInMode, type Listening } from "../../assist/voice-in";
+import { useAssistAsk, useAssistNotes, useFollowWindow } from "../../assist/bridge";
+import { browserVoiceInMode, listen, useVoiceInMode, type Listening } from "../../assist/voice-in";
 import { CaptionsLine, LevelMeter, LiveWords, liveFieldClass, useMicTitle } from "../../assist/live-words";
 import { selectionHref } from "../agent-page/threads";
 import { AGENT_PAGE_FROM } from "../../../../../../packages/contracts/src/ext/agent-threads";
@@ -65,6 +65,8 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
   const [reports, setReports] = useState<Record<string, TurnReport>>({});
   const [said, setSaid] = useState<string[]>([]);
   const scroller = useRef<HTMLDivElement>(null);
+  /** The turns, whose size a followed turn is brought into view again on (settle). */
+  const list = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const turns = turnsOf(agent.thread);
   const runs = agent.thread.filter((m) => m.kind === "run" && !m.background);
@@ -83,16 +85,51 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
   // New turns scroll into view at their top; an answer the cursor sent here asks for its turn (and, when focus was in
   // the cursor card or Read it was pressed, moves focus to its heading).
   // Earlier turns fill in as their runs load (a panel that just opened), which pushes the new turn down: the scroll is
-  // made again a moment later, unless the person scrolled meanwhile.
-  const settle = useCallback((find: () => HTMLElement | null, after?: (el: HTMLElement) => void) => {
+  // made again a moment later, unless the person scrolled or pressed something in the turns meanwhile. A scroll counts
+  // however it was made (a wheel, a touch, the scrollbar, find in page, a screen reader): each scroll made again first
+  // checks that the box is still where the last one left it.
+  // `follow` (a turn the cursor sent here): the turn may not be there yet (its conversation rebuilt from the runs list)
+  // and grows after it is (a hand-off's answer lands seconds after its work line, below it), so it is brought into view
+  // again whenever the turns change size, until the person scrolls or presses something there, or a newer turn comes
+  // below it. `after` runs once, when the turn is first found (`late`: not in the first frame).
+  const settle = useCallback((find: () => HTMLElement | null, after?: (el: HTMLElement, late: boolean) => void, follow = false) => {
     const box = scroller.current;
     if (!box) return () => undefined;
     let mine = true;
-    const go = () => { const el = find(); if (el && mine) el.scrollIntoView({ block: "start" }); return el; };
-    const stopOnScroll = () => { mine = false; };
-    const r = requestAnimationFrame(() => { const el = go(); if (el) after?.(el); box.addEventListener("wheel", stopOnScroll, { once: true, passive: true }); box.addEventListener("touchmove", stopOnScroll, { once: true, passive: true }); });
-    const t = [setTimeout(go, 250), setTimeout(go, 700)];
-    return () => { cancelAnimationFrame(r); t.forEach(clearTimeout); box.removeEventListener("wheel", stopOnScroll); box.removeEventListener("touchmove", stopOnScroll); };
+    let found = false;
+    /** Where this settle's own last scroll left the box (its scrollTop) and the turn (its top in the box). */
+    let left: { scroll: number; top: number } | null = null;
+    const topIn = (el: HTMLElement) => el.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    /**
+     * Something else scrolled the box since, and the turn moved with it. A scroll that kept the turn in place (the
+     * browser's scroll anchoring as earlier turns fill in) or that the box's end forced (the turns got shorter) is not.
+     */
+    const scrolledAway = (el: HTMLElement) => {
+      if (!left || Math.abs(box.scrollTop - left.scroll) <= 2) return false;
+      const moved = topIn(el) - left.top;
+      const atEnd = box.scrollTop >= box.scrollHeight - box.clientHeight - 1;
+      return Math.abs(moved) > 2 && !(atEnd && moved > 0);
+    };
+    const go = (late: boolean) => {
+      const el = find();
+      if (!el) return;
+      if (mine && scrolledAway(el)) stop();
+      if (mine) { el.scrollIntoView({ block: "start" }); left = { scroll: box.scrollTop, top: topIn(el) }; }
+      if (!found) { found = true; after?.(el, late); }
+    };
+    const stop = () => { mine = false; ro?.disconnect(); };
+    const ro = follow && list.current && typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => {
+      if (found && find()?.nextElementSibling) { ro?.disconnect(); return; }
+      go(true);
+    }) : null;
+    const taken = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
+    const r = requestAnimationFrame(() => {
+      go(false);
+      for (const ev of taken) box.addEventListener(ev, stop, { once: true, passive: true });
+      if (ro && list.current) ro.observe(list.current);
+    });
+    const t = [setTimeout(() => go(true), 250), setTimeout(() => go(true), 700)];
+    return () => { cancelAnimationFrame(r); t.forEach(clearTimeout); ro?.disconnect(); for (const ev of taken) box.removeEventListener(ev, stop); };
   }, []);
   const lastKey = turns.at(-1)?.key;
   useEffect(() => {
@@ -101,13 +138,17 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
   }, [lastKey, settle]);
   // Each request is acted on once: a later mount (the toggle, crossing 1280 px) or a visit to the Agent page never
   // scrolls back to an old turn or moves focus to it. A request that arrives with an automatic open is acted on by the
-  // panel that mounts in the same render.
+  // panel that mounts in the same render. The turn is followed as it grows (settle's `follow`); focus moves to it when
+  // it is found later (its conversation brought back) only if focus is not somewhere else by then.
   useEffect(() => {
     const f = focusToPlay(agent.focusTurn, agent.usedFocus);
     if (!f) return;
     const used = requestAnimationFrame(() => agent.markFocusUsed(f.n));
     const stop = settle(() => scroller.current?.querySelector<HTMLElement>(`[data-turn-run~="${CSS.escape(f.runId)}"]`) ?? null,
-      (el) => { if (f.focus) el.querySelector<HTMLElement>("[data-turn-heading]")?.focus({ preventScroll: true }); });
+      (el, late) => {
+        const a = document.activeElement;
+        if (f.focus && (!late || !a || a === document.body)) el.querySelector<HTMLElement>("[data-turn-heading]")?.focus({ preventScroll: true });
+      }, true);
     return () => { cancelAnimationFrame(used); stop(); };
   }, [agent.focusTurn, settle]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -148,6 +189,8 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
   const [tail, setTail] = useState("");
   const [edited, setEdited] = useState(false);
   const [level, setLevel] = useState<number | null>(null);
+  /** The follow-up window is open and has heard nothing yet (Keep listening after a spoken answer). */
+  const [following, setFollowing] = useState(false);
   const micMode = useVoiceInMode();
   const micTitle = useMicTitle(C.panelMic, micMode);
   useEffect(() => () => { listening.current?.cancel(); listening.current = null; }, []);
@@ -164,7 +207,7 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
     sawWorking.current.clear();
   }, [principal]);
   /** Escape while the mic listens: listening is cancelled and its words dropped (the hint line says so). */
-  const cancelListening = () => { listening.current?.cancel(); listening.current = null; typed.current = false; setEdited(false); setText(""); setTail(""); setLevel(null); setVoice("idle"); };
+  const cancelListening = () => { listening.current?.cancel(); listening.current = null; typed.current = false; setEdited(false); setText(""); setTail(""); setLevel(null); setVoice("idle"); setFollowing(false); };
   // Escape cancels listening wherever focus is: on the mic or Send (the composer's own keys), or on the page body (a
   // browser that leaves focus there after the mic is pressed). The overlay's own Escape then leaves it open.
   const onListeningKey = (e: React.KeyboardEvent) => {
@@ -204,7 +247,12 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
     setStopFailed(false);
     void assist.ask(t, { source: "panel", spoken });
   }
-  const startListening = () => {
+  /**
+   * `window`: the follow-up window after a spoken answer the panel holds (Keep listening after a spoken answer, asked
+   * for by the cursor: useFollowWindow). Only live words can tell that anyone spoke, so it opens only for them; silence
+   * for its 8 s closes it without a word, and once the person speaks it is the mic's turn as any other.
+   */
+  const startListening = (opts: { window?: boolean } = {}) => {
     // A typed draft is kept: the live words go after it, and the end of the turn leaves the whole for Enter.
     const draft = draftTurn(text);
     // Capture is closed while Weft speaks (its own voice would be heard and sent as the next question).
@@ -216,13 +264,22 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
     listening.current?.cancel();
     let me: Listening | null = null;
     const mine = () => listening.current === me;
+    let heard = !opts.window;
+    const spoke = () => { if (heard) return; heard = true; setFollowing(false); };
+    const timer = opts.window ? setTimeout(() => {
+      if (!mine() || heard) return;
+      me?.cancel(); listening.current = null; setVoice("idle"); setFollowing(false);
+    }, KEEP_LISTENING_MS) : null;
+    setFollowing(!!opts.window);
     me = listen({
-      onPartial: (t, tl) => { if (mine() && !typed.current) { setText(draft.text(t)); setTail(tl ?? ""); } },
+      onPartial: (t, tl) => { if (!mine()) return; if (t) spoke(); if (!typed.current) { setText(draft.text(t)); setTail(tl ?? ""); } },
+      onSpeech: () => { if (mine()) spoke(); },
       onLevel: (l) => { if (mine()) setLevel(l); },
       // The person's end of the turn sends, unless they clicked into or typed in the words: then they stay for Enter.
       onFinal: (t) => {
+        if (timer) clearTimeout(timer);
         if (!mine()) return;
-        listening.current = null; setTail("");
+        listening.current = null; setTail(""); setFollowing(false);
         if (typed.current) { setText((cur) => cur || draft.text(t)); return; }
         // Listening that ended on its own (a minute of quiet, the longest turn) keeps the words for Enter.
         if (!asked.current) { setText(draft.text(t)); setEdited(true); typed.current = true; keptSpoken.current = draft.holds ? null : draft.text(t).trim(); setVoiceNote(AGENT_MODE_COPY.quietStopped); return; }
@@ -237,12 +294,14 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
         if (lastWorkingRef.current) { setText(t); return; }
         setText(""); void assist.ask(t, { source: "panel", spoken: true });
       },
-      onError: (m) => { if (!mine()) return; listening.current = null; setVoice("idle"); setTail(""); setVoiceNote(m); },
+      // A window that heard nothing closes without a word.
+      onError: (m) => { if (timer) clearTimeout(timer); if (!mine()) return; listening.current = null; setVoice("idle"); setTail(""); setFollowing(false); if (!opts.window) setVoiceNote(m); },
       onState: (s) => { if (!mine()) return; setVoice(s); if (s !== "listening") setLevel(null); },
-    }, undefined, UNTIL_SENT_LISTEN);
+    }, opts.window ? browserVoiceInMode() : undefined, opts.window ? { ...FOLLOW_WINDOW_LISTEN, pauseEnds: false, quietStopMs: UNTIL_SENT_LISTEN.quietStopMs } : UNTIL_SENT_LISTEN);
     asked.current = false;
     listening.current = me;
   };
+  useFollowWindow(() => { if (!listening.current && followWindowListens(browserVoiceInMode())) startListening({ window: true }); });
   /** The person ends the turn and sends what was heard. */
   const sendHeard = () => { if (!listening.current) return; typed.current = false; asked.current = true; listening.current.stop(); };
   /** A click or a key in the live words: the end of the turn no longer sends them, and they can be edited. */
@@ -302,7 +361,7 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
             <PanelStart pathname={pathname} onAsk={(p) => send(p)} onOpen={(runId, label, threadId) => (threadId ? agent.adoptThread(threadId) : agent.watch(runId, label))} />
           </div>
         ) : null}
-        <div className="flex flex-col gap-6">
+        <div ref={list} className="flex flex-col gap-6">
           {turns.map((t) => (
             <article key={t.key} data-turn={t.key} data-turn-run={t.items.map((i) => i.runId).filter(Boolean).join(" ")} className="flex scroll-mt-4 flex-col gap-2.5">
               {t.user ? <QuestionBubble text={t.user.text ?? ""} spoken={t.user.spoken} pointer={t.user.source === "cursor" ? askedMeta(t.user.source, t.user.page) : null} /> : null}
@@ -334,7 +393,7 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
             <span className="flex items-center gap-1.5 text-1 text-gray-11">
               <span className="size-2 rounded-full bg-red-9 motion-safe:animate-pulse" aria-hidden />
               <LevelMeter level={level} />
-              <span>{edited ? C.editHint : listenCopy(micMode).hint}</span>
+              <span>{following ? C.followWindow : edited ? C.editHint : listenCopy(micMode).hint}</span>
             </span>
           ) : null}
           field={(
