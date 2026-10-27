@@ -1082,6 +1082,10 @@ export const ASSIST_TID = {
   liveWords: "assist-live-words",
   level: "assist-level",
   captions: "assist-captions",
+  /** Hands-free at the cursor (option B, Nitish 2026-10-27): the pill under the live words, its Cancel and the time listened. */
+  listenPill: "assist-listen-pill",
+  listenCancel: "assist-listen-cancel",
+  listenTimer: "assist-listen-timer",
   /** The walkthrough card and its controls (Next reads Done on the last step). */
   walk: "assist-walk",
   walkNext: "assist-walk-next",

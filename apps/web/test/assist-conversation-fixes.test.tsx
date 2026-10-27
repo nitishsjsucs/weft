@@ -249,7 +249,8 @@ describe("keys and focus", () => {
   it("buttons that remove themselves leave focus in the card's field", () => {
     const assistant = srcOf("assist/assistant.tsx");
     expect(assistant).toContain("onClick={() => { onTypeInstead(); toField(); }}");
-    expect(assistant.match(/onClick=\{\(\) => \{ onNewConversation\(\); toField\(\); \}\}/g)).toHaveLength(2);
+    // The composer, the reply row and hands-free's caption (option B) each clear the Continues line this way.
+    expect(assistant.match(/onClick=\{\(\) => \{ onNewConversation\(\); toField\(\); \}\}/g)).toHaveLength(3);
     expect(assistant).toContain("onClick={() => { onStopListening(); toField(); }}");
     expect(assistant).toContain("onClick={() => { onClearReply(); toField(); }}");
   });

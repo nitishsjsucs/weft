@@ -291,15 +291,22 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
       await page.mouse.click(spot.x, spot.y, { button: "right" });
       await page.mouse.click(spot.x, spot.y, { button: "right" });
       const composer = page.getByTestId(A.composer);
-      await expect(composer.getByTestId(A.mic)).toHaveAttribute("data-mode", "local");
-      await expect(composer.getByTestId(A.mic)).toHaveAttribute("aria-pressed", "true");
+      // Hands-free is the caption of live words over the pill (option B): Cancel, the level, the time listened, Send.
+      const pill = composer.getByTestId(A.listenPill);
+      await expect(pill).toHaveAttribute("data-mode", "local");
       await expect(composer).toContainText("Listening...");
-      await expect(composer.getByTestId(A.level)).toBeVisible();
+      await expect(pill.getByTestId(A.level)).toBeVisible();
+      await expect(pill.getByTestId(A.listenCancel)).toBeVisible();
+      await expect(pill.getByTestId(A.listenTimer)).toHaveText(/^0:0\d$/);
+      await expect(pill.getByTestId(A.send)).toBeVisible();
+      await expect(composer.getByTestId(A.mic)).toHaveCount(0);
       const live = composer.getByTestId(A.liveWords);
       await expect(live).toHaveText("Where is the audit log?");
       await expect(live.locator("[data-tentative]")).toHaveText("log?");
       await expect(live).toHaveAttribute("aria-hidden", "true");
-      await expect(composer.getByTestId(A.transcript)).toHaveText("Listening hands-free. Pauses never send: double right-click or press Enter to send, Esc to cancel.");
+      // No sentence of instructions: the keys are in the buttons' tooltips and the field's description.
+      await expect(composer.getByTestId(A.transcript)).toHaveCount(0);
+      await expect(page.getByTestId(A.input)).toHaveAccessibleDescription("Listening hands-free. Pauses never send: double right-click or press Enter to send, Esc to cancel.");
       // A pause never sends: the words wait until the person sends them.
       await page.waitForTimeout(4_000);
       await expect(composer).toBeVisible();

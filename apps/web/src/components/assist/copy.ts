@@ -201,6 +201,10 @@ export const AGENT_MODE_COPY = {
   speakNow: "Speak now.",
   handsFree: "Listening hands-free. Pauses never send: double right-click or press Enter to send, Esc to cancel.",
   holdHint: "Talking. Release the right button to send.",
+  /** The hands-free pill's buttons (option B): what they do, and their keys in the tooltip. */
+  cancelListening: "Cancel",
+  cancelTitle: "Cancel (Esc)",
+  sendTitle: "Send (Enter or a double right-click)",
   /** Hands-free or push-to-talk stopped without the person sending: the words stay for Enter. */
   quietStopped: "Stopped listening after a minute of quiet. Your words are kept: press Enter to send.",
   keptWords: "Stopped listening. Your words are kept: press Enter to send.",

@@ -215,7 +215,10 @@ describe("focus never falls to the page body", () => {
 describe("live caption lines only while someone uses voice", () => {
   it("the composer, the reply row and the panel all render CaptionsLine only when voice is not idle", () => {
     const assistant = srcOf("assist/assistant.tsx");
-    expect(assistant.match(/<CaptionsLine /g)).toHaveLength(2);
+    expect(assistant.match(/<CaptionsLine /g)).toHaveLength(3);
     expect(assistant.match(/\{voice !== "idle" \? <CaptionsLine mode=\{micMode\} className="px-1" \/> : null\}/g)).toHaveLength(2);
+    // Hands-free's caption (option B) is drawn only while it hears, so its line needs no check of its own.
+    expect(assistant).toContain('const pill = hearing && kind === "hands-free" && !edited && !sheet;');
+    expect(assistant.match(/<CaptionsLine mode=\{micMode\} \/>/g)).toHaveLength(1);
   });
 });

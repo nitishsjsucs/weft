@@ -121,7 +121,10 @@ export function placeNear(at: { x: number; y: number }, size: { width: number; h
  * `handlers`: the narrated task's card listens on itself (Space pauses while it has focus; hovering it or focusing one
  * of its controls holds the scene).
  */
-export function FloatingCard({ at, avoid, sheet, children, testId, label, live, focusKey, handlers }: { at: { x: number; y: number }; avoid: Rect | null; sheet: boolean; children: ReactNode; testId: string; label: string; live?: boolean; focusKey?: number | string; handlers?: Pick<React.HTMLAttributes<HTMLDivElement>, "onKeyDown" | "onPointerMove" | "onPointerLeave" | "onFocus" | "onBlur" | "onClickCapture"> }) {
+/**
+ * `bare`: no card of its own (hands-free's caption and pill draw their own surfaces), 300 px wide, its parts centred.
+ */
+export function FloatingCard({ at, avoid, sheet, children, testId, label, live, focusKey, handlers, bare }: { at: { x: number; y: number }; avoid: Rect | null; sheet: boolean; children: ReactNode; testId: string; label: string; live?: boolean; focusKey?: number | string; handlers?: Pick<React.HTMLAttributes<HTMLDivElement>, "onKeyDown" | "onPointerMove" | "onPointerLeave" | "onFocus" | "onBlur" | "onClickCapture">; bare?: boolean }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const placed = sheet || pos !== null;
@@ -152,8 +155,9 @@ export function FloatingCard({ at, avoid, sheet, children, testId, label, live, 
       aria-live={live ? "polite" : undefined}
       tabIndex={focusKey === undefined ? undefined : -1}
       // pointer-events-auto: a layer that turned the body's pointer events off (a modal menu closing) never disables it.
-      className={cn("weft-assist-card pointer-events-auto fixed z-[72] flex max-h-[min(70vh,560px)] flex-col overflow-hidden rounded-xl bg-card text-[13px] shadow-[var(--shadow-modal)] outline-none animate-[weft-pop_.2s_ease-out] motion-reduce:animate-none",
-        sheet ? "inset-x-4 bottom-4 max-h-[60vh]" : "w-[min(360px,calc(100vw-24px))]")}
+      className={cn("weft-assist-card pointer-events-auto fixed z-[72] flex max-h-[min(70vh,560px)] flex-col text-[13px] outline-none animate-[weft-pop_.2s_ease-out] motion-reduce:animate-none",
+        bare ? "items-center" : "overflow-hidden rounded-xl bg-card shadow-[var(--shadow-modal)]",
+        sheet ? "inset-x-4 bottom-4 max-h-[60vh]" : bare ? "w-[min(300px,calc(100vw-24px))]" : "w-[min(360px,calc(100vw-24px))]")}
       style={sheet ? undefined : pos ? { left: pos.left, top: pos.top } : { left: at.x + 16, top: at.y + 20, visibility: "hidden" }}
     >
       {children}

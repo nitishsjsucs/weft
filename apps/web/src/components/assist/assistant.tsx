@@ -63,7 +63,7 @@ import { closingPlays, composing, iconHidden, isAssistHotkey, sheetReserve, stop
 import { pushTrail, startTrail, syncTrail, trailEvents } from "./trail";
 import { AssistPointer, CursorIcon, FloatingCard, InLayer, useLayerHost, useTrackedRect } from "./visuals";
 import { browserNoVoiceMessage, browserVoiceInMode, dictationKnown, listen, useVoiceInMode, type Listening } from "./voice-in";
-import { CaptionsLine, LevelMeter, LiveWords, liveFieldClass, useMicTitle } from "./live-words";
+import { CaptionsLine, clockOf, LevelMeter, LevelWave, LiveWords, liveFieldClass, useElapsed, useMicTitle } from "./live-words";
 import { primeVoice, speak, stopSpeaking } from "./voice-out";
 import { WalkPlayer } from "./walk";
 import { IDLE_VIEW, TaskPresenter, type PresenterView } from "./presenter";
@@ -148,18 +148,18 @@ interface Exchange {
 const refusedThread = (e: unknown): boolean => (e as { status?: unknown } | null)?.status === 404;
 
 /** While live words arrive, the field grows with them up to four lines; older lines then scroll up. */
-function useLiveGrow(field: React.RefObject<HTMLTextAreaElement | null>, on: boolean, text: string, tail: string): void {
+function useLiveGrow(field: React.RefObject<HTMLTextAreaElement | null>, on: boolean, text: string, tail: string, linePx = 24, padPx = 8): void {
   useLayoutEffect(() => {
     const el = field.current;
     if (!el) return;
     if (!on) { el.style.height = ""; return; }
     el.style.height = "auto";
-    el.style.height = `${liveFieldHeight(el.scrollHeight)}px`;
+    el.style.height = `${liveFieldHeight(el.scrollHeight, linePx, padPx)}px`;
     el.scrollTop = el.scrollHeight;
     // The layer that draws the words (LiveWords, laid out before this resize) follows the field's scroll.
     const layer = el.parentElement?.querySelector<HTMLElement>(`[data-testid="${ASSIST_TID.liveWords}"]`);
     if (layer) layer.scrollTop = el.scrollTop;
-  }, [field, on, text, tail]);
+  }, [field, on, text, tail, linePx, padPx]);
 }
 interface Pointing { key: number; target: HTMLElement; label: string; from: { x: number; y: number }; done: () => void }
 
@@ -1120,6 +1120,8 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     listening.current = me;
   };
   /** The person sends what push-to-talk or hands-free heard (release, a second double right-click, Enter). */
+  /** The first Escape while listening (and hands-free's Cancel): the words are dropped and listening stops; the box stays. */
+  const dropListening = () => { listening.current?.cancel(); listening.current = null; setListenKind(null); sendAsked.current = false; rightButton.current.reset(); setVoice("idle"); setText(""); setTail(""); setFollowUntil(null); setEdited(false); };
   const sendListening = () => {
     if (!listening.current) return;
     sendAsked.current = true;
@@ -1185,7 +1187,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
         e.stopPropagation();
         const layer = escapeLayer({ speaking: talkingRef.current, listening: !!listening.current, open: true });
         if (layer === "speech") { quiet(); return; }
-        if (layer === "listening") { listening.current?.cancel(); listening.current = null; setListenKind(null); sendAsked.current = false; rightButton.current.reset(); setVoice("idle"); setText(""); setTail(""); setFollowUntil(null); setEdited(false); return; }
+        if (layer === "listening") { dropListening(); return; }
         leaveAgentMode();
       }
     };
@@ -1532,6 +1534,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
           onSubmit={() => { if (listening.current) { sendListening(); return; } void ask(text, { spoken: spokenIfKept(text) }); }} onClose={() => closeAll()}
           tail={tail} level={level}
           onTypeInstead={() => { listening.current?.cancel(); listening.current = null; setListenKind(null); setVoice("idle"); setTail(""); setEdited(true); }}
+          onCancelListening={dropListening}
           onMic={() => (listening.current ? sendListening() : startListening())} />
       ) : null}
       {phase === "card" && exchange && !(walk && finalT) ? (
@@ -1733,12 +1736,14 @@ function useShownNote(voiceNote: VoiceNote | null): string {
   return shown;
 }
 
-function Composer({ at, sheet, about, onClearAbout, replying, onClearReply, continues, onNewConversation, text, setText, tail, level, voice, voiceNote, edited, onEdit, kind, onSubmit, onClose, onMic, onTypeInstead }: {
+function Composer({ at, sheet, about, onClearAbout, replying, onClearReply, continues, onNewConversation, text, setText, tail, level, voice, voiceNote, edited, onEdit, kind, onSubmit, onClose, onMic, onTypeInstead, onCancelListening }: {
   at: { x: number; y: number }; sheet: boolean; about: AboutRef | null; onClearAbout: () => void; replying: boolean; onClearReply: () => void; continues: string | null; onNewConversation: () => void;
   text: string; setText: (t: string) => void; tail: string; level: number | null; voice: "idle" | "listening" | "transcribing"; voiceNote: VoiceNote | null; edited: boolean; onEdit: () => void;
   /** Which listening is on: push-to-talk and hands-free say how they send (a pause never does). */
   kind: VoiceKind | null;
   onSubmit: () => void; onClose: () => void; onMic: () => void; onTypeInstead: () => void;
+  /** Hands-free's Cancel, as the first Escape: the words go and listening stops; the box stays for typing. */
+  onCancelListening: () => void;
 }) {
   const input = useRef<HTMLTextAreaElement | null>(null);
   // The note is written into a status region that is open before it, a moment after the composer mounts or the note is set.
@@ -1762,7 +1767,67 @@ function Composer({ at, sheet, about, onClearAbout, replying, onClearReply, cont
   const words = kind === "hands-free" ? { placeholder: M.speakNow, hint: M.handsFree } : kind === "hold" ? { placeholder: M.speakNow, hint: M.holdHint } : plain;
   const aboutLabel = about ? about.label || about.kind.replaceAll("_", " ") : null;
   const hearing = voice === "listening";
-  useLiveGrow(input, hearing, text, tail);
+  // Hands-free at the cursor is a caption of the live words over a pill (option B, Nitish 2026-10-27). A click or a key
+  // in the words ends it as before, and the words come back in the ordinary composer to edit.
+  const pill = hearing && kind === "hands-free" && !edited && !sheet;
+  useLiveGrow(input, hearing, text, tail, pill ? 20 : 24, pill ? 0 : 8);
+  // The field is a new element when the layout changes: focus goes to it, after the words.
+  const firstLayout = useRef(true);
+  useEffect(() => {
+    if (firstLayout.current) { firstLayout.current = false; return; }
+    const r = requestAnimationFrame(() => { const el = input.current; if (!el) return; el.focus({ preventScroll: true }); el.setSelectionRange(el.value.length, el.value.length); });
+    return () => cancelAnimationFrame(r);
+  }, [pill]);
+  const field = (className: string, liveClass: string, describedBy?: string) => (
+    <>
+      <textarea ref={input} data-testid={ASSIST_TID.input} value={text} onChange={(e) => { if (hearing) onEdit(); setText(e.target.value); }} maxLength={4000} rows={1}
+        onPointerDown={() => { if (hearing) onEdit(); }}
+        onKeyDown={(e) => {
+          if (composing(e.nativeEvent)) return;
+          if (e.key === "Escape") { e.preventDefault(); onClose(); return; }
+          if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onSubmit(); }
+        }}
+        placeholder={hearing ? words.placeholder : ASSIST_COPY.placeholder} aria-label={ASSIST_COPY.placeholder} aria-live="off" aria-describedby={describedBy}
+        className={cn("block w-full resize-none overflow-y-auto bg-transparent outline-none placeholder:text-gray-9", className, liveFieldClass(hearing && !edited, text))} />
+      <LiveWords live={hearing && !edited} text={text} tail={tail} field={input} className={liveClass} />
+    </>
+  );
+  const note = (className?: string) => <p role="status" data-testid={ASSIST_TID.voiceNote} className={cn(className, "text-1 text-amber-11", !noteShown && "sr-only")}>{noteShown}</p>;
+  if (pill) {
+    const line = "group flex w-fit max-w-full items-center gap-1 text-1";
+    const clear = "shrink-0 text-gray-10 opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100";
+    return (
+      <FloatingCard at={at} avoid={null} sheet={false} bare testId={ASSIST_TID.composer} label={C.label}>
+        <form className="flex w-full flex-col items-center gap-2" onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
+          <p role="status" className="sr-only">{ASSIST_COPY.listening}</p>
+          <p id="assist-hands-free-keys" className="sr-only">{M.handsFree}</p>
+          <div className="flex w-full flex-col gap-0.5 rounded-xl bg-card px-3 py-2 shadow-[var(--shadow-modal)]">
+            {replying ? (
+              <p data-testid={ASSIST_TID.taskReply} className={cn(line, "text-amber-11")}>
+                <span className="truncate">{TASK_COPY.replying}</span>
+                <button type="button" aria-label={TASK_COPY.newQuestion} title={TASK_COPY.newQuestion} onClick={() => { onClearReply(); toField(); }} className={clear}><X className="size-3" /></button>
+              </p>
+            ) : continues ? (
+              <p data-testid={ASSIST_TID.continues} className={cn(line, "text-gray-11")}>
+                <span className="truncate">{C.continues(continues)}</span>
+                <button type="button" aria-label={C.startNew} title={C.startNew} onClick={() => { onNewConversation(); toField(); }} className={clear}><X className="size-3" /></button>
+              </p>
+            ) : null}
+            {aboutLabel ? (
+              <p data-testid={ASSIST_TID.about} className={cn(line, "text-gray-11")} data-entity={about!.entity}>
+                <span className="truncate">{ASSIST_COPY.aboutThis(aboutLabel)}</span>
+                <button type="button" aria-label={ASSIST_COPY.clearAbout(aboutLabel)} title={ASSIST_COPY.clearAbout(aboutLabel)} onClick={() => { onClearAbout(); toField(); }} className={clear}><X className="size-3" /></button>
+              </p>
+            ) : null}
+            <div className="relative min-w-0">{field("max-h-20 p-0 text-2 text-gray-12", "text-2", "assist-hands-free-keys")}</div>
+            <CaptionsLine mode={micMode} />
+            {note()}
+          </div>
+          <ListenPill level={level} mode={micMode} onCancel={onCancelListening} />
+        </form>
+      </FloatingCard>
+    );
+  }
   return (
     <FloatingCard at={at} avoid={null} sheet={sheet} testId={ASSIST_TID.composer} label={C.label}>
       <form className="flex flex-col gap-1.5 p-2" onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
@@ -1796,16 +1861,7 @@ function Composer({ at, sheet, about, onClearAbout, replying, onClearReply, cont
           {/* While listening the live words fill this field (at 16 px, four lines at most, older lines scrolling up);
               clicking or typing in them stops the send. The layer draws the tentative tail in gray. */}
           <div className="relative min-w-0 flex-1">
-          <textarea ref={input} data-testid={ASSIST_TID.input} value={text} onChange={(e) => { if (hearing) onEdit(); setText(e.target.value); }} maxLength={4000} rows={1}
-            onPointerDown={() => { if (hearing) onEdit(); }}
-            onKeyDown={(e) => {
-              if (composing(e.nativeEvent)) return;
-              if (e.key === "Escape") { e.preventDefault(); onClose(); return; }
-              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onSubmit(); }
-            }}
-            placeholder={hearing ? words.placeholder : ASSIST_COPY.placeholder} aria-label={ASSIST_COPY.placeholder} aria-live="off"
-            className={cn("block max-h-[6.5rem] w-full resize-none overflow-y-auto bg-transparent px-1 py-1 outline-none placeholder:text-gray-9", hearing || sheet ? "text-[16px] leading-6" : "text-2", liveFieldClass(hearing && !edited, text))} />
-          <LiveWords live={hearing && !edited} text={text} tail={tail} field={input} className={cn("px-1 py-1", hearing || sheet ? "text-[16px] leading-6" : "text-2")} />
+            {field(cn("max-h-[6.5rem] px-1 py-1", hearing || sheet ? "text-[16px] leading-6" : "text-2"), cn("px-1 py-1", hearing || sheet ? "text-[16px] leading-6" : "text-2"))}
           </div>
           {micMode !== "none" ? (
             <button type="button" data-testid={ASSIST_TID.mic} data-mode={micMode} aria-label={ASSIST_COPY.mic} aria-pressed={hearing} title={hearing ? ASSIST_COPY.stop : micTitle} onClick={onMic}
@@ -1824,8 +1880,23 @@ function Composer({ at, sheet, about, onClearAbout, replying, onClearReply, cont
           </div>
         ) : edited && text ? <p className="px-1 text-1 text-gray-10">{C.editHint}</p> : null}
         {voice !== "idle" ? <CaptionsLine mode={micMode} className="px-1" /> : null}
-        <p role="status" data-testid={ASSIST_TID.voiceNote} className={cn("px-1 text-1 text-amber-11", !noteShown && "sr-only")}>{noteShown}</p>
+        {note("px-1")}
       </form>
     </FloatingCard>
+  );
+}
+
+/** Hands-free's pill under the live words (option B): Cancel, the level as a wave, the time listened, and Send. */
+function ListenPill({ level, mode, onCancel }: { level: number | null; mode: string; onCancel: () => void }) {
+  const s = useElapsed();
+  return (
+    <div data-testid={ASSIST_TID.listenPill} data-mode={mode} className="flex h-9 items-center gap-2 rounded-full bg-card px-1 shadow-[var(--shadow-modal)]">
+      <button type="button" data-testid={ASSIST_TID.listenCancel} aria-label={M.cancelListening} title={M.cancelTitle} onClick={onCancel}
+        className="grid size-7 place-items-center rounded-full text-gray-11 hover:bg-gray-3"><X className="size-3.5" /></button>
+      <LevelWave level={level} />
+      <span data-testid={ASSIST_TID.listenTimer} className="text-1 tabular-nums text-gray-11">{clockOf(s)}</span>
+      <button type="submit" data-testid={ASSIST_TID.send} aria-label={C.sendNow} title={M.sendTitle}
+        className="grid size-7 place-items-center rounded-full bg-gray-12 text-white"><ArrowUp className="size-3.5" /></button>
+    </div>
   );
 }

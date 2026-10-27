@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { LevelMeter, LiveWords, liveFieldClass } from "../src/components/assist/live-words";
+import { clockOf, LevelMeter, LevelWave, LiveWords, liveFieldClass, waveBar } from "../src/components/assist/live-words";
 import { CONVERSATION_COPY as C } from "../src/components/assist/copy";
 
 const srcOf = (rel: string) => readFileSync(fileURLToPath(new URL(`../src/components/${rel}`, import.meta.url)), "utf8").replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
@@ -34,6 +34,33 @@ describe("the live words layer", () => {
     expect(html.match(/bg-red-9/g)).toHaveLength(2);
     expect(html.match(/bg-gray-6/g)).toHaveLength(2);
     expect(renderToStaticMarkup(<LevelMeter level={null} />)).toBe("");
+  });
+});
+
+describe("hands-free's pill (option B)", () => {
+  it("draws twelve agent-coloured bars, low at silence and 16 px at full", () => {
+    const html = renderToStaticMarkup(<LevelWave level={0.3} />);
+    expect(html.match(/bg-agent/g)).toHaveLength(12);
+    expect(html).toContain('data-testid="assist-level"');
+    expect(waveBar(0)).toBe(3);
+    expect(waveBar(0.3)).toBe(10);
+    expect(waveBar(0.6)).toBe(16);
+    expect(waveBar(2)).toBe(16);
+    expect(waveBar(-1)).toBe(3);
+  });
+  it("rests and pulses with no level to read", () => {
+    expect(renderToStaticMarkup(<LevelWave level={null} />).match(/motion-safe:animate-pulse/g)).toHaveLength(12);
+  });
+  it("shows the time listened as m:ss", () => {
+    expect(clockOf(0)).toBe("0:00");
+    expect(clockOf(7)).toBe("0:07");
+    expect(clockOf(92)).toBe("1:32");
+  });
+  it("is the composer while hands-free listens at the cursor, with no sentence of instructions on screen", () => {
+    const s = srcOf("assist/assistant.tsx");
+    expect(s).toContain('const pill = hearing && kind === "hands-free" && !edited && !sheet;');
+    expect(s).toMatch(/<ListenPill level=\{level\} mode=\{micMode\} onCancel=\{onCancelListening\} \/>/);
+    expect(s).toContain('<p id="assist-hands-free-keys" className="sr-only">{M.handsFree}</p>');
   });
 });
 

@@ -444,19 +444,50 @@ test.describe("GP30 agent mode at the cursor", () => {
       await page.mouse.click(spot.x, spot.y, { button: "right" });
       const composer = page.getByTestId(A.composer);
       await expect(page.getByTestId(A.input)).toHaveValue("How many paychecks need review on the October 30 draft?");
-      await expect(composer.getByTestId(A.transcript)).toHaveText("Listening hands-free. Pauses never send: double right-click or press Enter to send, Esc to cancel.");
+      const pill = composer.getByTestId(A.listenPill);
+      await expect(pill.getByTestId(A.listenCancel)).toHaveAttribute("title", "Cancel (Esc)");
+      await expect(pill.getByTestId(A.send)).toHaveAttribute("title", "Send (Enter or a double right-click)");
+      await expect(composer.getByTestId(A.transcript)).toHaveCount(0);
       await expect(page.getByTestId(AM.cue)).toHaveAttribute("data-cue", "listen");
       await expect(page.getByTestId(AM.cue).getByTestId(AM.bars)).toBeVisible();
       await page.waitForTimeout(2_500);
       expect(posted, "pauses to think never send").toBe(0);
     });
 
-    await test.step("Escape cancels: the words are dropped and nothing is sent; a second Escape leaves agent mode", async () => {
+    await test.step("Escape cancels: the words are dropped and nothing is sent; a second Escape closes the box and leaves agent mode", async () => {
       await page.keyboard.press("Escape");
       await expect(page.getByTestId(A.input)).toHaveValue("");
+      await expect(page.getByTestId(A.composer).getByTestId(A.listenPill)).toHaveCount(0);
       await expect(page.getByTestId(AM.cue)).toHaveAttribute("data-cue", "mode");
       expect(posted).toBe(0);
       await page.keyboard.press("Escape");
+      await expect(page.getByTestId(A.composer)).toHaveCount(0);
+      await expect(agentMode(page)).toHaveCount(0);
+      await page.waitForTimeout(450);
+    });
+
+    await test.step("the pill's Cancel is the first Escape: the words go and the box stays to type in; a click in the words leaves the pill for the ordinary composer", async () => {
+      await page.mouse.click(spot.x, spot.y, { button: "right" });
+      await page.mouse.click(spot.x, spot.y, { button: "right" });
+      const composer = page.getByTestId(A.composer);
+      await expect(page.getByTestId(A.input)).toHaveValue("How many paychecks need review on the October 30 draft?");
+      await composer.getByTestId(A.listenCancel).click();
+      await expect(composer.getByTestId(A.listenPill)).toHaveCount(0);
+      await expect(page.getByTestId(A.input)).toHaveValue("");
+      await expect(page.getByTestId(A.input)).toBeFocused();
+      expect(posted).toBe(0);
+      for (let i = 0; i < 3 && (await agentMode(page).count()); i++) { await page.keyboard.press("Escape"); await page.waitForTimeout(100); }
+      await expect(agentMode(page)).toHaveCount(0);
+      await page.waitForTimeout(450);
+      await page.mouse.click(spot.x, spot.y, { button: "right" });
+      await page.mouse.click(spot.x, spot.y, { button: "right" });
+      await expect(page.getByTestId(A.input)).toHaveValue("How many paychecks need review on the October 30 draft?");
+      await page.getByTestId(A.input).click();
+      await expect(composer.getByTestId(A.listenPill)).toHaveCount(0);
+      await expect(page.getByTestId(A.input)).toBeFocused();
+      await expect(page.getByTestId(A.input)).toHaveValue("How many paychecks need review on the October 30 draft?");
+      expect(posted).toBe(0);
+      for (let i = 0; i < 3 && (await agentMode(page).count()); i++) { await page.keyboard.press("Escape"); await page.waitForTimeout(100); }
       await expect(agentMode(page)).toHaveCount(0);
       await page.waitForTimeout(450);
     });

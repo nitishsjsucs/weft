@@ -5,7 +5,7 @@
 // tentative tail in gray, revised in place, with older lines scrolling up. Not announced (aria-live off). Also here:
 // the level meter beside "Listening...", and the line that says how live captions are doing (the first use's
 // download, or why words now appear only when the person stops).
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { cn } from "@weft/ui";
 import { ASSIST_TID } from "../../../../../packages/contracts/src/ext/assist";
 import { asrState, checkLocalAsr, subscribeAsr, useLocalAsr } from "./local-asr";
@@ -49,6 +49,43 @@ export function LevelMeter({ level }: { level: number | null }) {
     </span>
   );
 }
+
+/** A wave bar's height for a level (speech sits around 0.1 to 0.6): 3 px at silence, 16 px at full. */
+export const waveBar = (level: number): number => Math.round(3 + Math.min(1, Math.max(0, level) / 0.6) * 13);
+
+/**
+ * Hands-free's pill (option B): twelve bars of the microphone's level in the agent's red-orange, newest on the right,
+ * sampled every 90 ms. With no level to read the bars rest low and pulse.
+ */
+export function LevelWave({ level, bars = 12 }: { level: number | null; bars?: number }) {
+  const latest = useRef(0);
+  latest.current = level ?? 0;
+  const [seen, setSeen] = useState<number[]>(() => Array.from({ length: bars }, () => 0));
+  const on = level !== null;
+  useEffect(() => {
+    if (!on) return;
+    const t = setInterval(() => setSeen((h) => [...h.slice(1), latest.current]), 90);
+    return () => clearInterval(t);
+  }, [on]);
+  return (
+    <span aria-hidden data-testid={ASSIST_TID.level} className="flex h-4 items-center gap-[2px]">
+      {seen.map((v, i) => <span key={i} className={cn("w-[2px] rounded-full bg-agent", !on && "motion-safe:animate-pulse")} style={{ height: `${waveBar(v)}px` }} />)}
+    </span>
+  );
+}
+
+/** Whole seconds since the caller mounted, counted four times a second. */
+export function useElapsed(): number {
+  const [s, setS] = useState(0);
+  useEffect(() => {
+    const start = Date.now();
+    const t = setInterval(() => setS(Math.floor((Date.now() - start) / 1000)), 250);
+    return () => clearInterval(t);
+  }, []);
+  return s;
+}
+/** Seconds as the pill shows them: 0:07, 1:32. */
+export const clockOf = (s: number): string => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
 /** How live captions are doing, for the line under a composer: the download, or why words wait for the stop. */
 export function captionsLine(s: { status: string; progress: number | null }, mode: VoiceInMode): string | null {

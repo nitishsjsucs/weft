@@ -166,7 +166,7 @@ for (const size of SIZES) {
         await page.waitForTimeout(450);
       });
 
-      await test.step("a double right-click listens hands-free: the words wait through a pause, Escape drops them", async () => {
+      await test.step("a double right-click listens hands-free: the words wait through a pause, Escape drops them, a second Escape closes the box", async () => {
         const before = posted;
         await page.mouse.click(spot.x, spot.y, { button: "right" });
         await page.mouse.click(spot.x, spot.y, { button: "right" });
@@ -181,6 +181,7 @@ for (const size of SIZES) {
         await expect(page.getByTestId(AM.cue)).toHaveAttribute("data-cue", "mode");
         expect(posted).toBe(before);
         await page.keyboard.press("Escape");
+        await expect(page.getByTestId(A.composer)).toHaveCount(0);
         await expect(agentMode(page)).toHaveCount(0);
         await page.waitForTimeout(450);
       });

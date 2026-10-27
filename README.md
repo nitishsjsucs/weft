@@ -203,9 +203,11 @@ How to open it and continue:
   copies it.
 - **Hold the right button** to talk (push-to-talk): "Talking… release to send" and level bars beside the cursor, and
   the release sends it, however long it was held (on Windows the browser's menu event comes after the release, and
-  the assistant swallows it there too). **Double right-click** listens hands-free: the words appear live, pauses to think never send,
-  a second double right-click or Enter sends, Escape cancels, and after 60 s of silence it stops listening and keeps
-  the words for Enter. A small spinner beside the cursor says it is thinking. While Weft speaks, a right-click stops
+  the assistant swallows it there too). **Double right-click** listens hands-free: the words appear live in a small
+  caption over a pill (Cancel, the level as moving bars, the time listened, and Send), pauses to think never send, a
+  second double right-click or Enter sends, Escape (or the pill's Cancel) drops the words and stops listening and a
+  second Escape closes the box, a click in the words stops listening so they can be edited, and after 60 s of silence it stops listening and keeps the words
+  for Enter. A small spinner beside the cursor says it is thinking. While Weft speaks, a right-click stops
   the speech. On a touch screen (no right button) the assistant's icon docks in the corner instead, and **Hide the
   assistant icon** in the Viewing as menu turns it off there.
 - **Ctrl or Cmd J** opens the composer. Within 10 minutes of the last turn it continues the conversation and says so
@@ -741,7 +743,8 @@ Flows on the base world, retaken on 2026-10-23 for the sidebar's Agent item and 
   dialogue, the cited answer with its named chip and Show me buttons in the panel), `46-assist-walkthrough` (walk me
   through: step 1 of 5 of running payroll, on the tour's ring), `47-assist-long-answer` (the steps of running payroll:
   the dialogue's one-sentence summary, the list and its Take me there in the panel), `48-assist-live-words`
-  (hands-free listening from a double right-click: the level meter, committed words and the tentative tail in gray,
+  (hands-free listening from a double right-click: the caption of committed words with the tentative tail in gray,
+  over the pill with Cancel, the level bars, the time listened and Send,
   from a stubbed recognizer), `49-assist-proposal` (an off-cycle bonus as a task: the dialogue's summary, and in the
   panel its card with High risk, Moves money and Can't be undone, then Continue now, Stop task, Show me what happened
   and Show me in the Inbox), `50-assist-follow-up` (Ctrl or Cmd J within 10 minutes: "Continues: <title>") and
