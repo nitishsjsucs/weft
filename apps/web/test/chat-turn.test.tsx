@@ -91,6 +91,12 @@ describe("citation chips", () => {
     expect(c.detail).toMatch(/48 paychecks, 4 need review/);
     expect(c.detail).not.toMatch(/pay_2026/);
     expect(citeInfo(steps, "res_9999")).toBeNull();
+    // A list's summary names its records before the semicolon; the chip stops there (Ruth Okoro's vacation answer, 2026-10-27).
+    const listed = [{ ...steps[0]!, result: { outcome: { ok: true, status: "done", resultId: "res_0246", summary: "5 time-off requests; Ruth Okoro: Nov 26 and Nov 27 are company holidays, charged 0 hours" } } }] as typeof steps;
+    expect(citeInfo(listed, "res_0246")?.label).toBe("5 time-off requests");
+    // A memory page by its title, not "Memory page Payroll t..." (the deadlines answer, 2026-10-27).
+    const page = [{ ...steps[0]!, toolName: "memory__read", toolArgs: { path: "knowledge/facts/payroll-tax-calendar.md" }, result: { outcome: { ok: true, status: "done", resultId: "res_0229", summary: "Read knowledge/facts/payroll-tax-calendar.md", data: { path: "knowledge/facts/payroll-tax-calendar.md", body: "# Payroll tax calendar\n\nForm 941 is due..." } } } }] as typeof steps;
+    expect(citeInfo(page, "res_0229")?.label).toBe("Payroll tax calendar");
     const long = citeInfo([row({ toolName: "memory__search", result: { outcome: { ok: true, resultId: "res_1", summary: "x".repeat(400) } } })], "res_1")!;
     expect(long.label.length).toBeLessThanOrEqual(22);
     expect(long.detail.length).toBeLessThanOrEqual(150);

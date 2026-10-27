@@ -139,9 +139,12 @@ export function citeInfo(steps: readonly RunStepRow[], id: string): CiteInfo | n
   });
   if (!s) return null;
   const summary = stepSummary(s);
-  const name = head(summary)
+  // The first clause names the record: a list's summary goes on after a semicolon ("5 time-off requests; Ruth Okoro: ...").
+  const name = head(summary).split(";")[0]!
     .replace(/^(?:Read|Found|Checked|Listed|Looked at|Looked up|Searched|Opened)\s+/i, "")
     .replace(/^the\s+/i, "")
+    // A memory page by its own title ("Read the memory page Payroll tax calendar" is "Payroll tax calendar").
+    .replace(/^memory page\s+/i, "").replace(/'s memory page$/i, "")
     .replace(/\s*\([^)]*\)\s*$/, "")
     .trim();
   const ns = (toolLabel(s.toolName) ?? "").split(".")[0] ?? "";
