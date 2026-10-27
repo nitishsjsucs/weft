@@ -39,6 +39,7 @@ export {
   inputGroupAddonVariants, inputGroupButtonVariants,
 } from "./input-group";
 export { Spinner } from "./spinner";
+export { ConfirmDialog } from "./alert-dialog";
 export { Empty, EmptyHeader, EmptyTitle, EmptyDescription, EmptyContent, EmptyMedia, emptyMediaVariants } from "./empty";
 export {
   MessageScrollerProvider, MessageScroller, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem,

@@ -18,9 +18,10 @@
 // one prerendered file. Lists poll through useGet; runs stream through RunFeed's watchRun.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { useRouter } from "next/navigation";
-import { Archive, ArchiveRestore, ArrowLeft, ChevronDown, Info, MessageSquare, Mic, Minimize2, Pencil, Repeat, Search, Square, SquarePen } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, ChevronDown, Info, MessageSquare, Mic, Minimize2, MoreHorizontal, Pencil, Repeat, Search, Square, SquarePen, Trash2 } from "lucide-react";
 import {
-  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, InputGroupButton, InputGroupTextarea, Kbd, Tabs, TabsList, TabsTrigger,
+  Button, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, InputGroupButton, InputGroupTextarea, Kbd, Tabs,
+  TabsList, TabsTrigger,
 } from "@weft/ui/components";
 import { cn } from "@weft/ui";
 import type { AgentRunRow } from "@weft/contracts";
@@ -79,6 +80,11 @@ export const AGENT_PAGE_COPY = {
   archive: "Archive",
   unarchive: "Restore from archive",
   archivedNote: "Archived. It is hidden from the list, and its runs stay in the audit log.",
+  delete: "Delete",
+  deleteTitle: "Delete this conversation?",
+  deleteBody: (t: string) => `“${t}” leaves your list, Archived included, and can't be opened again. The audit log keeps its record of what the agent did.`,
+  cancel: "Cancel",
+  rowMenu: (t: string) => `More for ${t}`,
   titleMenu: (t: string) => `${t}: conversation menu`,
   back: (page: string | null) => (page ? `Back to ${page}` : "Back"),
   phoneBack: "Conversations",
@@ -151,34 +157,92 @@ export function BackgroundItem({ r, name, now, href, current = false, onSelect, 
   );
 }
 
-function ConversationItem({ c, now, href, current, onSelect, needsYou = false }: { c: Conversation; now: string; href: string; current: boolean; onSelect: () => void; needsYou?: boolean }) {
+function ConversationItem({ c, now, href, current, onSelect, needsYou = false, menu = false }: { c: Conversation; now: string; href: string; current: boolean; onSelect: () => void; needsYou?: boolean; menu?: boolean }) {
   return (
     <SelectLink href={href} onSelect={onSelect} data-testid={T.thread} data-key={c.key} aria-current={current ? "page" : undefined} title={`${c.title} · ${C.turns(c.runs.length)}`} className={rowClass(current)}>
       {needsYou ? <MessageSquare aria-hidden strokeWidth={1.5} className="size-3.5 shrink-0 text-gray-10" /> : null}
       <span className="min-w-0 flex-1 truncate text-[13px] leading-5 font-medium text-gray-12">{c.title}</span>
-      <span className="shrink-0 text-[11px] text-gray-10 tabular">{needsYou && c.pending ? C.changes(c.pending) : shortAgo(c.lastAt, now)}</span>
+      {/* The row's menu button takes the time's place while the row is hovered, its menu is open or it has keyboard focus. */}
+      <span className={cn("shrink-0 text-[11px] text-gray-10 tabular", menu && "group-hover/row:invisible group-has-[[data-state=open]]/row:invisible group-has-[button:focus-visible]/row:invisible")}>
+        {needsYou && c.pending ? C.changes(c.pending) : shortAgo(c.lastAt, now)}
+      </span>
     </SelectLink>
   );
 }
 
-function GroupLabel({ children, count, testId }: { children: ReactNode; count?: number; testId?: string }) {
+/** A group's heading, which folds the group: the chevron shows on hover and stays while it is folded. */
+function GroupLabel({ children, count, testId, folded, onToggle, controls }: { children: ReactNode; count?: number; testId?: string; folded: boolean; onToggle: () => void; controls: string }) {
   return (
-    <div className="flex items-center gap-1.5 px-2.5 pt-3 pb-1 text-[11px] font-medium text-gray-10">
+    <button type="button" data-testid={L.groupToggle} aria-expanded={!folded} aria-controls={controls} onClick={onToggle}
+      className="group/label mt-1.5 flex h-7 w-full items-center gap-1.5 rounded-md px-2.5 text-left text-[11px] font-medium text-gray-10 outline-none hover:text-gray-12 focus-visible:ring-2 focus-visible:ring-[var(--blue-9)]">
       <span>{children}</span>
       {count !== undefined ? <span data-testid={testId} className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-gray-a4 px-1 text-[10px] font-semibold text-gray-12 tabular">{count}</span> : null}
-    </div>
+      <ChevronDown aria-hidden strokeWidth={1.5} className={cn("size-3 transition-[transform,opacity] duration-150 ease-out motion-reduce:transition-none",
+        folded ? "-rotate-90" : "opacity-0 group-hover/label:opacity-100 group-focus-visible/label:opacity-100")} />
+    </button>
   );
 }
 
-function ConversationList({ conversations, background, routineName, selectedKey, now, base, keep, loading, archived, onArchived, onSelect, onNewChat, newChatKey }: {
+/** localStorage: the list groups the person folded (Needs you, Today, Previous 7 days...), remembered in this browser. */
+const FOLDED_KEY = "weft.agentPage.folded";
+const NEEDS_YOU = "needs-you";
+function useFoldedGroups(): [ReadonlySet<string>, (key: string) => void] {
+  const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
+  // Read after mount: the static export prerenders the list with every group open.
+  useEffect(() => {
+    try {
+      const v: unknown = JSON.parse(window.localStorage.getItem(FOLDED_KEY) ?? "[]");
+      if (Array.isArray(v)) setFolded(new Set(v.filter((x): x is string => typeof x === "string")));
+    } catch { /* storage blocked: every group starts open */ }
+  }, []);
+  const toggle = (key: string) => setFolded((cur) => {
+    const next = new Set(cur);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    try { window.localStorage.setItem(FOLDED_KEY, JSON.stringify([...next])); } catch { /* storage blocked: folded for this visit */ }
+    return next;
+  });
+  return [folded, toggle];
+}
+
+/** A conversation row's menu: Rename (in the title, once it opens), Archive or Restore, and Delete (after a confirm). */
+function RowMenu({ title, archived, onRename, onArchive, onDelete }: { title: string; archived: boolean; onRename: () => void; onArchive: (on: boolean) => void; onDelete: () => void }) {
+  // Rename moves focus to the title's field and Delete to its dialog: the closing menu must not take focus back.
+  const away = useRef(false);
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" data-testid={L.rowMenu} aria-label={C.rowMenu(title)}
+          className="absolute top-1/2 right-1.5 grid size-6 -translate-y-1/2 place-items-center rounded-md text-gray-10 opacity-0 outline-none hover:bg-gray-a4 hover:text-gray-12 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[var(--blue-9)] group-hover/row:opacity-100 data-[state=open]:bg-gray-a4 data-[state=open]:opacity-100">
+          <MoreHorizontal aria-hidden strokeWidth={1.5} className="size-4" />
+        </button>
+      </DropdownMenuTrigger>
+      {/* In a portal on the body: marked as the reading pane's, so agent mode leaves its clicks alone. */}
+      <DropdownMenuContent align="end" className="w-48" data-agent-surface="" onCloseAutoFocus={(e) => { if (away.current) { away.current = false; e.preventDefault(); } }}>
+        <DropdownMenuItem data-testid={L.rename} onSelect={() => { away.current = true; onRename(); }}><Pencil aria-hidden strokeWidth={1.5} className="size-4 text-gray-11" /> {C.rename}</DropdownMenuItem>
+        {archived
+          ? <DropdownMenuItem data-testid={L.unarchive} onSelect={() => onArchive(false)}><ArchiveRestore aria-hidden strokeWidth={1.5} className="size-4 text-gray-11" /> {C.unarchive}</DropdownMenuItem>
+          : <DropdownMenuItem data-testid={L.archive} onSelect={() => onArchive(true)}><Archive aria-hidden strokeWidth={1.5} className="size-4 text-gray-11" /> {C.archive}</DropdownMenuItem>}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem data-testid={L.delete} onSelect={() => { away.current = true; onDelete(); }} className="text-red-11 data-[highlighted]:bg-red-3"><Trash2 aria-hidden strokeWidth={1.5} className="size-4" /> {C.delete}</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function ConversationList({ conversations, background, routineName, selectedKey, now, base, keep, loading, archived, onArchived, onSelect, onNewChat, newChatKey, onRename, onArchive, onDelete }: {
   conversations: Conversation[]; background: BgRow[]; routineName: (r: AgentRunRow) => string; selectedKey: string | null; now: string; base: string;
   keep: Record<string, string | null>; loading: { threads: boolean; background: boolean }; archived: boolean; onArchived: (on: boolean) => void;
   onSelect: (sel: Selection) => void; onNewChat: () => void; newChatKey: string;
+  /** A row's menu: rename the thread (it opens first), archive or restore it, delete it (after a confirm). */
+  onRename: (sel: Selection, threadId: string) => void; onArchive: (threadId: string, on: boolean) => void; onDelete: (threadId: string, title: string) => void;
 }) {
   // The list's switch is in the link (?tab=background; Conversations when absent), beside the selected thread or run.
   const [tabParam, setTabParam] = useUrlState("tab", oneOf(PAGE_TABS.agent));
   const tab = (tabParam ?? "threads") as "threads" | "background";
   const [query, setQuery] = useState("");
+  // A search shows every match, folded groups included.
+  const [folded, toggleFold] = useFoldedGroups();
+  const isFolded = (key: string) => !query.trim() && folded.has(key);
   const sections = useMemo(() => listSections({ conversations, background, routineName, filter: archived ? "threads" : tab, query, now, archived }), [conversations, background, routineName, tab, query, now, archived]);
   const selOf = (x: ListItem): Selection => x.kind === "background" ? { kind: "run", runId: x.run.id }
     : x.conversation.threadId ? { kind: "thread", threadId: x.conversation.threadId } : { kind: "run", runId: x.conversation.runs[0]!.id };
@@ -186,11 +250,13 @@ function ConversationList({ conversations, background, routineName, selectedKey,
     const sel = selOf(x);
     const href = selectionHref(base, sel, keep);
     const current = x.key === selectedKey;
+    const threadId = x.kind === "conversation" ? x.conversation.threadId : null;
     return (
-      <li key={`${needsYou ? "n" : "g"}:${x.key}`}>
+      <li key={`${needsYou ? "n" : "g"}:${x.key}`} className="group/row relative">
         {x.kind === "conversation"
-          ? <ConversationItem c={x.conversation} now={now} href={href} current={current} onSelect={() => onSelect(sel)} needsYou={needsYou} />
+          ? <ConversationItem c={x.conversation} now={now} href={href} current={current} onSelect={() => onSelect(sel)} needsYou={needsYou} menu={!!threadId} />
           : <BackgroundItem r={x.run} name={x.title} now={now} href={href} current={current} onSelect={() => onSelect(sel)} needsYou={needsYou} />}
+        {threadId ? <RowMenu title={x.title} archived={archived} onRename={() => onRename(sel, threadId)} onArchive={(on) => onArchive(threadId, on)} onDelete={() => onDelete(threadId, x.title)} /> : null}
       </li>
     );
   };
@@ -227,17 +293,20 @@ function ConversationList({ conversations, background, routineName, selectedKey,
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
         {sections.needsYou.length ? (
-          <section data-testid={L.needsYou} aria-label={C.needsYou}>
-            <GroupLabel count={sections.needsYou.length} testId={L.needsYouCount}>{C.needsYou}</GroupLabel>
-            <ul className="flex flex-col gap-0.5">{sections.needsYou.map((x) => row(x, true))}</ul>
+          <section data-testid={L.needsYou} aria-label={C.needsYou} data-folded={isFolded(NEEDS_YOU) ? "" : undefined}>
+            <GroupLabel count={sections.needsYou.length} testId={L.needsYouCount} folded={isFolded(NEEDS_YOU)} onToggle={() => toggleFold(NEEDS_YOU)} controls="agent-list-needs-you">{C.needsYou}</GroupLabel>
+            <ul id="agent-list-needs-you" hidden={isFolded(NEEDS_YOU)} className="flex flex-col gap-0.5">{sections.needsYou.map((x) => row(x, true))}</ul>
           </section>
         ) : null}
-        {sections.groups.map((g) => (
-          <section key={g.label} data-testid={L.group} data-group={g.label} aria-label={g.label}>
-            <GroupLabel>{g.label}</GroupLabel>
-            <ul className="flex flex-col gap-0.5" aria-label={mine ? C.conversations : C.background}>{g.items.map((x) => row(x))}</ul>
-          </section>
-        ))}
+        {sections.groups.map((g) => {
+          const id = `agent-list-${g.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+          return (
+            <section key={g.label} data-testid={L.group} data-group={g.label} aria-label={g.label} data-folded={isFolded(g.label) ? "" : undefined}>
+              <GroupLabel folded={isFolded(g.label)} onToggle={() => toggleFold(g.label)} controls={id}>{g.label}</GroupLabel>
+              <ul id={id} hidden={isFolded(g.label)} className="flex flex-col gap-0.5" aria-label={mine ? C.conversations : C.background}>{g.items.map((x) => row(x))}</ul>
+            </section>
+          );
+        })}
         {empty ? (
           <p data-testid={mine ? T.threadsEmpty : T.backgroundEmpty} className="px-2.5 py-3 text-[13px] text-gray-10">
             {busy ? C.loading : query.trim() ? C.noMatch : archived ? C.noArchived : mine ? C.noConversations : C.noBackground}
@@ -381,12 +450,22 @@ function PageComposer({ fieldRef, text, setText, onSend, onStop, working, busy, 
   );
 }
 
-/** The title with its menu (Rename, Open in panel, Archive), or the field that renames it. */
-function TitleMenu({ title, canRename, canArchive, archived, onRename, onOpenInPanel, onArchive }: {
+/**
+ * The title with its menu (Rename, Open in panel, Archive, Delete), or the field that renames it. `startRenaming`: a
+ * row's Rename opened this conversation, so the field opens at once.
+ */
+function TitleMenu({ title, canRename, canArchive, archived, onRename, onOpenInPanel, onArchive, onDelete, startRenaming = false, onRenameStarted }: {
   title: string; canRename: boolean; canArchive: boolean; archived: boolean;
-  onRename: (title: string | null) => void; onOpenInPanel: () => void; onArchive: (on: boolean) => void;
+  onRename: (title: string | null) => void; onOpenInPanel: () => void; onArchive: (on: boolean) => void; onDelete: () => void;
+  startRenaming?: boolean; onRenameStarted?: () => void;
 }) {
   const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (!startRenaming || !canRename) return;
+    setDraft(title);
+    setEditing(true);
+    onRenameStarted?.();
+  }, [startRenaming, canRename]); // eslint-disable-line react-hooks/exhaustive-deps
   const [draft, setDraft] = useState(title);
   const input = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -426,11 +505,14 @@ function TitleMenu({ title, canRename, canArchive, archived, onRename, onOpenInP
       {/* Rename moves focus to its field: the closing menu must not take it back to the title. */}
       {/* In a portal on the body: marked as the reading pane's, so agent mode leaves its clicks alone. */}
       <DropdownMenuContent align="start" className="w-56" data-agent-surface="" onCloseAutoFocus={(e) => { if (renaming.current) { renaming.current = false; e.preventDefault(); } }}>
+        {/* Rename and Delete move focus (to the field, to the dialog): the closing menu must not take it back. */}
         {canRename ? <DropdownMenuItem data-testid={L.rename} onSelect={() => { renaming.current = true; setDraft(title); setEditing(true); }}><Pencil aria-hidden strokeWidth={1.5} className="size-4 text-gray-11" /> {C.rename}</DropdownMenuItem> : null}
         <DropdownMenuItem data-testid={L.openInPanel} onSelect={onOpenInPanel}><Minimize2 aria-hidden strokeWidth={1.5} className="size-4 text-gray-11" /> {C.openInPanel}</DropdownMenuItem>
         {canArchive ? (archived
           ? <DropdownMenuItem data-testid={L.unarchive} onSelect={() => onArchive(false)}><ArchiveRestore aria-hidden strokeWidth={1.5} className="size-4 text-gray-11" /> {C.unarchive}</DropdownMenuItem>
           : <DropdownMenuItem data-testid={L.archive} onSelect={() => onArchive(true)}><Archive aria-hidden strokeWidth={1.5} className="size-4 text-gray-11" /> {C.archive}</DropdownMenuItem>) : null}
+        {canArchive ? <DropdownMenuSeparator /> : null}
+        {canArchive ? <DropdownMenuItem data-testid={L.delete} onSelect={() => { renaming.current = true; onDelete(); }} className="text-red-11 data-[highlighted]:bg-red-3"><Trash2 aria-hidden strokeWidth={1.5} className="size-4" /> {C.delete}</DropdownMenuItem> : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -461,6 +543,17 @@ export function AgentPage() {
   const [pending, setPending] = useState<PendingTurn[]>([]);
   /** Renames and archive marks the person just made, shown before the lists catch up. */
   const [edits, setEdits] = useState<Record<string, AgentThreadMeta>>({});
+  /** The conversation Delete asks about (the confirm dialog is open while set), and the thread a row's Rename opened. */
+  const [deleting, setDeleting] = useState<{ threadId: string; title: string; from: "row" | "title" } | null>(null);
+  const [renameFor, setRenameFor] = useState<string | null>(null);
+  /**
+   * Where focus goes when the delete dialog closes: after a delete, the start view's composer (the open conversation
+   * went) or the list's New conversation; after Cancel, back to the menu button that asked.
+   */
+  const afterDelete = useRef<"composer" | "list" | "row" | "title">("list");
+  const deletingFor = useRef<string | null>(null);
+  /** Delete was pressed: the close that follows it in the same click keeps the focus target the delete chose. */
+  const confirming = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -507,8 +600,8 @@ export function AgentPage() {
   const chatRows = useMemo(() => ((chats.data as Page<ListRunRow>)?.data ?? []).map(edited), [chats.data, edits]); // eslint-disable-line react-hooks/exhaustive-deps
   const archivedRows = useMemo(() => ((archivedChats.data as Page<ListRunRow>)?.data ?? []).map(edited), [archivedChats.data, edits]); // eslint-disable-line react-hooks/exhaustive-deps
   // An archive or a restore just made moves the conversation between the two lists before the next poll.
-  const conversations = useMemo(() => groupConversations(chatRows).filter((c) => !c.meta?.archivedAt), [chatRows]);
-  const archivedList = useMemo(() => groupConversations([...archivedRows, ...chatRows.filter((r) => r.thread?.archivedAt)]).filter((c) => !!c.meta?.archivedAt), [archivedRows, chatRows]);
+  const conversations = useMemo(() => groupConversations(chatRows).filter((c) => !c.meta?.archivedAt && !c.meta?.deletedAt), [chatRows]);
+  const archivedList = useMemo(() => groupConversations([...archivedRows, ...chatRows.filter((r) => r.thread?.archivedAt)]).filter((c) => !!c.meta?.archivedAt && !c.meta?.deletedAt), [archivedRows, chatRows]);
   const background = useMemo(() => backgroundRuns(((bg.data as Page<BgRow>)?.data ?? [])), [bg.data]);
   const routineNames = useMemo(() => new Map(((routines.data ?? []) as { id: string; name: string }[]).map((r) => [r.id, r.name])), [routines.data]);
   const routineName = useMemo(() => (r: AgentRunRow) => { const id = routineIdOf(r); return (id && routineNames.get(id)) ?? C.backgroundRun; }, [routineNames]);
@@ -636,16 +729,25 @@ export function AgentPage() {
     }
   }
 
-  /** Rename and Archive: the person's own conversation, saved on the server; the list shows it at once. */
-  async function editThread(threadId: string, update: { title?: string | null; archived?: boolean }) {
+  /** Rename, Archive and Delete: the person's own conversation, saved on the server; the list shows it at once. */
+  async function editThread(threadId: string, update: { title?: string | null; archived?: boolean; deleted?: true }) {
     setError(null);
-    const before = edits[threadId] ?? meta ?? { id: threadId, title: null, titleSource: null, archivedAt: null };
+    const listed = conversations.find((c) => c.threadId === threadId)?.meta ?? archivedList.find((c) => c.threadId === threadId)?.meta;
+    const before = edits[threadId] ?? (selThread === threadId ? meta : listed) ?? { id: threadId, title: null, titleSource: null, archivedAt: null };
     const optimistic: AgentThreadMeta = {
       ...before,
       ...(update.title !== undefined ? { title: update.title, titleSource: update.title ? "person" as const : null } : {}),
       ...(update.archived !== undefined ? { archivedAt: update.archived ? now : null } : {}),
+      ...(update.deleted ? { deletedAt: now } : {}),
     };
     setEdits((e) => ({ ...e, [threadId]: optimistic }));
+    // Delete leaves the conversation at once: the page goes to a new one if it was open, and the panel and the pointer
+    // start a new conversation instead of adding turns to a deleted one.
+    if (update.deleted) {
+      afterDelete.current = selThread === threadId ? "composer" : "list";
+      if (selThread === threadId) go({ kind: "new" });
+      if (agent.activeThreadId === threadId) agent.newConversation();
+    }
     try {
       const saved = (await client.put("/v1/agent/threads/:id", { params: { id: threadId }, body: update })) as AgentThreadMeta;
       setEdits((e) => ({ ...e, [threadId]: saved }));
@@ -729,7 +831,9 @@ export function AgentPage() {
         className={cn("w-[272px] shrink-0 bg-[var(--app-sidebar-bg)] tablet:flex tablet:border-r tablet:border-[var(--app-border)] max-tablet:w-full", detail ? "hidden" : "flex")}>
         <ConversationList conversations={showList} background={background} routineName={routineName} selectedKey={selectedKey} now={now} base={base} keep={keep}
           loading={{ threads: archivedView ? archivedChats.loading && !archivedChats.data : chats.loading && !chats.data, background: bg.loading && !bg.data }}
-          archived={archivedView} onArchived={(on) => setArchivedParam(on ? "1" : null)} onSelect={(s) => { go(s); setPhoneCompose(false); }} onNewChat={newChat} newChatKey={newChatKey} />
+          archived={archivedView} onArchived={(on) => setArchivedParam(on ? "1" : null)} onSelect={(s) => { go(s); setPhoneCompose(false); }} onNewChat={newChat} newChatKey={newChatKey}
+          onRename={(s, threadId) => { go(s); setPhoneCompose(false); setRenameFor(threadId); }} onArchive={(threadId, on) => void editThread(threadId, { archived: on })}
+          onDelete={(threadId, t) => requestAnimationFrame(() => setDeleting({ threadId, title: t, from: "row" }))} />
       </aside>
       {/* The reading pane stands for the panel in agent mode (data-agent-surface): its Approve, Show me, Copy, Retry, the
           composer and the title menu work as the panel's do; a click there never asks about the button instead. */}
@@ -749,7 +853,9 @@ export function AgentPage() {
             {current || bgRun ? (
               <TitleMenu key={current?.key ?? bgRun?.id} title={title} canRename={!!current?.threadId} canArchive={!!current?.threadId} archived={isArchived}
                 onRename={(t) => current?.threadId && void editThread(current.threadId, { title: t })} onOpenInPanel={openInPanel}
-                onArchive={(on) => current?.threadId && void editThread(current.threadId, { archived: on })} />
+                onArchive={(on) => current?.threadId && void editThread(current.threadId, { archived: on })}
+                onDelete={() => { const t = current?.threadId; if (t) requestAnimationFrame(() => setDeleting({ threadId: t, title, from: "title" })); }}
+                startRenaming={!!renameFor && renameFor === current?.threadId} onRenameStarted={() => setRenameFor(null)} />
             ) : (
               <h1 data-testid={T.title} className="min-w-0 truncate px-2 text-2 font-semibold">{title}</h1>
             )}
@@ -792,6 +898,23 @@ export function AgentPage() {
           </div>
         ) : null}
       </section>
+      <ConfirmDialog open={!!deleting} danger title={C.deleteTitle} description={deleting ? C.deleteBody(deleting.title) : ""} confirm={C.delete} cancel={C.cancel}
+        onOpenChange={(open) => {
+          if (open || !deleting) return;
+          if (confirming.current) { confirming.current = false; return; }
+          afterDelete.current = deleting.from; deletingFor.current = deleting.threadId; setDeleting(null);
+        }}
+        onConfirm={() => { const d = deleting; if (!d) return; confirming.current = true; setDeleting(null); void editThread(d.threadId, { deleted: true }); }}
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          const id = deletingFor.current;
+          const to = afterDelete.current === "composer" ? composerRef.current
+            : afterDelete.current === "title" ? document.querySelector<HTMLElement>(`[data-testid="${L.titleMenu}"]`)
+            : afterDelete.current === "row" && id ? document.querySelector(`[data-key="thread:${id}"]`)?.parentElement?.querySelector<HTMLElement>(`[data-testid="${L.rowMenu}"]`) ?? null
+            : document.querySelector<HTMLElement>(`[data-testid="${T.newChat}"]`);
+          requestAnimationFrame(() => to?.focus({ preventScroll: true }));
+        }}
+        contentProps={{ "data-testid": L.deleteConfirm, "data-agent-surface": "" }} />
     </div>
   );
 }

@@ -261,14 +261,15 @@ const routes: [string, RegExp, Handler][] = [
     return json(200, { ok: true, status: "done", resultId: id, data: { noticeId: id, agentRunId: runId }, summary: `Delivered ${scenario}`, actionSeq: ++world.counter, artifactRef: null, tainted: false, label: "synthetic" } satisfies ToolOutcome);
   }],
   ["POST", /^\/v1\/agent\/runs$/, (_m, _q, b) => json(200, { runId: startScriptedRun(String(b.text ?? ""), "chat") })],
-  // The Agent page's Rename and Archive (contracts ext/agent-threads.ts): the update merges into the thread's stored
-  // facts as the API's updateThread does (a title only when sent, the archive mark only when sent).
+  // The Agent page's Rename, Archive and Delete (contracts ext/agent-threads.ts): the update merges into the thread's
+  // stored facts as the API's updateThread does (a title only when sent, the archive mark only when sent, the delete mark for good).
   ["PUT", /^\/v1\/agent\/threads\/([^/]+)$/, (m, _q, b) => {
     const id = m[1]!;
     const cur = world.threads.get(id) ?? { id, title: null, titleSource: null, archivedAt: null };
     const next = { ...cur };
     if ("title" in b) { const title = typeof b.title === "string" ? cleanPersonTitle(b.title) || null : null; next.title = title; next.titleSource = title ? "person" : null; }
     if ("archived" in b) next.archivedAt = b.archived === true ? world.now : null;
+    if (b.deleted === true) next.deletedAt = world.now;
     world.threads.set(id, next);
     return json(200, next);
   }],

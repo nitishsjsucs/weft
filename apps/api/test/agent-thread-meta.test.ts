@@ -117,6 +117,30 @@ describe("on the scripted provider", () => {
     expect((await weft.app.request("/v1/agent/runs?trigger=chat&archived=yes", { headers: weft.uiHeaders(DANA) })).status).toBe(400);
   });
 
+  it("delete takes a conversation out of every list, Archived too, and it no longer opens; its runs stay for the audit log", async () => {
+    const t = thread();
+    const runId = await h.ask("What does our expense policy say about meals?", t);
+    const other = thread();
+    await h.ask("Who is out next month?", other);
+    // Not the person's: Theo cannot delete Dana's conversation.
+    expect((await h.put(t, { deleted: true }, THEO)).status).toBe(404);
+    // Delete is one way: false is refused.
+    expect((await h.put(t, { deleted: false })).status).toBe(400);
+    const gone = await h.put(t, { deleted: true });
+    expect(gone.status).toBe(200);
+    expect(gone.json.deletedAt).toBe(weft.clock.now());
+    expect((await h.list("?trigger=chat&limit=100")).some((r) => r.threadId === t)).toBe(false);
+    expect((await h.list("?trigger=chat&limit=100")).some((r) => r.threadId === other)).toBe(true);
+    // An archived conversation that is then deleted is not under Archived either.
+    expect((await h.put(other, { archived: true })).status).toBe(200);
+    expect((await h.put(other, { deleted: true })).status).toBe(200);
+    expect((await h.list("?trigger=chat&limit=100&archived=1")).some((r) => r.threadId === t || r.threadId === other)).toBe(false);
+    expect(await h.list(`?thread_id=${t}`)).toEqual([]);
+    // The run itself is kept: the audit log and the run page still read it.
+    expect((await weft.app.request(`/v1/agent/runs/${runId}`, { headers: weft.uiHeaders(DANA) })).status).toBe(200);
+    expect((await h.stored(t))?.deletedAt).toBe(weft.clock.now());
+  });
+
   it("counts the changes a turn filed that still wait for a decision, on conversations and on background runs", async () => {
     await weft.db.insert(settings).values({ key: W3_SETTINGS.chatCanPropose, valueJson: "true" }).onConflictDoUpdate({ target: settings.key, set: { valueJson: "true" } });
     const t = thread();

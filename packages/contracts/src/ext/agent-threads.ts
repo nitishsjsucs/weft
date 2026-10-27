@@ -1,8 +1,9 @@
 // The Agent page's conversations, stored (UI revamp feature 4b, additive; migration 0010_agent_threads.sql). A thread
 // is still the runs on agent_runs.thread_id; agent_threads adds what it was given: a short title the agent writes once
 // after the first answer (one small model call; the scripted provider writes none, so the first question stays the
-// title), the person's own name for it (Rename), and the archive mark (Archive hides it from the list; its runs stay
-// in the audit log, and the Archived filter brings it back). Types, constants and pure helpers only.
+// title), the person's own name for it (Rename), the archive mark (Archive hides it from the list; its runs stay in
+// the audit log, and the Archived filter brings it back), and the delete mark (Delete, migration 0011: it leaves every
+// list and no longer opens; its runs stay in the audit log). Types, constants and pure helpers only.
 
 /** A conversation's stored facts. `title` null: the list titles it by its first question. */
 export interface AgentThreadMeta {
@@ -12,6 +13,8 @@ export interface AgentThreadMeta {
   titleSource: "ai" | "person" | null;
   /** When it was archived (the simulated clock), or null. */
   archivedAt: string | null;
+  /** When the person deleted it, or null (additive: absent reads as not deleted). */
+  deletedAt?: string | null;
 }
 
 /**
@@ -27,8 +30,11 @@ export interface AgentRunListExtras { thread?: AgentThreadMeta | null; pending?:
  */
 export const ARCHIVED_QUERY = "archived";
 
-/** PUT /v1/agent/threads/:id. `title`: the person's name for it (null goes back to the first question); `archived`. */
-export interface AgentThreadUpdate { title?: string | null; archived?: boolean }
+/**
+ * PUT /v1/agent/threads/:id. `title`: the person's name for it (null goes back to the first question); `archived`;
+ * `deleted`: true only, and for good (a deleted conversation is not brought back; its runs stay in the audit log).
+ */
+export interface AgentThreadUpdate { title?: string | null; archived?: boolean; deleted?: true }
 
 /** A title the agent writes is at most this long; longer is cut at a word. */
 export const THREAD_TITLE_MAX = 48;
@@ -108,6 +114,12 @@ export const AGENT_THREADS_TID = {
   openInPanel: "agent-page-open-in-panel",
   archive: "agent-page-archive",
   unarchive: "agent-page-unarchive",
+  /** A conversation row's menu (Rename, Archive or Restore, Delete), its Delete, and the dialog that confirms it. */
+  rowMenu: "agent-page-row-menu",
+  delete: "agent-page-delete",
+  deleteConfirm: "agent-page-delete-confirm",
+  /** A list group's heading, which folds and unfolds the group (data-group on its section names it). */
+  groupToggle: "agent-page-group-toggle",
   /** The archived note's Restore button above the turns. */
   restoreInPane: "agent-page-restore-in-pane",
   back: "agent-page-back",

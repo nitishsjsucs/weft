@@ -29,6 +29,7 @@ describe("contract-typed mocks", () => {
     expect(await put({ archived: true })).toMatchObject({ title: null, archivedAt: expect.any(String) });
     expect(await put({ title: "  NY raise  " })).toMatchObject({ title: "NY raise", titleSource: "person", archivedAt: expect.any(String) });
     expect(await put({ archived: false })).toMatchObject({ title: "NY raise", titleSource: "person", archivedAt: null });
+    expect(await api.put("/v1/agent/threads/:id", { params: { id: "thr_mock000001" }, body: { deleted: true } })).toMatchObject({ title: "NY raise", deletedAt: expect.any(String) });
     expect(await put({ title: null })).toMatchObject({ title: null, titleSource: null, archivedAt: null });
   });
 

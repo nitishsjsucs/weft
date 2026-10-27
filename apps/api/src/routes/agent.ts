@@ -30,7 +30,7 @@ import { viewerScope } from "../http/scope";
 import { earlierTurns, lastQuestionInThread, lastRequest, openProposalsInThread, questionsOf, runsActingFor, threadBelongsToSomeoneElse } from "../agent/threads";
 import { AGENT_RUN_TRIGGERS, isThreadId, THREAD_ID_RE, type AgentRunTriggerFilter, type ConversationRunRow } from "../../../../packages/contracts/src/ext/agent-page";
 import { ARCHIVED_QUERY, cleanPersonTitle, THREAD_RENAME_MAX, type AgentRunListExtras } from "../../../../packages/contracts/src/ext/agent-threads";
-import { archivedThreads, pendingByRun, threadMetaFor, updateThread } from "../agent/thread-meta";
+import { archivedThreads, deletedThreads, pendingByRun, threadMetaFor, updateThread } from "../agent/thread-meta";
 
 // Steps carry raw model call args, so the trace and the SSE stream go through the executor's redactor (harness 9).
 // Route tests that pass a fake executor without a redactor get the value unchanged.
@@ -360,10 +360,13 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
     const scoped = conversation
       ? (session ? await runsActingFor(weft.db, session.companyId, session.principalId) : new Set<string>())
       : await ownRuns(c);
-    // The person's archived conversations: hidden from the list, or the list itself under the Archived filter.
+    // The person's archived conversations: hidden from the list, or the list itself under the Archived filter. A deleted
+    // one is in neither, and its thread no longer opens (`thread_id` reads nothing).
     const archived = trigger === "chat" && !rawThread && session ? await archivedThreads(weft.db, session.companyId, session.principalId) : null;
+    const deleted = conversation && session ? await deletedThreads(weft.db, session.companyId, session.principalId) : null;
     const onlyArchived = rawArchived === "1";
-    const shown = (x: { threadId: string | null }) => !archived || (onlyArchived ? !!x.threadId && archived.has(x.threadId) : !(x.threadId && archived.has(x.threadId)));
+    const shown = (x: { threadId: string | null }) => !(x.threadId && deleted?.has(x.threadId))
+      && (!archived || (onlyArchived ? !!x.threadId && archived.has(x.threadId) : !(x.threadId && archived.has(x.threadId))));
     const filter = { companyId, ...(trigger ? { trigger } : {}), ...(rawThread ? { threadId: rawThread } : {}) };
     const rows = scoped
       ? (await store.listRuns({ ...filter, limit: 100_000 })).filter((x) => scoped.has(x.id) && shown(x)).slice(0, limit + 1)
@@ -382,9 +385,9 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
     return c.json({ ...counts, data });
   });
 
-  // The Agent page's Rename and Archive (contracts ext/agent-threads.ts): the person's own conversation only (another
-  // person's thread, or one with no runs, is not found), from the app only (the route is ui_only).
-  const ThreadBody = z.object({ title: z.string().max(THREAD_RENAME_MAX * 4).nullable().optional(), archived: z.boolean().optional() }).strict();
+  // The Agent page's Rename, Archive and Delete (contracts ext/agent-threads.ts): the person's own conversation only
+  // (another person's thread, or one with no runs, is not found), from the app only (the route is ui_only).
+  const ThreadBody = z.object({ title: z.string().max(THREAD_RENAME_MAX * 4).nullable().optional(), archived: z.boolean().optional(), deleted: z.literal(true).optional() }).strict();
   r.put("/v1/agent/threads/:id", async (c) => {
     const s = c.get("session");
     if (!s) throw new Unauthorized();
@@ -392,7 +395,7 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
     const id = c.req.param("id");
     if (!isThreadId(id)) throw new ValidationError("A thread id is thr_ and 8 to 40 letters, digits, _ or -");
     const body = ThreadBody.parse(await c.req.json().catch(() => ({})));
-    if (body.title === undefined && body.archived === undefined) throw new ValidationError("Send a title (null goes back to the first question) or archived");
+    if (body.title === undefined && body.archived === undefined && body.deleted === undefined) throw new ValidationError("Send a title (null goes back to the first question), archived or deleted");
     if (typeof body.title === "string" && !cleanPersonTitle(body.title)) throw new ValidationError("A title needs at least one word");
     const runs = await weft.db.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.companyId, s.companyId), eq(agentRuns.threadId, id)));
     if (!runs.length || await threadBelongsToSomeoneElse(weft.db, s.companyId, id, s.principalId)) throw new NotFound(`No conversation ${id}`);

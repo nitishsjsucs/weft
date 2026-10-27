@@ -118,9 +118,15 @@ conversation list beside it on the same background, and the reading pane.
   own database, so they survive a reload, a new tab and an API restart, and go only with the world ("Reset workspace
   data..." or `POST /v1/sim/reset`).
 - **The header**: the title with a menu: **Rename**, **Open in panel** (back to the page you came from, with the panel
-  open on this conversation) and **Archive**. Archive hides the conversation from the list and keeps every run for the
-  audit log; **Archived** at the bottom of the list brings it back, and **Restore from archive** returns it. From the
-  panel's expand the header also has **Back to <page>**, and the browser's Back works too.
+  open on this conversation), **Archive** and **Delete**. Archive hides the conversation from the list and keeps every
+  run for the audit log; **Archived** at the bottom of the list brings it back, and **Restore from archive** returns it.
+  Delete asks first, then takes the conversation out of every list, Archived included, and it no longer opens; its runs
+  stay in the audit log, which is append-only (`agent_threads.deleted_at`, migration 0011). From the panel's expand the
+  header also has **Back to <page>**, and the browser's Back works too.
+- **The list's rows** have the same menu on hover (the **...** button where the time was): Rename (the conversation
+  opens with its title field ready), Archive or Restore, and Delete. Each group's heading (Needs you, Today, Previous
+  7 days...) folds the group; the folds are remembered in this browser, and a search still finds what a folded group
+  holds.
 - **Reading**: every turn in the side panel's own anatomy (below), with 15 px prose capped near 68 characters a line;
   charts, tables and approval cards use the full 760 px column. Retry asks again here, and Send becomes Stop while a
   turn works. A background run opens here too, with when it started and its status, never on the run page. **Show me**
@@ -201,15 +207,16 @@ How to open it and continue:
   once an open menu, dialog, rename field or the panel's mic has taken its own Escape. **Shift and right-click** is the
   browser's own menu, and fields keep the browser's menu too. A drag still selects text (it asks nothing), and Cmd C
   copies it.
-- **Hold the right button** to talk (push-to-talk): "Talking… release to send" and level bars beside the cursor, and
-  the release sends it, however long it was held (on Windows the browser's menu event comes after the release, and
-  the assistant swallows it there too). **Double right-click** listens hands-free: the words appear live in a small
-  caption over a pill (Cancel, the level as moving bars, the time listened, and Send), pauses to think never send, a
-  second double right-click or Enter sends, Escape (or the pill's Cancel) drops the words and stops listening and a
-  second Escape closes the box, a click in the words stops listening so they can be edited, and after 60 s of silence it stops listening and keeps the words
-  for Enter. A small spinner beside the cursor says it is thinking. While Weft speaks, a right-click stops
-  the speech. On a touch screen (no right button) the assistant's icon docks in the corner instead, and **Hide the
-  assistant icon** in the Viewing as menu turns it off there.
+- **Hold the right button** to talk (push-to-talk): "Talking… release to send" and level bars beside the cursor, and the
+  release sends it, however long it was held (on Windows the browser's menu event comes after the release, and the
+  assistant swallows it there too); the words show in the same caption and pill as hands-free. **Double right-click**
+  listens hands-free: the words appear live in a small caption over a pill (Cancel, the level as moving bars, the time
+  listened, and Send), pauses to think never send, a second double right-click or Enter sends, Escape (or the pill's
+  Cancel) drops the words and stops listening and a second Escape closes the box, a click in the words stops listening
+  so they can be edited, and after 60 s of silence it stops listening and keeps the words for Enter. A small spinner
+  beside the cursor says it is thinking. While Weft speaks, a right-click stops the speech. On a touch screen (no right
+  button) the assistant's icon docks in the corner instead, and **Hide the assistant icon** in the Viewing as menu turns
+  it off there.
 - **Ctrl or Cmd J** opens the composer. Within 10 minutes of the last turn it continues the conversation and says so
   ("Continues: <title>", with an X to start a new one); after that it starts a new conversation. Saying "new question"
   at the start of a turn starts a fresh one too, and so do the panel's + and the sidebar's New agent thread.

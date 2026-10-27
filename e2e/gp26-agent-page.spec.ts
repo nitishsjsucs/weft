@@ -343,3 +343,96 @@ test("GP26: the Agent page lists, reads, titles, archives and threads conversati
     await expect(page.getByTestId(T.turn)).toHaveCount(0);
   });
 });
+
+test("GP26: list groups fold and stay folded; a row's menu renames and deletes a conversation after a confirm; the title menu deletes too", async ({ page, weft }) => {
+  expect((await weft.post<{ ok: boolean; profile: string }>("/v1/sim/reset", { profile: "rich" }, 60_000)).profile).toBe("rich");
+  await openApp(page, "/app/agent");
+  const list = page.getByTestId(T.list).first();
+  const listed = async () => (await weft.get<{ data: Row[] }>("/v1/agent/runs", { trigger: "chat", limit: 100 })).data;
+  const titleOf = async (row: ReturnType<Page["getByTestId"]>) => (await row.getAttribute("title"))!.split(" · ")[0]!;
+  const menuOf = (row: ReturnType<Page["getByTestId"]>) => row.locator("xpath=..").getByTestId(L.rowMenu);
+
+  await test.step("a group's heading folds it, the fold is remembered, and a search still finds what a folded group holds", async () => {
+    const group = list.getByTestId(L.group).first();
+    const name = (await group.getAttribute("data-group"))!;
+    const toggle = group.getByTestId(L.groupToggle);
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const first = group.getByTestId(T.thread).first();
+    const title = await titleOf(first);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(first).toBeHidden();
+    await page.reload();
+    const again = list.locator(`[data-testid="${L.group}"][data-group="${name}"]`);
+    await expect(again.getByTestId(L.groupToggle)).toHaveAttribute("aria-expanded", "false");
+    await expect(again.getByTestId(T.thread).first()).toBeHidden();
+    await list.getByTestId(L.search).fill(title);
+    await expect(again.getByTestId(T.thread).filter({ hasText: title }).first()).toBeVisible();
+    await list.getByTestId(L.search).fill("");
+    await again.getByTestId(L.groupToggle).click();
+    await expect(again.getByTestId(L.groupToggle)).toHaveAttribute("aria-expanded", "true");
+    await expect(again.getByTestId(T.thread).first()).toBeVisible();
+    // Needs you folds the same way.
+    const needs = list.getByTestId(L.needsYou);
+    await needs.getByTestId(L.groupToggle).click();
+    await expect(needs.locator("li").first()).toBeHidden();
+    await needs.getByTestId(L.groupToggle).click();
+    await expect(needs.locator("li").first()).toBeVisible();
+  });
+
+  let threadId = "";
+  await test.step("a row's menu: Rename opens the conversation with its title field focused", async () => {
+    const row = list.getByTestId(L.group).getByTestId(T.thread).first();
+    threadId = (await row.getAttribute("data-key"))!.replace(/^thread:/, "");
+    await row.hover();
+    await menuOf(row).click();
+    await page.getByTestId(L.rename).click();
+    const field = page.getByTestId(L.renameInput);
+    await expect(field).toBeFocused();
+    await field.fill("Renamed from the list");
+    await field.press("Enter");
+    await expect(page.getByTestId(T.title)).toHaveText("Renamed from the list");
+    await expect(page).toHaveURL(new RegExp(`thread=${threadId}`));
+  });
+
+  await test.step("Delete asks first: Cancel keeps it and gives focus back; Delete takes it out of every list and it no longer opens", async () => {
+    const row = list.getByTestId(T.thread).filter({ hasText: "Renamed from the list" });
+    const menu = menuOf(row);
+    await row.hover();
+    await menu.click();
+    await page.getByTestId(L.delete).click();
+    const dialog = page.getByTestId(L.deleteConfirm);
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("Delete this conversation?");
+    await expect(dialog).toContainText("“Renamed from the list” leaves your list, Archived included");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(row).toHaveCount(1);
+    await expect(menu).toBeFocused();
+    await page.keyboard.press("Enter");
+    await page.getByTestId(L.delete).click();
+    await page.getByTestId(L.deleteConfirm).getByRole("button", { name: "Delete" }).click();
+    await expect(row).toHaveCount(0);
+    // It was the conversation on screen: the page starts a new one, its composer focused.
+    await expect(page.getByTestId(T.start)).toBeVisible();
+    await expect(page.getByTestId(T.start).locator("textarea")).toBeFocused();
+    await expect.poll(async () => (await listed()).some((r) => r.threadId === threadId)).toBe(false);
+    expect((await weft.get<{ data: Row[] }>("/v1/agent/runs", { thread_id: threadId })).data).toEqual([]);
+    await page.getByTestId(L.archivedToggle).click();
+    await expect(page.getByTestId(T.thread).filter({ hasText: "Renamed from the list" })).toHaveCount(0);
+    await page.getByTestId(L.archivedToggle).click();
+    await page.goto(`/app/agent?thread=${threadId}`);
+    await expect(page.getByTestId(T.turn)).toHaveCount(0);
+  });
+
+  await test.step("the title menu's Delete, for the conversation on screen", async () => {
+    const row = list.getByTestId(L.group).getByTestId(T.thread).first();
+    const title = await titleOf(row);
+    await row.click();
+    await expect(page.getByTestId(T.title)).toHaveText(title);
+    await titleMenu(page, L.delete);
+    await page.getByTestId(L.deleteConfirm).getByRole("button", { name: "Delete" }).click();
+    await expect(page.getByTestId(T.start)).toBeVisible();
+    await expect(list.getByTestId(T.thread).filter({ hasText: title })).toHaveCount(0);
+  });
+});

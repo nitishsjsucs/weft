@@ -192,10 +192,11 @@ export const agentRuns = sqliteTable("agent_runs", {
   mode: text("mode"),
 }, (t) => [index("agent_runs_status").on(t.companyId, t.status)]);
 // The Agent page's conversations (migration 0010, contracts ext/agent-threads.ts): a stored title (the one written after
-// the first answer, or the person's own) and the archive mark. Threads without one have no row.
+// the first answer, or the person's own), the archive mark, and the delete mark (migration 0011). Threads without one have no row.
 export const agentThreads = sqliteTable("agent_threads", {
   id: text("id").primaryKey(), companyId: text("company_id").notNull(), ownerId: text("owner_id").notNull(), title: text("title"), titleSource: text("title_source"),
   titleTriedAt: ts("title_tried_at"), archivedAt: ts("archived_at"), createdAt: ts("created_at").notNull(), updatedAt: ts("updated_at").notNull(),
+  deletedAt: ts("deleted_at"),
 }, (t) => [index("agent_threads_owner").on(t.companyId, t.ownerId)]);
 export const runSteps = sqliteTable("run_steps", {
   id: integer("id").primaryKey({ autoIncrement: true }), runId: text("run_id").notNull(), n: integer("n").notNull(), parentN: integer("parent_n"),
