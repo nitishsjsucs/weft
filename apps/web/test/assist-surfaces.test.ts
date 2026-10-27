@@ -5,7 +5,7 @@
 // focused record, and a person's tab the viewer is not offered falls back to Profile.
 import { describe, expect, it } from "vitest";
 import { patchedSearch, sameAsPage } from "../src/lib/url-state";
-import { closingPlays, composing, iconHidden, isAssistHotkey, mayShowNow, sheetReserve, stopAfterCancel, viewPatch, type IconState, type KeyPress } from "../src/components/assist/surface-core";
+import { closingPlays, closingWaits, composing, iconHidden, isAssistHotkey, mayShowNow, sheetReserve, stopAfterCancel, viewPatch, type IconState, type KeyPress } from "../src/components/assist/surface-core";
 import { stepPage, walkIndex } from "../src/components/assist/walk";
 import { readAssistPref, setAssistPref } from "../src/components/assist/prefs";
 import { keyboardOrigin } from "../src/components/assist/context-core";
@@ -133,6 +133,17 @@ describe("what the second review of the cursor assistant found", () => {
     expect(stopAfterCancel("running")).toBe("stopped");
     expect(stopAfterCancel("queued")).toBe("stopped");
     for (const status of ["done", "failed", "waiting", "refused", "escalated"]) expect(stopAfterCancel(status), status).toBe("idle");
+    // An assist run that handed off before the page saw it: the server cancels the chat run it opened, so it stopped.
+    expect(stopAfterCancel("done", "HANDED_OFF")).toBe("stopped");
+    expect(stopAfterCancel("done", "DONE")).toBe("idle");
+  });
+
+  it("a run that ends while its Stop is on its way keeps its closing for the cancel's answer instead of dropping it", () => {
+    expect(closingWaits("done", "sending")).toBe(true);
+    expect(closingWaits("waiting", "sending")).toBe(true);
+    // A cancelled run has no closing to wait for, and nothing waits once the cancel answered.
+    expect(closingWaits("cancelled", "sending")).toBe(false);
+    for (const stop of ["idle", "stopped", "failed"] as const) expect(closingWaits("done", stop), stop).toBe(false);
   });
 
   it("a link to the page already open is followed in place (Next keeps the page mounted and tells it nothing)", () => {

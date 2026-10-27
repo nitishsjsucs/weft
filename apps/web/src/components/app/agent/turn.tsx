@@ -43,12 +43,29 @@ export function Hint({ label, children, side = "top" }: { label: string; childre
 // ---- the question ----------------------------------------------------------------------------------------------
 
 /**
- * The person's question: a heading (focus moves here for "View more details") in a muted bubble at the end of the
+ * The person's question: a heading (focus moves here for "Open in panel") in a muted bubble at the end of the
  * row, with "You asked:" for a screen reader, the mic when it was spoken, and, when it was asked at the cursor, the
  * agent's red-orange arrow whose label names the page (`pointer`, "Asked at the pointer on Home", in place of the
- * old line under the bubble). `reading`: the Agent page's larger type.
+ * old line under the bubble). `reading`: the Agent page's larger type. `line`: the answer card at the cursor's copy of
+ * the bubble, one line cut with an ellipsis (the whole question in its title), and no heading (the panel's own turn
+ * keeps the one focus moves to).
  */
-export function QuestionBubble({ text, spoken = false, pointer = null, reading = false, testId }: { text: string; spoken?: boolean; pointer?: string | null; reading?: boolean; testId?: string }) {
+export function QuestionBubble({ text, spoken = false, pointer = null, reading = false, testId, line = false }: { text: string; spoken?: boolean; pointer?: string | null; reading?: boolean; testId?: string; line?: boolean }) {
+  if (line) {
+    return (
+      <Message align="end">
+        <Bubble variant="muted" align="end" className="max-w-[85%]">
+          <BubbleContent asChild className="rounded-[16px_16px_6px_16px] text-2 leading-[22px]">
+            <p title={text} className="flex items-center gap-1.5">
+              <span className="sr-only">{C.youAsked("")}</span>
+              {spoken ? <Mic className="size-3.5 shrink-0 text-gray-10" role="img" aria-label={C.spokenQuestion} /> : null}
+              <span className="min-w-0 truncate" data-testid={testId}>{text}</span>
+            </p>
+          </BubbleContent>
+        </Bubble>
+      </Message>
+    );
+  }
   return (
     <Message align="end">
       <Bubble variant="muted" align="end" className="max-w-[85%]">
@@ -158,7 +175,7 @@ export function TurnActions({ actions, animate = false, label }: { actions: read
 // ---- Copy and Retry --------------------------------------------------------------------------------------------
 
 /** Writes text to the clipboard; false when the browser refused. */
-async function copyText(text: string): Promise<boolean> {
+export async function copyText(text: string): Promise<boolean> {
   try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
 }
 

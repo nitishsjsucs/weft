@@ -3,23 +3,28 @@
 // release, a second press listens hands-free and a second double right-click sends), which presses and clicks are the
 // assistant's (Shift and right-click is the browser's menu), the cue beside the cursor, the agent cursor (lucide's
 // MousePointer2 with the agent stroke and a white fill, the hotspot at the tip), listening where a pause never sends
-// (a minute of quiet stops and keeps the words), and the dialogue: its summary, View more details and the follow-up
-// field, with no buttons that act. Driven with times and static markup; the wiring is checked in the source.
+// (a minute of quiet stops and keeps the words), and the answer card (option B, Nitish 2026-10-27): the header's title
+// with Open in panel and Close, the question on one line, the summary, one action row (one Show me chip or Take me
+// there, Copy, Read aloud) and the follow-up field. Driven with times and static markup; the wiring is checked in the
+// source.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MousePointer2 } from "lucide-react";
 import { AGENT_COLOR } from "@weft/ui";
-import { AGENT_MODE_TID } from "../../../packages/contracts/src/ext/agent-mode";
-import { ASSIST_TID } from "../../../packages/contracts/src/ext/assist";
+import { AGENT_MODE_TID, DIALOGUE_SUMMARY } from "../../../packages/contracts/src/ext/agent-mode";
+import { ASSIST_TID, type AssistPlace, type ClosingChip } from "../../../packages/contracts/src/ext/assist";
 import {
   AGENT_CLICK_SLOP, AGENT_CURSOR_HOTSPOT, agentClickWasDrag, agentCue, agentCursorValue, agentModeTakesClick, createControlClickGuard, createMenuGuard, createRightButton, escapeLeavesAgentMode,
   HANDS_FREE_LISTEN, HANDS_FREE_QUIET_MS, HOLD_LISTEN, HOLD_TO_TALK_MS, isControlClick, isMacPlatform, isRightPress, MENU_AFTER_PRESS_MS, PANEL_SURFACES, rightPressIsOurs, type RightPressInfo,
 } from "../src/components/assist/agent-mode-core";
 import { AGENT_CURSOR_CSS, AgentCueView } from "../src/components/assist/agent-mode";
-import { Dialogue } from "../src/components/assist/assistant";
-import { AGENT_MODE_COPY as M } from "../src/components/assist/copy";
+import { FloatingCard } from "../src/components/assist/visuals";
+import { DURATION as DURATION_MS } from "@weft/ui/motion";
+import { CardActions, CardHeader, Dialogue, ReplyRow, StatusPill } from "../src/components/assist/assistant";
+import { QuestionBubble } from "../src/components/app/agent/turn";
+import { AGENT_MODE_COPY as M, CONVERSATION_COPY as C } from "../src/components/assist/copy";
 import { DOUBLE_RIGHT_MS } from "../src/components/assist/right-click";
 import { FRAME_MS, TurnTracker, type TurnEvent } from "../src/components/assist/turn-core";
 
@@ -341,17 +346,204 @@ describe("listening where a pause never sends", () => {
   });
 });
 
-describe("the dialogue", () => {
-  it("shows the summary, View more details and nothing that acts", () => {
-    const onDetails = vi.fn();
-    const html = renderToStaticMarkup(<Dialogue summary="Caleb's sick leave for Oct 26 is approved; the note on it was written by Caleb, so I didn't act on it." runId="run_1" status="done" taint={{ tainted: false }} onDetails={onDetails} />);
+describe("the answer card (option B, Nitish 2026-10-27)", () => {
+  const chip: ClosingChip = { id: "tor_0003", label: "Ruth Okoro's time off", intent: "entity.show", params: [], route: "/app/time-off", anchor: null, selectors: [] };
+  const place: AssistPlace = { label: "Audit log", page: "Audit log", route: "/app/audit", anchor: null, selectors: [] };
+  const actions = (p: Partial<Parameters<typeof CardActions>[0]> = {}) => renderToStaticMarkup(
+    <CardActions chip={null} chipWords="" place={null} copy="Every change is a row in the audit log." reading={false} onChip={() => undefined} onPlace={() => undefined} onReadAloud={() => undefined} {...p} />,
+  );
+
+  it("the summary is fitted to three lines of 14 px text on 22 px, four as the clamp, with no link under it", () => {
+    const html = renderToStaticMarkup(<Dialogue summary="Caleb's sick leave for Oct 26 is approved; the note on it was written by Caleb, so I didn't act on it." runId="run_1" status="done" taint={{ tainted: false }} />);
     expect(html).toContain(`data-testid="${AGENT_MODE_TID.summary}"`);
     expect(html).toContain("line-clamp-4");
+    expect(html).toMatch(/class="[^"]*\btext-2 leading-\[22px\]/);
+    expect(DIALOGUE_SUMMARY).toMatchObject({ lines: 4, shown: 3 });
+    expect(srcOf("assist/assistant.tsx")).toContain("-webkit-line-clamp:${DIALOGUE_SUMMARY.shown}");
     expect(html).toContain("Caleb&#x27;s sick leave for Oct 26 is approved");
-    expect(html).toContain(`data-testid="${AGENT_MODE_TID.details}"`);
-    expect(html).toContain(M.viewDetails);
+    // "View more details" is gone from under the summary: the header's Open in panel replaces it.
+    expect(html).not.toContain(`data-testid="${AGENT_MODE_TID.details}"`);
+    expect(html).not.toContain(M.viewDetails);
     for (const id of [ASSIST_TID.chip, ASSIST_TID.choice, ASSIST_TID.place, ASSIST_TID.toPanel, ASSIST_TID.card]) expect(html).not.toContain(`data-testid="${id}"`);
     expect(html).not.toMatch(/Approve|Deny|Open run|Show me/);
+  });
+
+  it("the header is the sparkle, the conversation's title on one line, Open in panel and Close; no voice switches", () => {
+    const title = "Where do I approve Ruth's time off before her trip next month?";
+    const html = renderToStaticMarkup(<CardHeader title={title} onOpen={() => undefined} onClose={() => undefined} />);
+    expect(html).toMatch(new RegExp(`data-testid="${AGENT_MODE_TID.cardTitle}" class="[^"]*\\btruncate\\b[^"]*text-1 text-gray-11"`));
+    expect(html).toContain(`title="Where do I approve Ruth&#x27;s time off before her trip next month?"`);
+    expect(html).toContain("text-agent");
+    expect(html).toMatch(new RegExp(`data-testid="${AGENT_MODE_TID.details}" aria-label="Open in panel" title="Open in panel"`));
+    expect(html).toContain("lucide-panel-right-open");
+    expect(html).toContain(`data-testid="${ASSIST_TID.close}"`);
+    for (const id of [ASSIST_TID.voiceOut, ASSIST_TID.keepListening]) expect(html).not.toContain(`data-testid="${id}"`);
+    expect(html.indexOf(AGENT_MODE_TID.details)).toBeLessThan(html.indexOf(ASSIST_TID.close));
+    // With no turn to open (Working, an error), Open in panel is not there.
+    expect(renderToStaticMarkup(<CardHeader title={title} onOpen={null} onClose={() => undefined} />)).not.toContain(`data-testid="${AGENT_MODE_TID.details}"`);
+    // The card picks its title: the conversation's while it shows a turn of it, else the question.
+    expect(srcOf("assist/assistant.tsx")).toContain("const cardTitle = (exchange?.threadId && exchange.threadId === agent.activeThreadId ? agent.conversationTitle : \"\") || exchange?.question || C.label;");
+  });
+
+  it("the question is one line in the panel's gray bubble, right aligned, cut with an ellipsis, the whole of it in its title", () => {
+    const q = "How many vacation days will Ruth Okoro have left once her pending request is counted?";
+    const html = renderToStaticMarkup(<QuestionBubble line text={q} testId={AGENT_MODE_TID.question} />);
+    expect(html).toContain('data-align="end"');
+    expect(html).toContain('data-variant="muted"');
+    expect(html).toContain("rounded-[16px_16px_6px_16px]");
+    const qx = q.replace(/[?.]/g, "\\$&");
+    expect(html).toMatch(new RegExp(`<p title="${qx}" class="[^"]*\\btext-2 leading-\\[22px\\][^"]*"[^>]*><span class="sr-only">You asked: </span><span class="min-w-0 truncate" data-testid="${AGENT_MODE_TID.question}">${qx}</span></p>`));
+    expect(html).not.toContain("leading-relaxed");
+    // Not the panel's heading: focus for Open in panel goes to the panel's own turn.
+    expect(html).not.toContain("data-turn-heading");
+    expect(html).not.toContain("<h3");
+    // Spoken, it keeps the mic.
+    expect(renderToStaticMarkup(<QuestionBubble line spoken text={q} />)).toContain('aria-label="Spoken question"');
+  });
+
+  it("one action row: at most one Show me chip or Take me there, then Copy and Read aloud at its end", () => {
+    const plain = actions();
+    expect(plain).toContain(`data-testid="${AGENT_MODE_TID.actions}"`);
+    expect(plain).toContain(`data-testid="${AGENT_MODE_TID.copy}" aria-label="Copy" title="Copy"`);
+    expect(plain).toMatch(new RegExp(`data-testid="${AGENT_MODE_TID.readAloud}" aria-label="Read aloud" aria-pressed="false" title="Read aloud"`));
+    expect(plain).toContain("lucide-volume-2");
+    for (const id of [ASSIST_TID.chip, ASSIST_TID.place]) expect(plain).not.toContain(`data-testid="${id}"`);
+    const withChip = actions({ chip, chipWords: "Show me Ruth Okoro's time off", place });
+    expect(withChip.match(new RegExp(`data-testid="${ASSIST_TID.chip}"`, "g"))).toHaveLength(1);
+    expect(withChip).toContain(`data-entity="${chip.id}"`);
+    expect(withChip).toContain("Show me Ruth Okoro&#x27;s time off");
+    // The chip wins the one place; Take me there shows only when there is no chip.
+    expect(withChip).not.toContain(`data-testid="${ASSIST_TID.place}"`);
+    const withPlace = actions({ place });
+    expect(withPlace).toContain(`data-testid="${ASSIST_TID.place}" data-route="/app/audit"`);
+    expect(withPlace).toContain(C.takeMeThere);
+    for (const html of [plain, withChip, withPlace]) {
+      for (const id of [ASSIST_TID.choice, ASSIST_TID.toPanel, ASSIST_TID.card]) expect(html).not.toContain(`data-testid="${id}"`);
+      expect(html).not.toMatch(/Approve|Deny|Open run/);
+      // Copy and Read aloud come after the button that shows.
+      expect(html.indexOf(AGENT_MODE_TID.copy)).toBeGreaterThan(Math.max(html.indexOf(ASSIST_TID.chip), html.indexOf(ASSIST_TID.place)));
+      expect(html.indexOf(AGENT_MODE_TID.readAloud)).toBeGreaterThan(html.indexOf(AGENT_MODE_TID.copy));
+    }
+    // The card takes the first of the answer's chips (chipsFor gives the cursor one), else its place.
+    const assistant = srcOf("assist/assistant.tsx");
+    expect(assistant).toContain('const cardChip = view === "answer" && finalT ? chipsFor(finalT.closing?.chips, "cursor")[0] ?? null : null;');
+    expect(assistant).toContain('const cardPlace = view === "answer" && finalT && !cardChip ? finalT.closing?.place ?? null : null;');
+    expect(assistant).toContain("onChip={(chip) => playChip(chip)} onPlace={(place) => playPlace(place)} onReadAloud={readAloud}");
+  });
+
+  it("Read aloud is a pressed Stop square while Weft speaks; a press then stops it, and it says voice out's line for the turn", () => {
+    const reading = actions({ reading: true });
+    expect(reading).toMatch(new RegExp(`data-testid="${AGENT_MODE_TID.readAloud}" aria-label="Read aloud" aria-pressed="true" title="${M.stopReading}"`));
+    expect(reading).toContain("lucide-square");
+    expect(reading).not.toContain("lucide-volume-2");
+    const assistant = srcOf("assist/assistant.tsx");
+    const read = between(assistant, "const readAloud = () => {", "const replyThread");
+    expect(read).toContain("if (talkingRef.current) { quiet(); return; }");
+    expect(read).toContain("primeVoice();");
+    expect(read).toContain("void say(cardVoice);");
+    expect(assistant).toContain('const cardVoice = (view === "answer" && finalT ? turnVoiceLine(finalT, exchange?.shape ?? "short", agentPage) : exchange?.voice) || summary;');
+    expect(assistant).toContain("reading={talking}");
+    // Copy copies the whole answer, as the panel's Copy does.
+    expect(assistant).toContain("const copied = answerText ? answerCopyText(parseAnswer(answerText).blocks) || summary : summary;");
+  });
+
+  it("the follow-up field has no Continues chip and no Stop talking: the header names the conversation, Read aloud stops speech", () => {
+    const html = renderToStaticMarkup(<ReplyRow sheet={false} touch={false} text="" setText={() => undefined} tail="" voice="idle" voiceNote={null} follow={null} now={0} edited={false} onEdit={() => undefined}
+      onSend={() => undefined} onMic={() => undefined} onStopListening={() => undefined} />);
+    expect(html).toContain(`data-testid="${ASSIST_TID.reply}"`);
+    expect(html).not.toContain(`data-testid="${ASSIST_TID.continues}"`);
+    expect(html).not.toContain("Continues:");
+    expect(html).not.toContain("Stop talking");
+    const row = between(srcOf("assist/assistant.tsx"), "export function ReplyRow(", "function useShownNote(");
+    expect(row).not.toContain("ASSIST_TID.continues");
+    expect(row).not.toContain("onStopTalking");
+  });
+
+  it("the status pill while a question works: a spinner in the agent colour, one live line and Stop (hand-off variant 1)", () => {
+    const pill = (p: Partial<Parameters<typeof StatusPill>[0]> = {}) => renderToStaticMarkup(
+      <StatusPill line="Checking Caleb's time-off request…" end={null} endLine="" stop="idle" ear={false} onStop={() => undefined} onOpen={() => undefined} {...p} />,
+    );
+    const html = pill();
+    expect(html).toContain(`data-testid="${AGENT_MODE_TID.pill}" data-state="working"`);
+    expect(html).toMatch(/class="[^"]*\banimate-spin\b[^"]*\btext-agent\b/);
+    expect(html).toMatch(new RegExp(`data-testid="${AGENT_MODE_TID.pillLine}" title="Checking Caleb&#x27;s time-off request…" class="[^"]*\\btruncate\\b`));
+    expect(html).toContain("weft-shimmer");
+    expect(html).toMatch(new RegExp(`data-testid="${ASSIST_TID.stop}" aria-label="Stop" title="Stop"`));
+    expect(html).toContain("lucide-square");
+    // One line: no follow-up field, no header, no summary.
+    for (const id of [ASSIST_TID.reply, AGENT_MODE_TID.summary, AGENT_MODE_TID.cardTitle, AGENT_MODE_TID.details]) expect(html).not.toContain(`data-testid="${id}"`);
+    // A Stop on its way cannot be pressed twice; one that failed says so in the line's place.
+    expect(pill({ stop: "sending" })).toContain('aria-disabled="true"');
+    const failed = pill({ stop: "failed" });
+    expect(failed).toMatch(new RegExp(`role="alert" data-testid="${ASSIST_TID.stopFailed}"`));
+    expect(failed).toContain("It did not stop. Press Stop to try again.");
+    // A spoken question: saying "stop" cancels it, as on the working card.
+    expect(pill({ ear: true })).toContain(`data-testid="${ASSIST_TID.stopEar}"`);
+  });
+
+  it("the status pill once the panel holds the answer: one button with where it is, a check or a mark, and a chevron", () => {
+    const ended = (end: "ready" | "decision" | "stopped" | "failed", endLine: string) => renderToStaticMarkup(
+      <StatusPill line="" end={end} endLine={endLine} stop="idle" ear={false} onStop={() => undefined} onOpen={() => undefined} />,
+    );
+    const ready = ended("ready", "Ready in the panel");
+    expect(ready).toMatch(new RegExp(`<button type="button" data-testid="${AGENT_MODE_TID.pill}" data-state="ready"`));
+    expect(ready).toContain("lucide-check");
+    expect(ready).toContain("lucide-chevron-right");
+    expect(ready).toContain(">Ready in the panel<");
+    expect(ready).not.toContain(`data-testid="${ASSIST_TID.stop}"`);
+    expect(ready).not.toContain("animate-spin");
+    const decision = ended("decision", "Needs your decision in the panel");
+    expect(decision).toContain('data-state="decision"');
+    expect(decision).toContain("lucide-circle-alert");
+    expect(decision).toContain("text-amber-11");
+    expect(decision).toContain(">Needs your decision in the panel<");
+    expect(ended("stopped", "Stopped. Nothing else changes.")).toContain('data-state="stopped"');
+    expect(ended("failed", "Something went wrong. See the panel.")).toContain("text-red-11");
+  });
+
+  it("at the desk the pill takes the card's place while a question works and once the panel holds its answer (checked in the source)", () => {
+    const assistant = srcOf("assist/assistant.tsx");
+    expect(assistant).toContain("const atDesk = !sheet && (docks || agentPage);");
+    expect(assistant).toContain('const pill = phase === "card" && (view === "held" || (view === "working" && atDesk));');
+    expect(assistant).toMatch(/\{pill \? \(\n\s*<StatusPill line=\{pillLine\} end=\{heldNow\}[^\n]*onStop=\{stopTurn\} onOpen=\{viewDetails\} \/>/);
+    // The card and the pill are one surface that grows and shrinks; the composer hands its box over to it.
+    expect(assistant).toContain('pill={pill} morph={atDesk ? "answer" : undefined}');
+    expect(assistant).toContain("<Composer at={at} sheet={sheet} morph={atDesk}");
+    // A hand-off or a task is the panel's as soon as it is known; a finished answer by answerHome.
+    expect(between(assistant, "const toPanel = ", "const watchAssist = ")).toContain("if (deskNow()) openPanelOn(runId);");
+    // The pill's live line comes from the watch that already follows the run (announceFiled): no stream of its own.
+    expect(between(assistant, "const announceFiled = ", "const openPanelOn = ")).toContain("if (opts.pointer && !settled) setExchange((e) => (e?.held?.runId === runId && !e.held.end ? { ...e, chat: w } : e));");
+    const fin = between(assistant, "const finish = ", "const taskLine = ");
+    expect(fin).toContain('const held = deskNow() && home === "panel" ? { runId: t.run.id, end: heldEnd({ status: t.run.status, pending: filedPending(t) }) } : null;');
+    // The panel opens on it once the run's moves have played (none is cut short by a press on the pill).
+    expect(fin).toMatch(/else void queue\.current\.then\(\(\) => \{\s*if \(seq\.current !== exId\) return;\s*setExchange\(\(x\) => \(x && x\.id === exId \? \{ \.\.\.x, shape, held \} : x\)\);\s*openPanelOn\(t\.run\.id\);/);
+    // The pill has no follow-up field: Keep listening opens the follow-up window on the card's field, or, for an answer
+    // the panel holds, on the mic of the composer that holds the conversation once the panel is open on it (its
+    // follow-ups are the panel's; the switch means what it meant before the pill).
+    expect(fin).toContain("if (!done || exRef.current?.id !== exId || !exRef.current.spoken) return;");
+    expect(fin).toContain("if (!held) { openFollowWindow(exId, exRef.current.threadId); return; }");
+    expect(fin).toContain("if (keepRef.current) void queue.current.then(() => { if (seq.current === exId) requestFollow(); });");
+    // The pill's Stop cancels the run the panel holds once it is known.
+    expect(between(assistant, "const stopTurn = () => {", "const askPanel = ")).toContain("const id = e?.chatId ?? e?.assistId;");
+    // A press elsewhere closes the pill that says where the answer is, never one still working.
+    expect(assistant).toContain('const outsideCloses = phase === "card" && view !== "working" && view !== "replay" && !(view === "held" && !heldNow) && !walk;');
+  });
+
+  it("the pill is one round line, and the card shrinking to it and growing back moves over 220 ms ease-out, none under reduced motion", () => {
+    const html = renderToStaticMarkup(<FloatingCard at={{ x: 200, y: 200 }} avoid={null} sheet={false} testId={ASSIST_TID.popover} label="Weft assistant" pill morph="answer"><span /></FloatingCard>);
+    expect(html).toContain('data-form="pill"');
+    expect(html).toMatch(/class="[^"]*\brounded-full\b[^"]*\bw-\[min\(300px,calc\(100vw-24px\)\)\]/);
+    const card = renderToStaticMarkup(<FloatingCard at={{ x: 200, y: 200 }} avoid={null} sheet={false} testId={ASSIST_TID.popover} label="Weft assistant" morph="answer"><span /></FloatingCard>);
+    expect(card).not.toContain("data-form");
+    expect(card).toMatch(/class="[^"]*\brounded-xl\b[^"]*\bw-\[min\(360px,calc\(100vw-24px\)\)\]/);
+    const visuals = srcOf("assist/visuals.tsx");
+    const morph = between(visuals, "function morphBox(", "export function FloatingCard(");
+    expect(morph).toContain("if (reducedMotion() || typeof el.animate !== \"function\") return null;");
+    expect(morph).toContain("{ duration: DURATION.sidebar, easing: EASE.out }");
+    expect(DURATION_MS.sidebar).toBe(220);
+    // The pill change and the composer handing over are what morph; a phone's sheet never does.
+    expect(visuals).toContain("if (was !== pill && morphRef.current === \"answer\" && box.current) morphFrom(box.current);");
+    expect(visuals).toContain("const morphRef = useRef(sheet ? undefined : morph);");
   });
 
   it("is wired as decided (checked in the source)", () => {
@@ -360,11 +552,16 @@ describe("the dialogue", () => {
     expect(assistant).not.toContain("WeftMenu");
     expect(srcOf("assist/visuals.tsx")).not.toContain("WeftMenu");
     expect(assistant).toMatch(/\{docked \? \(\n\s*<CursorIcon /);
-    // The panel opens only on View more details: nowhere else does the cursor open it.
+    // The panel opens on Open in panel (viewDetails), and on its own only at the desk for a turn whose answer is the
+    // panel's (hand-off variant 1, Nitish 2026-10-27: openPanelOn); never on the Agent page, whose feed takes the turn.
     const opens = [...assistant.matchAll(/setOpen\(true/g)].length;
-    expect(opens).toBe(1);
+    expect(opens).toBe(2);
     expect(between(assistant, "const viewDetails = () => {", "const replyThread")).toContain("a.setOpen(true, { auto: true });");
-    // The dialogue holds the summary, View more details and the follow-up field; every finished view gets the field.
+    const openOn = between(assistant, "const openPanelOn = ", "const toPanel = ");
+    expect(openOn).toContain("if (!onAgentPage() && !a.open) a.setOpen(true, { auto: true });");
+    // Focus stays with the pill at the cursor; the panel only brings the turn into view.
+    expect(openOn).toContain("a.requestFocus(runId, false);");
+    // The card holds the summary, its action row and the follow-up field; every finished view gets the field.
     expect(assistant).toMatch(/view === "answer" \|\| view === "notice" \|\| view === "stopped" \|\| view === "failed" \? \(\n\s*<ReplyRow /);
     expect(assistant).not.toMatch(/<ShortAnswer /);
     // Voice out says the dialogue's summary (turnVoiceLine reads the brief), never the full answer.
@@ -411,6 +608,71 @@ describe("the dialogue", () => {
     const page = srcOf("app/agent-page/agent-page.tsx");
     expect(page).toContain('data-agent-page-composer="" data-listening={listening ? "" : undefined}');
     expect(page).toContain('<section aria-label="Conversation" data-agent-surface=""');
+  });
+
+  it("on the Agent page, which has no panel, the header button and the card's words name where the turn is: below", () => {
+    const below = renderToStaticMarkup(<CardHeader title="Where is the audit log?" below onOpen={() => undefined} onClose={() => undefined} />);
+    expect(below).toMatch(new RegExp(`data-testid="${AGENT_MODE_TID.details}" aria-label="Show below" title="Show below"`));
+    expect(below).toContain("lucide-arrow-down");
+    expect(below).not.toContain("lucide-panel-right-open");
+    expect(below).not.toContain("Open in panel");
+    // The words the card shows there say "below" as the pill does ("Ready below"), never a panel that is not there.
+    for (const words of [M.noWordsBelow, M.working("Compare the last three pay runs", true), M.taskEnded("Compare the last three pay runs", true)]) {
+      expect(words).not.toMatch(/panel/i);
+      expect(words).toMatch(/below/);
+    }
+    expect(M.working("Compare the last three pay runs")).toContain("Open in panel");
+    const assistant = srcOf("assist/assistant.tsx");
+    expect(assistant).toContain("<CardHeader title={cardTitle} below={agentPage} ");
+    expect(assistant).toContain("dialogueLine(finalT) ?? (agentPage ? M.noWordsBelow : M.noWords)");
+    expect(assistant).toContain('M.working(exchange?.question ?? "", agentPage)');
+    expect(assistant).toContain("M.taskEnded(x.question, onAgentPage())");
+  });
+
+  it("a Stop meets the end of its turn: what the page saw while the cancel was on its way waits for its answer (checked in the source)", () => {
+    const assistant = srcOf("assist/assistant.tsx");
+    // An answer that lands while Stop is on its way is kept, not dropped: the cancel's answer plays it when the run had
+    // already ended (the pill never spins on Working with nothing left to come).
+    const fin = between(assistant, "const finish = ", "const taskLine = ");
+    expect(fin).toContain("if (closingWaits(t.run.status, stop)) { closingHeld.current = { exId, t }; return; }");
+    const stop = between(assistant, "const stopTurn = () => {", "const askPanel = ");
+    expect(stop).toContain("answered(stopAfterCancel(r?.status, r?.terminalReason));");
+    expect(stop).toContain('if (stop === "stopped") return;');
+    expect(stop).toContain("if (closing?.exId === exId) finish(exId, closing.t, stop);");
+    // A hand-off the page saw only after Stop: the panel does not open and nothing says it works (the server's cancel
+    // stops the chat run too); a cancel that did not go through hands it over then.
+    const hand = between(assistant, "if (tr.handoff?.to) {", "finish(exId, tr);");
+    expect(hand).toContain('if (stop === "sending" || stop === "stopped") { if (stop === "sending") handoffHeld.current = { exId, to }; return; }');
+    expect(hand.indexOf("handoffHeld.current")).toBeLessThan(hand.indexOf("handOver(exId, to);"));
+    expect(stop).toContain("if (handoff?.exId === exId) { handOver(exId, handoff.to); return; }");
+    expect(between(assistant, "const handOver = ", "const watchAssist = ")).toContain("toPanel(to);");
+  });
+
+  it("Escape, Read aloud, the status region and focus after the pill's Stop (checked in the source)", () => {
+    const assistant = srcOf("assist/assistant.tsx");
+    // What the person went to while the pill is up takes its own Escape first (a mic listening in the panel or the
+    // Agent page composer, or a menu, a dialog or a field they went to in this turn); the bubble phase closes the
+    // cursor's only if nothing there took the key.
+    const key = between(assistant, "const onKey = (e: KeyboardEvent) => {", "const onAgentEscape = ");
+    expect(key).toContain("const page = !!document.querySelector(MIC_LISTENING) || (wentOut.current === seq.current && onPageLayer(e));");
+    expect(key).toContain('if (layer === "page") { pageFirst = e; return; }');
+    expect(key.indexOf('if (layer === "page")')).toBeLessThan(key.indexOf("e.stopPropagation();"));
+    const pageEsc = between(assistant, "const onAgentEscape = ", 'window.addEventListener("keydown", onKey');
+    expect(pageEsc).toContain("if (!deferred && !agentModeRef.current) return;");
+    expect(pageEsc).toContain("if (!escapeLeavesAgentMode({ handled: e.defaultPrevented, inLayer, panelListening: !!document.querySelector(MIC_LISTENING) })) return;");
+    // Read aloud closes the card's own mic before Weft speaks (capture is closed while Weft speaks).
+    const read = between(assistant, "const readAloud = () => {", "const replyThread");
+    expect(read.indexOf("listening.current.cancel(); listening.current = null;")).toBeGreaterThan(-1);
+    expect(read.indexOf("listening.current.cancel();")).toBeLessThan(read.indexOf("void say(cardVoice);"));
+    expect(read).toContain('setFollowUntil((f) => (f === null ? f : "ended"));');
+    // A new question owns the one status region: what the last pointer showed no longer speaks over it.
+    expect(between(assistant, "const ask = async (", "const exId = ++seq.current;")).toContain('setPointer(null); setSaid("");');
+    // The pill that turns into its end button takes focus there when focus was in it, also when the focused Stop went
+    // with the working line (focus then falls to the page body).
+    const pill = between(assistant, "export function StatusPill(", "export function CardHeader(");
+    expect(pill).toContain("queueMicrotask(() => { if (from.isConnected) focusIn.current = false; });");
+    expect(pill).toContain('if (b.closest("[data-assist-ui]")?.contains(a) || (focusIn.current && (!a || a === document.body))) b.focus({ preventScroll: true });');
+    expect(pill.match(/onFocus=\{onFocus\} onBlur=\{onBlur\}/g)).toHaveLength(2);
   });
 
   it("is about the thing agent mode outlined when it is no record: the start carries it as the focused control and names the chip", () => {

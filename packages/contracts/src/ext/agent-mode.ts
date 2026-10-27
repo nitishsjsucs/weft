@@ -1,11 +1,14 @@
 // Agent mode at the cursor (UI revamp, Nitish 2026-10-26, feature 1). A quick right-click starts agent mode: the cursor
 // becomes the agent cursor and a composer opens next to it about the thing under it; holding the right button talks
-// (push-to-talk) and a double right-click listens hands-free. The answer is a small dialogue next to the cursor, at
-// most four lines, that always says what it is about, with "View more details" (the side panel, which opens only on
-// that click) and a follow-up field; follow-up actions are the panel's alone. Every answer opens with a short grounded
-// summary: the prompt asks for it, and code takes it from the grounded answer (dialogueSummary) and adds what waits
-// for a decision from the stored cards (agentBrief), so the dialogue and the spoken answer never carry model text that
-// the grounding check did not see. Additive; types, constants and pure helpers only.
+// (push-to-talk) and a double right-click listens hands-free. The answer is a small card next to the cursor (option B,
+// Nitish 2026-10-27, the panel's own turn anatomy, small): the conversation's title with "Open in panel" and Close, the
+// question on one line, a summary of three lines that always says what it is about, one action row (at most one Show me
+// chip or Take me there, Copy, Read aloud) and a follow-up field. While a question works the cursor shows a one-line
+// status pill instead (hand-off variant 1, Nitish 2026-10-27); an answer that cannot live in the card (a hand-off, a
+// task, a long answer) opens the panel on its own, and the pill says it is ready there. Every answer opens with a
+// short grounded summary: the prompt asks for it, and code takes it from the grounded answer (dialogueSummary) and
+// adds what waits for a decision from the stored cards (agentBrief), so the dialogue and the spoken answer never carry
+// model text that the grounding check did not see. Additive; types, constants and pure helpers only.
 import { answerForThread } from "./agent-page";
 import { ABBREVIATIONS, visibleAnswerText } from "./assist";
 
@@ -19,13 +22,33 @@ export const AGENT_MODE_TID = {
   spinner: "agent-spinner",
   /** The red-orange outline on the thing under the agent cursor. */
   outline: "agent-outline",
-  /** The dialogue's summary (three to four lines at most) and its "View more details". */
+  /**
+   * The answer card at the cursor (option B, Nitish 2026-10-27): its summary, and the header's "Open in panel" icon
+   * (`details`, the old "View more details" link's id), which opens the panel on the full answer.
+   */
   summary: "agent-summary",
   details: "agent-details",
+  /** The card's header title (the conversation's title, else the question) and its one-line question bubble. */
+  cardTitle: "agent-card-title",
+  question: "agent-card-question",
+  /** The card's one action row (at most one Show me chip or Take me there), its Copy and its Read aloud. */
+  actions: "agent-card-actions",
+  copy: "agent-card-copy",
+  readAloud: "agent-card-read-aloud",
+  /**
+   * The status pill at the cursor (hand-off variant 1, Nitish 2026-10-27): data-state is "working" (a spinner, the live
+   * line and Stop) or how the turn the panel holds ended ("ready", "decision", "stopped", "failed"), when the pill is
+   * one button that takes focus to that turn. `pillLine` is its live line while it works.
+   */
+  pill: "agent-pill",
+  pillLine: "agent-pill-line",
 } as const;
 
-/** The dialogue's summary: four lines of the dialogue's 13 px text at most, about 240 characters. */
-export const DIALOGUE_SUMMARY = { lines: 4, chars: 240 } as const;
+/**
+ * The dialogue's summary, about 240 characters: whole sentences fitted to three lines of the card's 14 px text
+ * (`shown`), with four lines as the hard clamp.
+ */
+export const DIALOGUE_SUMMARY = { lines: 4, shown: 3, chars: 240 } as const;
 
 /** The words code writes into a summary (never model text). */
 export const AGENT_BRIEF_COPY = {

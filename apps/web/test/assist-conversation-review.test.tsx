@@ -88,9 +88,9 @@ describe("a typed draft when the mic starts", () => {
   });
   it("the panel composer and the cursor's fields pass what they hold when listening starts", () => {
     const panel = srcOf("app/agent/agent-panel.tsx");
-    const listen = between(panel, "const startListening = () => {", "const editLive = ");
+    const listen = between(panel, "const startListening = (opts: { window?: boolean } = {}) => {", "const editLive = ");
     expect(listen).toContain("const draft = draftTurn(text);");
-    expect(listen).toMatch(/onPartial: \(t, tl\) => \{ if \(mine\(\) && !typed\.current\) \{ setText\(draft\.text\(t\)\);/);
+    expect(listen).toMatch(/onPartial: \(t, tl\) => \{ if \(!mine\(\)\) return; if \(t\) spoke\(\); if \(!typed\.current\) \{ setText\(draft\.text\(t\)\);/);
     expect(listen.indexOf("if (draft.holds)")).toBeLessThan(listen.indexOf("void assist.ask(t"));
     const assistant = srcOf("assist/assistant.tsx");
     const cursor = between(assistant, "const startListening = (draft: string = textRef.current, kind: VoiceKind = \"turn\") => {", "const editLive = ");
@@ -170,9 +170,12 @@ describe("below the docked width the panel is a modal overlay", () => {
   });
   it("a task or handoff moves focus into the overlay, and the card never sends it back behind the backdrop", () => {
     const assistant = srcOf("assist/assistant.tsx");
-    // The panel never opens on its own (agent mode): focus moves into it only when it is already open as the overlay.
-    expect(between(assistant, "const toPanel = ", "const watchAssist = ")).toContain("a.requestFocus(runId, a.open && !onAgentPage() && window.innerWidth < DOCK_MIN_PX);");
-    expect(between(assistant, "const toPanel = ", "const watchAssist = ")).not.toContain("setOpen(");
+    // Below the docked width the panel does not open on its own: focus moves into it only when it is already open as the
+    // overlay. At the desk it opens on its own (hand-off variant 1, Nitish 2026-10-27), docked, never as an overlay.
+    const toPanel = between(assistant, "const toPanel = ", "const watchAssist = ");
+    expect(toPanel).toContain("if (deskNow()) openPanelOn(runId);\n    else a.requestFocus(runId, a.open && !onAgentPage() && window.innerWidth < DOCK_MIN_PX);");
+    expect(toPanel).not.toContain("setOpen(");
+    expect(assistant).toContain("const deskNow = () => !sheetRef.current && (onAgentPage() || window.innerWidth >= DOCK_MIN_PX);");
     const close = between(assistant, "const closeAll = useCallback(", "const leaveAgentMode = ");
     const overlay = close.indexOf("if (panelOverlays({ width: window.innerWidth, open: agentRef.current.open");
     expect(overlay).toBeGreaterThan(close.indexOf("if (!restore || !focusIsOurs()) return;"));
@@ -201,14 +204,18 @@ describe("focus never falls to the page body", () => {
     expect(fx).toMatch(/if \(a && a !== document\.body\) return;/);
     expect(fx).toContain("(card?.querySelector<HTMLElement>(`[data-testid=\"${ASSIST_TID.reply}\"]`) ?? card)?.focus({ preventScroll: true });");
   });
-  it("Stop talking and the About chip's X leave focus in the field; Show me that restores it", () => {
-    expect(assistant).toContain("onClick={() => { onStopTalking(); toField(); }}");
+  it("the About chip's X leaves focus in the field, Read aloud keeps it where it is; Show me that restores it", () => {
     expect(assistant).toContain("onClick={() => { onClearAbout(); toField(); }}");
-    // "Show me that" with one chip plays it after closing the card with focus restored; the dialogue has no chips of
-    // its own (agent mode: Show me and Pick one are the panel's buttons).
+    // The card's speech stop is Read aloud itself (a Stop square while Weft speaks): it stays, so focus stays on it. The
+    // follow-up field's Stop talking, a button that removed itself, is gone (option B card, Nitish 2026-10-27).
+    expect(assistant).not.toContain("onStopTalking");
+    expect(between(assistant, "export function CardActions(", "export function ReplyRow(")).toContain("{reading ? <Square /> : <Volume2 />}");
+    // "Show me that" with one chip plays it after closing the card with focus restored. The card's own action row has
+    // at most one Show me chip (chipsFor gives the cursor one); choices stay the panel's buttons.
     expect(assistant).toContain("if (plan.kind === \"play\") { closeAll(true); playChip(plan.chip); return; }");
     expect(assistant).not.toContain("closeAll(false); playChip(");
-    expect(assistant).not.toContain("data-testid={ASSIST_TID.chip}");
+    expect(assistant.match(/data-testid=\{ASSIST_TID\.chip\}/g)).toHaveLength(1);
+    expect(assistant).not.toContain("data-testid={ASSIST_TID.choice}");
   });
 });
 

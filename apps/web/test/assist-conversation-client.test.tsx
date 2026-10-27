@@ -12,8 +12,8 @@ import { TID } from "@weft/contracts";
 import { ASSIST_TID, type AssistEffect, type ClosingChip } from "../../../packages/contracts/src/ext/assist";
 import type { RunStepRow } from "@weft/contracts";
 import {
-  askedMeta, autoCloseMs, chipsFor, chipText, CONVERSATION_IDLE_MS, CONVERSATION_KEY, conversationKey, continuesConversation, conversationTitleOf, deicticChips, deicticPlan, DOCK_MIN_PX,
-  effectLine, escapeLayer, filedNotice, filedPending, followWindowListens, isPanelHotkey, KEEP_LISTENING_MS, keepTalkingLine, LEAD_CHARS, leadSentence, liveFieldHeight, logLine, placeAnswer,
+  answerHome, askedMeta, autoCloseMs, chipsFor, chipText, CONVERSATION_IDLE_MS, CONVERSATION_KEY, conversationKey, continuesConversation, conversationTitleOf, deicticChips, deicticPlan, DOCK_MIN_PX,
+  effectLine, escapeLayer, filedNotice, filedPending, followWindowListens, heldEnd, heldLine, isPanelHotkey, KEEP_LISTENING_MS, keepTalkingLine, LEAD_CHARS, leadSentence, liveFieldHeight, logLine, placeAnswer,
   pointerLine, POINTER_MS, pointerStatus, readConversation, readsDeictic, readsNewQuestion, readsStopWord, resolveRunAlias, spokenLine, TASK_LINE_MS, taskDotLabel, taskDotOf, taskStateLine,
   TITLE_CHARS, touchConversation, turnsFromRows, turnVoiceLine, writeConversation, type TurnChips,
 } from "../src/components/assist/conversation-core";
@@ -98,6 +98,32 @@ describe("where an answer goes", () => {
     expect(placeAnswer({ shape: "long", width: 1280, overflow: "offer" })).toBe("panel");
     expect(placeAnswer({ shape: "long", width: 1279, overflow: "offer" })).toBe("offer");
     expect(placeAnswer({ shape: "long", width: 390, overflow: "open" })).toBe("panel");
+  });
+
+  it("at the desk an answer that cannot live in the card is the panel's: long, a chart, or more than one Show me chip (hand-off variant 1)", () => {
+    expect(answerHome({ shape: "short", chips: 0, charts: 0 })).toBe("card");
+    expect(answerHome({ shape: "short", chips: 1, charts: 0 }), "one Show me chip fits the card's action row").toBe("card");
+    expect(answerHome({ shape: "long", chips: 0, charts: 0 })).toBe("panel");
+    expect(answerHome({ shape: "short", chips: 2, charts: 0 })).toBe("panel");
+    expect(answerHome({ shape: "short", chips: 0, charts: 1 })).toBe("panel");
+  });
+
+  it("the status pill says how the turn the panel holds ended: ready, a decision waits, stopped, or failed; nothing while it works", () => {
+    for (const status of [undefined, null, "queued", "running"]) expect(heldEnd({ status, pending: 0 }), String(status)).toBeNull();
+    expect(heldEnd({ status: "done", pending: 0 })).toBe("ready");
+    expect(heldEnd({ status: "waiting", pending: 2 })).toBe("decision");
+    expect(heldEnd({ status: "waiting", pending: 0 }), "a task waiting on a reply").toBe("ready");
+    expect(heldEnd({ status: "held", pending: 1 })).toBe("decision");
+    expect(heldEnd({ status: "cancelled", pending: 0 })).toBe("stopped");
+    for (const status of ["failed", "refused", "expired", "escalated"]) expect(heldEnd({ status, pending: 0 }), status).toBe("failed");
+    expect(heldLine("ready")).toBe("Ready in the panel");
+    expect(heldLine("decision")).toBe("Needs your decision in the panel");
+    expect(heldLine("stopped")).toBe("Stopped. Nothing else changes.");
+    expect(heldLine("failed")).toBe("Something went wrong. See the panel.");
+    // The Agent page has no panel: the turn is below, in its feed.
+    expect(heldLine("ready", true)).toBe("Ready below");
+    expect(heldLine("decision", true)).toBe("Needs your decision below");
+    expect(heldLine("failed", true)).toBe("Something went wrong. See below.");
   });
 
   it("the switch assist.overflow.overlay defaults to open and can be flipped without a rebuild", () => {
@@ -232,6 +258,13 @@ describe("keys", () => {
     expect(escapeLayer({ speaking: false, listening: true, open: true })).toBe("listening");
     expect(escapeLayer({ speaking: false, listening: false, open: true })).toBe("close");
     expect(escapeLayer({ speaking: false, listening: false, open: false })).toBeNull();
+  });
+
+  it("what the person went to on the page (a menu, a dialog, a field, the panel's mic) takes Escape before the card, after speech and listening", () => {
+    expect(escapeLayer({ speaking: false, listening: false, open: true, page: true })).toBe("page");
+    expect(escapeLayer({ speaking: true, listening: false, open: true, page: true }), "speech stops first all the same").toBe("speech");
+    expect(escapeLayer({ speaking: false, listening: true, open: true, page: true }), "the cursor's own listening is cancelled first").toBe("listening");
+    expect(escapeLayer({ speaking: false, listening: false, open: false, page: true }), "nothing of the cursor's is open").toBeNull();
   });
 });
 
@@ -503,13 +536,13 @@ describe("wiring the pure rules above reach (checked in the source, as a supplem
     expect(panel).toMatch(/const onListeningKey = \(e: React\.KeyboardEvent\) => \{\s*if \(e\.key !== "Escape" \|\| e\.nativeEvent\.isComposing \|\| !listening\.current\) return;\s*e\.preventDefault\(\); e\.stopPropagation\(\); cancelListening\(\);/);
     expect(panel).toMatch(/<aside [^>]*onKeyDown=\{onListeningKey\}/);
     expect(panel).toMatch(/window\.addEventListener\("keydown", on\);/);
-    expect(panel).toMatch(/const startListening = \(\) => \{\s*const draft = draftTurn\(text\);\s*assist\.stopSpeech\(\);/);
+    expect(panel).toMatch(/const startListening = \(opts: \{ window\?: boolean \} = \{\}\) => \{\s*const draft = draftTurn\(text\);\s*assist\.stopSpeech\(\);/);
     expect(panel).toMatch(/if \(lastWorkingRef\.current\) \{ setText\(t\); return; \}/);
   });
   it("a request that cannot be built says the spec's run-failed line, and the dialogue has no timed close", () => {
     expect(assistant).toContain("throw new Error(C.runFailed)");
     expect(assistant).not.toContain("ASSIST_COPY.error");
-    // Agent mode: the dialogue carries the answer's summary and View more details, so it stays until the person
+    // Agent mode: the card carries the summary and Open in panel, so it stays until the person
     // dismisses it (Escape, its X, a press outside); no timer closes it.
     expect(assistant).not.toMatch(/autoCloseMs\(/);
     expect(assistant).not.toMatch(/\}, ms\);/);

@@ -26,7 +26,6 @@ export const ASSIST_COPY = {
   refused: "Shown, not pressed: only you can make that change.",
   /** The Viewing as menu's switch for spoken answers, and the state every switch there says. */
   voiceOn: "Speak answers",
-  voiceOff: "Answers are not spoken",
   switchOn: "On",
   switchOff: "Off",
   voiceDownloading: (pct: number) => `Downloading the voice once (${pct}%)`,
@@ -86,7 +85,6 @@ export const CONVERSATION_COPY = {
   /** The Agent page has no panel: the task's turn is in the page's feed. */
   workingBelow: "Working on it below.",
   morePanel: "More in the panel",
-  stopTalking: "Stop talking",
   restInPanel: "The rest is in the panel.",
   untrustedVoice: "Its answer is in the panel, marked as untrusted.",
   filedOne: "I filed one change for your approval. It is in the panel. Nothing changes until you approve.",
@@ -112,7 +110,6 @@ export const CONVERSATION_COPY = {
   rebuildFailed: "Earlier turns could not be loaded. New answers still appear here.",
   /** The Viewing as menu's switch (shown while Speak answers is on): the microphone stays open 8 s after a spoken answer. */
   keepListening: "Keep listening after a spoken answer",
-  keepListeningOn: "Keeping the microphone open 8 seconds after a spoken answer. Press to turn off.",
   followWindow: "Listening for a follow-up",
   followLeft: (s: number) => `Listening for ${s} more seconds`,
   stopListening: "Stop listening",
@@ -181,28 +178,49 @@ export const TASK_COPY = {
 } as const;
 
 /**
- * Agent mode's words at the cursor (UI revamp, Nitish 2026-10-26, feature 1): the cue beside the cursor, the
- * dialogue's "View more details", what a task or a choice says there with its context, and what hands-free listening
- * and push-to-talk say when they stop without sending. Plain, no dashes; an answer's own words come from its summary.
+ * Agent mode's words at the cursor (UI revamp, Nitish 2026-10-26, feature 1): the cue beside the cursor, the answer
+ * card's buttons (Open in panel, or Show below on the Agent page; Read aloud; the replay's "View more details"), what a
+ * task or a choice says there with its context, and what hands-free listening and push-to-talk say when they stop
+ * without sending. Plain, no dashes; an answer's own words come from its summary.
  */
 export const AGENT_MODE_COPY = {
   modePill: "Agent mode · Esc to leave",
   talking: "Talking… release to send",
   viewDetails: "View more details",
-  /** A task or a handoff works in the conversation: the dialogue says on what, never only where. */
-  working: (question: string) => {
+  openInPanel: "Open in panel",
+  /** The Agent page has no panel: the card's header button brings the turn into view in the page's own feed, below. */
+  showBelow: "Show below",
+  readAloud: "Read aloud",
+  stopReading: "Stop reading aloud",
+  /**
+   * A task or a handoff works in the conversation: the dialogue says on what, never only where. `below`: on the Agent
+   * page, which has no panel, its steps are in the page's feed.
+   */
+  working: (question: string, below = false) => {
     const q = question.trim().replace(/[.?!]+$/, "");
-    return `Working on ${q ? `“${q.length > 90 ? `${q.slice(0, 89).replace(/\s+\S*$/, "")}…` : q}”` : "it"}. The answer shows here when it is ready; its steps and any change it prepares are in more details.`;
+    return `Working on ${q ? `“${q.length > 90 ? `${q.slice(0, 89).replace(/\s+\S*$/, "")}…` : q}”` : "it"}. The answer shows here when it is ready; ${below ? "its steps and any change it prepares are below." : "Open in panel shows its steps and any change it prepares."}`;
   },
   /** A task or a handoff that ended without an answer (it failed or was stopped): on what, and where its steps are. */
-  taskEnded: (question: string) => {
+  taskEnded: (question: string, below = false) => {
     const q = question.trim().replace(/[.?!]+$/, "");
-    return `${q ? `“${q.length > 90 ? `${q.slice(0, 89).replace(/\s+\S*$/, "")}…` : q}”` : "This"} stopped before it had an answer. Its steps are in more details.`;
+    return `${q ? `“${q.length > 90 ? `${q.slice(0, 89).replace(/\s+\S*$/, "")}…` : q}”` : "This"} stopped before it had an answer. ${below ? "Its steps are below." : "Open in panel shows its steps."}`;
   },
   /** "Show me that" with several things from the last answer: which one, by name. */
   which: (names: readonly string[]) => `Which one did you mean: ${names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names.at(-1)}` : names[0] ?? "this"}? Type or say it.`,
-  /** An answer with no prose of its own (it only moved the page). */
-  noWords: "Done. The steps it took are in more details.",
+  /** An answer with no prose of its own (it only moved the page); on the Agent page its steps are below. */
+  noWords: "Done. Open in panel shows the steps it took.",
+  noWordsBelow: "Done. The steps it took are below.",
+  /**
+   * The status pill at the cursor once the turn is the panel's (hand-off variant 1, Nitish 2026-10-27): its answer is
+   * ready there, or changes it filed wait for a decision there, or it ended without an answer. The Agent page has no
+   * panel: the turn is below, in its feed.
+   */
+  ready: "Ready in the panel",
+  readyBelow: "Ready below",
+  decision: "Needs your decision in the panel",
+  decisionBelow: "Needs your decision below",
+  failed: "Something went wrong. See the panel.",
+  failedBelow: "Something went wrong. See below.",
   speakNow: "Speak now.",
   handsFree: "Listening hands-free. Pauses never send: double right-click or press Enter to send, Esc to cancel.",
   holdHint: "Talking. Release the right button to send.",

@@ -77,7 +77,7 @@ describe("the panel's conversation", () => {
     ]);
     expect(sent, "the live line with its shimmer at once").toContain('data-slot="trace-line" data-status="running"');
     expect(sent).not.toContain("Loading");
-    // A watch read it as done: a later mount (View more details, the panel reopened) never shows it live again.
+    // A watch read it as done: a later mount (Open in panel, the panel reopened) never shows it live again.
     noteRunStatus("run_0101", "done");
     expect(knownRunStatus("run_0101")).toBe("done");
     const later = await render([

@@ -4,9 +4,9 @@
 // an offer to open it), what voice out says for each shape, the pointer's line, the panel's meta and effect lines, the
 // task dot on the panel toggle, and the stored conversation with the thread rebuilt from the runs list. No DOM here.
 import { answerForThread, isThreadId, type ConversationRunRow } from "../../../../../packages/contracts/src/ext/agent-page";
-import { ABBREVIATIONS, answerShape, assistPageName, visibleAnswerText, type AnswerShape, type AssistClosing, type AssistEffect, type ClosingChip } from "../../../../../packages/contracts/src/ext/assist";
+import { ABBREVIATIONS, answerShape, assistPageName, SHORT_ANSWER, visibleAnswerText, type AnswerShape, type AssistClosing, type AssistEffect, type ClosingChip } from "../../../../../packages/contracts/src/ext/assist";
 import { dialogueSummary } from "../../../../../packages/contracts/src/ext/agent-mode";
-import { ASSIST_COPY, CONVERSATION_COPY as C } from "./copy";
+import { AGENT_MODE_COPY as M, ASSIST_COPY, CONVERSATION_COPY as C } from "./copy";
 
 /** A cursor question continues the active conversation when its last turn is under 10 minutes old. */
 export const CONVERSATION_IDLE_MS = 600_000;
@@ -85,6 +85,40 @@ export type Placement = "cursor" | "panel" | "offer";
 export function placeAnswer(x: { shape: AnswerShape; width: number; overflow: OverflowMode }): Placement {
   if (x.shape === "short") return "cursor";
   return x.width < DOCK_MIN_PX && x.overflow === "offer" ? "offer" : "panel";
+}
+
+/**
+ * Where a finished cursor answer goes at the desk (hand-off variant 1, Nitish 2026-10-27): the panel when it cannot live
+ * in the card (its shape is long: more than one paragraph, more than two sentences, a list, steps, a table or approval
+ * cards; or it carries a chart or more than one Show me chip), else the card, where the person was looking. A hand-off
+ * or a task is the panel's from the moment it is known. An answer is never shown in the card and then moved.
+ */
+export function answerHome(x: { shape: AnswerShape; chips: number; charts: number }): "card" | "panel" {
+  return x.shape === "long" || x.charts > 0 || x.chips > SHORT_ANSWER.chips ? "panel" : "card";
+}
+
+/** How a turn the panel holds ended, for the status pill at the cursor (null while it works). */
+export type HeldEnd = "ready" | "decision" | "stopped" | "failed";
+const PARKED = new Set(["waiting", "held"]);
+const WORKING_RUN = new Set(["queued", "running"]);
+/**
+ * What the status pill says once the run the panel holds settles: its answer is ready, or it filed changes that wait for
+ * the person's decision (`pending`, the run's own filed cards still pending: filedPending), or it was stopped, or it
+ * ended without an answer. Null while it works (or before its first status).
+ */
+export function heldEnd(x: { status: string | null | undefined; pending: number }): HeldEnd | null {
+  if (!x.status || WORKING_RUN.has(x.status)) return null;
+  if (PARKED.has(x.status)) return x.pending > 0 ? "decision" : "ready";
+  if (x.status === "done") return "ready";
+  return x.status === "cancelled" ? "stopped" : "failed";
+}
+
+/** The status pill's words for how the turn ended (on the Agent page, which has no panel, the turn is below). */
+export function heldLine(end: HeldEnd, agentPage = false): string {
+  if (end === "ready") return agentPage ? M.readyBelow : M.ready;
+  if (end === "decision") return agentPage ? M.decisionBelow : M.decision;
+  if (end === "stopped") return C.stopped;
+  return agentPage ? M.failedBelow : M.failed;
 }
 
 /**
@@ -420,11 +454,16 @@ export function taskDotOf(tasks: readonly { status: string | undefined; state?: 
 }
 export const taskDotLabel = (d: TaskDot): string => C.taskDot[d];
 
-/** Escape in layers: speech stops first, then listening is cancelled (its words dropped), then the card closes. */
-export function escapeLayer(s: { speaking: boolean; listening: boolean; open: boolean }): "speech" | "listening" | "close" | null {
+/**
+ * Escape in layers: speech stops first, then listening is cancelled (its words dropped), then the card closes.
+ * `page`: what has the key is the page's (a mic listening in the panel or the Agent page composer, or a menu, dialog
+ * or field the person went to while the cursor's turn is open): it takes the Escape before the card does ("page").
+ */
+export function escapeLayer(s: { speaking: boolean; listening: boolean; open: boolean; page?: boolean }): "speech" | "listening" | "page" | "close" | null {
   if (s.speaking) return "speech";
   if (s.listening) return "listening";
-  return s.open ? "close" : null;
+  if (!s.open) return null;
+  return s.page ? "page" : "close";
 }
 
 /** Ctrl or Cmd Shift J: focus moves between the page and the panel composer (the panel opens if needed). */

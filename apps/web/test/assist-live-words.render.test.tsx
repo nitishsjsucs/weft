@@ -10,6 +10,7 @@ import { createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { clockOf, LevelMeter, LevelWave, LiveWords, liveFieldClass, waveBar } from "../src/components/assist/live-words";
 import { CONVERSATION_COPY as C } from "../src/components/assist/copy";
+import { FOLLOW_FRESH_MS, takesFollowRequest } from "../src/components/assist/conversation-core";
 
 const srcOf = (rel: string) => readFileSync(fileURLToPath(new URL(`../src/components/${rel}`, import.meta.url)), "utf8").replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
 
@@ -91,11 +92,47 @@ describe("the cursor and the panel use live words (source)", () => {
     expect(cursor).toMatch(/handled\.current\.add\(runId\);\s*closeEar\(\);/);
     expect(cursor).toMatch(/\{ear \? <span data-testid=\{ASSIST_TID\.stopEar\}/);
   });
-  it("keep listening after an answer is a pressed toggle beside Speak answers, off unless turned on", () => {
-    expect(cursor).toMatch(/data-testid=\{ASSIST_TID\.keepListening\} aria-pressed=\{keepListening\} aria-label=\{C\.keepListening\}/);
-    expect(cursor).toContain('setAssistPref("keepListening", !keepListening)');
-    expect(C.keepListening).toBe("Keep listening after an answer");
-    expect(C.keepListeningOn).not.toMatch(new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`));
+  it("keep listening after a spoken answer is a switch beside Speak answers in the Viewing as menu, shown only while they are on, off unless turned on", () => {
+    // It moved from the answer card to the persona menu (option B card, Nitish 2026-10-27); what it does is unchanged.
+    expect(cursor).not.toContain("ASSIST_TID.keepListening");
+    expect(cursor).not.toContain("ASSIST_TID.voiceOut");
+    expect(cursor).not.toContain("setAssistPref(");
+    const menu = srcOf("app/shell/persona-menu.tsx");
+    expect(menu).toContain('{voiceOn ? <SwitchItem testId={ASSIST_TID.keepListening} label={CONVERSATION_COPY.keepListening} on={keepListening} onToggle={() => setAssistPref("keepListening", !keepListening)} /> : null}');
+    expect(menu).toContain('<SwitchItem testId={ASSIST_TID.voiceOut} label={ASSIST_COPY.voiceOn} on={voiceOn} onToggle={() => { const on = !voiceOn; setAssistPref("voice", on); if (on) primeVoice(); }} />');
+    // Each switch says its state: a menuitemcheckbox with aria-checked, and "On" or "Off" beside its name.
+    expect(menu).toMatch(/<DropdownMenuItem role="menuitemcheckbox" aria-checked=\{on\}/);
+    expect(menu).toContain("{on ? ASSIST_COPY.switchOn : ASSIST_COPY.switchOff}");
+    expect(C.keepListening).toBe("Keep listening after a spoken answer");
+    // Off unless turned on, and the window still opens only after a spoken answer to a spoken question.
+    expect(srcOf("assist/prefs.ts")).toContain('useSyncExternalStore(subscribe, () => read("keepListening") === "on", () => false)');
+    expect(cursor).toContain("if (!keepRef.current || seq.current !== exId || phaseRef.current !== \"card\") return;");
+    // Speak answers turned off in the menu stops what Weft is saying, as the card's toggle did.
+    expect(cursor).toContain("useEffect(() => { if (voiceWas.current && !voiceOn) quiet(); voiceWas.current = voiceOn; }, [voiceOn]);");
+    for (const t of [C.keepListening]) expect(t).not.toMatch(new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`));
+  });
+  it("keep listening holds for a spoken answer the panel holds too: the window opens on the mic of the composer that holds the conversation", () => {
+    // The pill has no follow-up field, and that conversation's follow-ups are the panel's (decision 7), so the cursor
+    // asks once the answer was said and the panel is open on it; the switch means what it meant (decisions 4 and 8).
+    const fin = cursor.slice(cursor.indexOf("const finish = "), cursor.indexOf("const taskLine = "));
+    expect(fin).toContain("if (keepRef.current) void queue.current.then(() => { if (seq.current === exId) requestFollow(); });");
+    // Each request is taken once, by one composer, and only while fresh (a panel opened later never opens the mic).
+    expect(takesFollowRequest({ n: 1, at: 1_000 }, 0, 1_500)).toBe(true);
+    expect(takesFollowRequest({ n: 1, at: 1_000 }, 1, 1_500)).toBe(false);
+    expect(takesFollowRequest({ n: 2, at: 1_000 }, 1, 1_000 + FOLLOW_FRESH_MS)).toBe(true);
+    expect(takesFollowRequest({ n: 2, at: 1_000 }, 1, 1_001 + FOLLOW_FRESH_MS)).toBe(false);
+    expect(takesFollowRequest(null, 0, 0)).toBe(false);
+    // The panel's mic and the Agent page's (no panel there) open for it with live words only, never a recorded clip,
+    // and silence for the 8 s closes it without a word, as the card's window does.
+    const page = srcOf("app/agent-page/agent-page.tsx");
+    for (const s of [panel, page]) {
+      expect(s).toMatch(/useFollowWindow\(\(\) => \{ if \([^)]*!listening\.current && followWindowListens\(browserVoiceInMode\(\)\)\) start(Listening)?\(\{ window: true \}\); \}\);/);
+      expect(s).toContain("opts.window ? { ...FOLLOW_WINDOW_LISTEN, pauseEnds: false, quietStopMs: UNTIL_SENT_LISTEN.quietStopMs } : UNTIL_SENT_LISTEN");
+      expect(s).toMatch(/const timer = opts\.window \? setTimeout\(\(\) => \{\s*if \(!mine\(\) \|\| heard\) return;\s*me\?\.cancel\(\); listening\.current = null;/);
+      expect(s).toMatch(/if \(!opts\.window\) set(Voice)?Note\(m\)/);
+    }
+    // The panel says what the open mic is for until it hears something.
+    expect(panel).toContain("{following ? C.followWindow : edited ? C.editHint : listenCopy(micMode).hint}");
   });
   it("every live captions listener lets the microphone go: tracks stopped, not muted", () => {
     const local = srcOf("assist/local-asr.ts");

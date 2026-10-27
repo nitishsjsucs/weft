@@ -84,11 +84,19 @@ export type StopState = "idle" | "sending" | "stopped" | "failed";
 export const closingPlays = (status: string | null | undefined, stop: StopState): boolean => status !== "cancelled" && stop !== "sending" && stop !== "stopped";
 
 /**
- * What a Stop comes to once the cancel route answers with the run: stopped when the run was cancelled, or is still
- * queued or running with the abort on its way; a run that had already ended (done, failed) or waits keeps its own
- * state, and its answer stands without the stopped heading.
+ * A run that ended while its Stop was on its way: its closing waits for the cancel's answer (the run may have ended
+ * before the cancel reached it, and then its answer stands), instead of being dropped. A cancelled run has none.
  */
-export const stopAfterCancel = (status: string | null | undefined): StopState => (status === "cancelled" || status === "queued" || status === "running" ? "stopped" : "idle");
+export const closingWaits = (status: string | null | undefined, stop: StopState): boolean => status !== "cancelled" && stop === "sending";
+
+/**
+ * What a Stop comes to once the cancel route answers with the run: stopped when the run was cancelled, or is still
+ * queued or running with the abort on its way, or handed off (the server cancels the chat run it opened, the same
+ * request still going); a run that had already ended (done, failed) or waits keeps its own state, and its answer
+ * stands without the stopped heading.
+ */
+export const stopAfterCancel = (status: string | null | undefined, terminalReason?: string | null): StopState =>
+  (status === "cancelled" || status === "queued" || status === "running" || terminalReason === "HANDED_OFF" ? "stopped" : "idle");
 
 /** The parts of a keydown the assistant reads. */
 export interface KeyPress { key: string; code: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; isComposing?: boolean; keyCode?: number }

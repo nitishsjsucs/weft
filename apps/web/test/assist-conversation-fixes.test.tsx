@@ -85,9 +85,11 @@ describe("the words while the mic listens", () => {
     expect(C.speakNow).toBe("Speak now.");
     expect(C.finishHint).not.toMatch(/pause to send/i);
     expect(assistant).toContain('kind === "hands-free" ? HANDS_FREE_LISTEN : kind === "hold" ? HOLD_LISTEN : UNTIL_SENT_LISTEN');
-    expect(panel).toContain("}, undefined, UNTIL_SENT_LISTEN);");
+    // The mic's own turn waits for the person; the follow-up window (Keep listening) never ends on a pause either.
+    const sent = "}, opts.window ? browserVoiceInMode() : undefined, opts.window ? { ...FOLLOW_WINDOW_LISTEN, pauseEnds: false, quietStopMs: UNTIL_SENT_LISTEN.quietStopMs } : UNTIL_SENT_LISTEN);";
+    expect(panel).toContain(sent);
     expect(panel).toMatch(/if \(!asked\.current\) \{ setText\(draft\.text\(t\)\)/);
-    expect(srcOf("app/agent-page/agent-page.tsx")).toContain("}, undefined, UNTIL_SENT_LISTEN);");
+    expect(srcOf("app/agent-page/agent-page.tsx")).toContain(sent);
     expect(assistant.match(/listenCopy\(micMode\)/g)).toHaveLength(2);
     expect(panel).toMatch(/listenCopy\(micMode\)\.hint/);
     // The panel's Send (composer.tsx SendStopButton), Enter and the mic end the turn and send what was heard.
@@ -195,8 +197,8 @@ describe("the reply row on a short answer", () => {
   it("has the voice note's status region, the transcribing line, and the listening hint", async () => {
     const { ReplyRow } = await import("../src/components/assist/assistant");
     const props = {
-      sheet: false, touch: false, text: "", setText: () => undefined, tail: "", voiceNote: { text: "No speech was heard. Try again, or type.", n: 1 }, talking: false, title: "Payroll", follow: null, now: 0, continuing: false,
-      edited: false, onEdit: () => undefined, onSend: () => undefined, onMic: () => undefined, onStopTalking: () => undefined, onStopListening: () => undefined, onNewConversation: () => undefined,
+      sheet: false, touch: false, text: "", setText: () => undefined, tail: "", voiceNote: { text: "No speech was heard. Try again, or type.", n: 1 }, follow: null, now: 0,
+      edited: false, onEdit: () => undefined, onSend: () => undefined, onMic: () => undefined, onStopListening: () => undefined,
     };
     const idle = renderToStaticMarkup(<ReplyRow {...props} voice="idle" />);
     expect(idle).toMatch(new RegExp(`<p role="status" data-testid="${ASSIST_TID.voiceNote}"`));
@@ -261,8 +263,9 @@ describe("keys and focus", () => {
   it("buttons that remove themselves leave focus in the card's field", () => {
     const assistant = srcOf("assist/assistant.tsx");
     expect(assistant).toContain("onClick={() => { onTypeInstead(); toField(); }}");
-    // The composer, the reply row and hands-free's caption (option B) each clear the Continues line this way.
-    expect(assistant.match(/onClick=\{\(\) => \{ onNewConversation\(\); toField\(\); \}\}/g)).toHaveLength(3);
+    // The composer and hands-free's caption (option B) each clear the Continues line this way. The card's follow-up
+    // field has no Continues line any more (option B card, Nitish 2026-10-27: its header names the conversation).
+    expect(assistant.match(/onClick=\{\(\) => \{ onNewConversation\(\); toField\(\); \}\}/g)).toHaveLength(2);
     expect(assistant).toContain("onClick={() => { onStopListening(); toField(); }}");
     expect(assistant).toContain("onClick={() => { onClearReply(); toField(); }}");
   });
