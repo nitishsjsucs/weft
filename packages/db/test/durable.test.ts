@@ -209,13 +209,13 @@ describe("openDb under WEFT_DB=durable-emu", () => {
       expect(durableHandleOf(db)).not.toBeNull();
       await migrate(db);
       await migrate(db);
-      expect((await db.all<{ n: number }>(sql`SELECT count(*) AS n FROM __drizzle_migrations`))[0]!.n).toBe(10);
+      expect((await db.all<{ n: number }>(sql`SELECT count(*) AS n FROM __drizzle_migrations`))[0]!.n).toBe(11);
       await db.transaction(async () => { expect(currentTransaction(db)).toBeNull(); });
       await closeDb(db);
       // The file is a SQLite database libsql opens too.
       delete process.env.WEFT_DB;
       const lib = openDb({ dataDir: d });
-      expect((await lib.all<{ n: number }>(sql`SELECT count(*) AS n FROM __drizzle_migrations`))[0]!.n).toBe(10);
+      expect((await lib.all<{ n: number }>(sql`SELECT count(*) AS n FROM __drizzle_migrations`))[0]!.n).toBe(11);
       await lib.transaction(async (tx) => { expect(currentTransaction(lib)).toBe(tx); });
       expect(currentTransaction(lib)).toBeNull();
       await closeDb(lib);

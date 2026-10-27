@@ -9,8 +9,10 @@ import { encodings, Redactor } from "../src/index";
 
 let w: World;
 let h: RunHandle;
+// Untrusted-content flagging is archived (off by default, untrusted-flag.test.ts pins that); these tests pin the taint
+// and autoAllow rules it switches, so they turn it on.
 beforeEach(async () => {
-  w = await makeWorld();
+  w = await makeWorld({ untrustedFlagging: true });
   h = await w.executor.runs.openChatRun(w.ui("usr_dana"), { threadId: null, surface: "human_ui" });
 });
 afterEach(async () => { await w.close(); });

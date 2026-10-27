@@ -113,7 +113,9 @@ describe("prompt version and hygiene", () => {
     // A wording change moves this hash: update it together with PROMPT_REVISION.
     expect(version).not.toBe("p-15292b43192d");   // dp.r1
     expect(version).not.toBe("p-fd1776ba7e9d");   // dp.r2
-    expect({ revision: PROMPT_REVISION, version }).toEqual({ revision: "cu.r1", version: "p-7598a57275fd" });
+    expect(version).not.toBe("p-7598a57275fd");   // cu.r1
+    expect(version).not.toBe("p-66f0eabe2331");   // am.r1
+    expect({ revision: PROMPT_REVISION, version }).toEqual({ revision: "am.r2", version: "p-9aa24e902c9a" });
   });
 
   it("new rules replace text: no prompt is longer than its round 1 (w4.r1) length", () => {

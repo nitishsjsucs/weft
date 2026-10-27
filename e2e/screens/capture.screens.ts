@@ -5,7 +5,11 @@ import { askAgent, eventually, expect, openApp, test, TID, tid, viewAs, type Pro
 import { W2_ONBOARDING_TID as T } from "../../packages/contracts/src/w2/testids-onboarding";
 import { W2_OFFBOARDING_TID as OT, W2_BENEFITS_TID as BT, W3_CHAT_TID, W3_EXPENSES_TID as XT, W3_INTEGRATIONS_TID as IT, W3_SHELL_TID as S, W3_TIMEOFF_TID as TT } from "../../packages/contracts/src/index";
 import { ASSIST_TID as A } from "../../packages/contracts/src/ext/assist";
-import { stubbedCaptions } from "../assist-stubs";
+import { AGENT_MODE_TID as AM } from "../../packages/contracts/src/ext/agent-mode";
+import { fakeSpeech, stubbedCaptions } from "../assist-stubs";
+import { CHAT_TURN_TID as CT } from "../../packages/contracts/src/ext/chat-turn";
+import { PROPOSAL_CARD_TID as PC, SIDEBAR_TID } from "../../packages/contracts/src/ext/ui-revamp-shell";
+import { W3_TOPBAR_SHELL_DOM as DOM } from "../../packages/contracts/src/ext/w3-topbar-shell";
 import type { Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 
@@ -227,24 +231,24 @@ test("screens cursor assistant", async ({ page, weft }) => {
   await openApp(page, "/app/inbox");
   await viewAs(page, "dana");
   await expect(page.getByTestId(tid.inboxCard(prp.id))).toBeVisible();
-  // Where: the Approve control on this page is ringed; the answer is long for the card, so the panel holds it.
+  // Where: the Approve control on this page is ringed; the dialogue at the pointer gives the summary.
   await ask("Where do I approve Ruth's time off?", { x: 760, y: 140 });
   await expect(page.getByTestId(A.bubble)).toHaveText("Approve it here");
-  await expect(page.getByTestId(A.panelPointer)).toBeVisible();
+  await expect(page.getByTestId(AM.summary)).toBeVisible();
   await shot(page, "42-assist-point");
   await page.keyboard.press("Escape");
   // Asked to be shown: the draft opens with Needs review ringed.
   await ask("Show me the Oct 30 payroll flags", { x: 760, y: 140 });
   await expect(page).toHaveURL(/\/app\/payroll\/pay_2026_10_30/);
   await expect(page.getByTestId(A.bubble)).toHaveText("Needs review");
-  await expect(page.getByTestId(A.answer)).toBeVisible();
+  await expect(page.getByTestId(AM.summary)).toBeVisible();
   await shot(page, "43-assist-navigate");
   await page.keyboard.press("Escape");
-  // A short answer at the pointer: the words, Take me there, More in the panel and the reply row.
+  // The answer at the pointer: its summary, View more details and the reply row.
   await openApp(page, "/app/payroll");
   await ask("Where is the audit log?", { x: 700, y: 160 });
-  await expect(page.getByTestId(A.answer)).toContainText("Every change is a row in the audit log");
-  await expect(page.getByTestId(A.popover).getByTestId(A.place)).toBeVisible();
+  await expect(page.getByTestId(AM.summary)).toContainText("Every change is a row in the audit log");
+  await expect(page.getByTestId(AM.details)).toBeVisible();
   await shot(page, "44-assist-answer");
   // A follow-up at the pointer within 10 minutes: the composer continues the conversation.
   await page.keyboard.press("Escape");
@@ -256,17 +260,17 @@ test("screens cursor assistant", async ({ page, weft }) => {
   await page.evaluate(() => document.documentElement.dispatchEvent(new PointerEvent("pointerleave")));
   await page.screenshot({ path: `${OUT}/50-assist-follow-up.png` });
   await page.keyboard.press("Escape");
-  // A long answer: the steps of a how-to are a list, so the panel holds it and the card points there.
+  // A long answer: the steps of a how-to are a list; the dialogue gives its summary, and View more details the panel.
   await openApp(page, "/app/payroll/pay_2026_10_30");
   await ask("How do I run payroll end to end?", { x: 760, y: 140 });
-  await expect(page.getByTestId(A.panelPointer)).toContainText("The answer is in the panel.");
+  await expect(page.getByTestId(AM.summary)).toContainText("say walk me through it");
   await expect(page.locator("[data-agent-panel] article").last().getByTestId(TID.agentAnswer)).toContainText("say walk me through it");
   await shot(page, "47-assist-long-answer");
   await page.keyboard.press("Escape");
-  // The handoff to the full agent: the card says where the work is, and the panel holds the cited answer and its chips.
+  // The handoff to the full agent: the dialogue says what it works on, then its summary; the panel holds the cited answer and its buttons.
   await openApp(page, "/app");
   await ask("Compare the last three pay runs and show me the outliers", { x: 760, y: 140 });
-  await expect(page.getByTestId(A.progress)).toHaveText("Working on it in the panel.");
+  await expect(page.getByTestId(AM.summary)).toContainText("the open draft stands out", { timeout: 20_000 });
   await expect(page.locator("[data-agent-panel] [data-tour=agent-run]").last()).toHaveAttribute("data-status", "done");
   await expect(page.locator("[data-agent-panel]").getByTestId(A.chip).first()).toBeVisible();
   await page.screenshot({ path: `${OUT}/45-assist-handoff.png` });
@@ -290,7 +294,7 @@ test("screens cursor assistant change in the panel", async ({ page, weft }) => {
     await page.getByTestId(A.input).press("Enter");
     const p = await eventually(() => weft.proposals("pending"), (ps) => ps.find((x: Proposal) => x.command === "payroll.propose_off_cycle"), "the task files the off-cycle proposal");
     await expect(page.locator("[data-agent-panel]").getByTestId(W3_CHAT_TID.card(p.id))).toBeVisible();
-    await expect(page.getByTestId(A.popover)).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.getByTestId(AM.summary)).toContainText(/approv/i, { timeout: 20_000 });
     await shot(page, "49-assist-proposal");
   } finally {
     await page.request.put("/api/v1/settings/agent", { data: { chatCanPropose: false }, headers: { "x-weft-principal": "usr_dana" } });
@@ -304,6 +308,7 @@ test("screens cursor assistant live words", async ({ page }) => {
   // A double right-click in the empty part of the page, under the pay runs.
   await page.mouse.click(560, 520, { button: "right" });
   await page.mouse.click(560, 520, { button: "right" });
+  // Hands-free: the words wait, pauses and all, for a second double right-click or Enter.
   await expect(page.getByTestId(A.liveWords).locator("[data-tentative]")).toHaveText("page?");
   await page.evaluate(() => document.documentElement.dispatchEvent(new PointerEvent("pointerleave")));
   await page.waitForTimeout(300);
@@ -317,7 +322,92 @@ test("screens cursor assistant phone", async ({ page }) => {
   await page.keyboard.press("ControlOrMeta+KeyJ");
   await page.getByTestId(A.input).fill("How do I run payroll end to end?");
   await page.getByTestId(A.input).press("Enter");
+  await page.getByTestId(AM.details).click();
   await expect(page.locator("[data-agent-panel]").getByTestId(TID.agentAnswer).last()).toContainText("say walk me through it");
-  await expect(page.getByTestId(A.popover)).toHaveCount(0, { timeout: 10_000 });
+  await expect(page.getByTestId(A.popover)).toHaveCount(0);
   await shot(page, "51-assist-phone");
+});
+
+// The UI revamp (Nitish, 2026-10-26; README "The UI revamp"): agent mode at the cursor with its pill and outline, the
+// dialogue's summary, push-to-talk's cue, the panel's chat turn with its work line and a citation's hover card, the
+// sidebar's icon strip and its peek, and a proposal card with its Details open. Agent mode shots keep the pointer where
+// it is (the cue and the outline follow it); a browser screenshot never draws the cursor itself.
+test("screens UI revamp agent mode", async ({ page }) => {
+  await page.addInitScript(() => { try { window.localStorage.setItem("weft.agentOpen", "0"); } catch { /* storage blocked */ } });
+  await openApp(page, "/app/payroll/pay_2026_10_30");
+  await viewAs(page, "dana");
+  const row = page.getByTestId("payroll-row-wrk_0026");
+  await expect(row).toBeVisible();
+  const box = (await row.boundingBox())!;
+  await page.mouse.move(box.x + 60, box.y + box.height / 2);
+  await page.mouse.click(box.x + 60, box.y + box.height / 2, { button: "right" });
+  await expect(page.getByTestId(A.composer)).toContainText("About: Lena Brooks");
+  await page.getByTestId(A.input).fill("How many need review?");
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: `${OUT}/52-agent-mode.png` });
+  await page.getByTestId(A.input).press("Enter");
+  await expect(page.getByTestId(AM.summary)).toBeVisible();
+  await expect(page.getByTestId(AM.cue)).toHaveAttribute("data-cue", "mode");
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: `${OUT}/53-agent-dialogue.png` });
+  await page.keyboard.press("Escape");
+});
+
+test("screens UI revamp push-to-talk", async ({ page }) => {
+  await fakeSpeech(page, "Where is the audit log?");
+  await page.addInitScript(() => { try { window.localStorage.setItem("weft.agentOpen", "0"); } catch { /* storage blocked */ } });
+  await openApp(page, "/app/inbox");
+  await viewAs(page, "dana");
+  const h1 = (await page.locator("main h1").first().boundingBox())!;
+  await page.mouse.move(h1.x + h1.width + 120, h1.y + h1.height / 2);
+  await page.mouse.down({ button: "right" });
+  await expect(page.getByTestId(AM.cue)).toContainText("Talking… release to send");
+  await expect(page.getByTestId(A.input)).toHaveValue("Where is the audit log?");
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `${OUT}/54-agent-push-to-talk.png` });
+  await page.mouse.up({ button: "right" });
+  await expect(page.getByTestId(AM.summary)).toBeVisible();
+  await page.keyboard.press("Escape");
+});
+
+test("screens UI revamp panel turn", async ({ page }) => {
+  await openApp(page, "/app/payroll");
+  await viewAs(page, "dana");
+  const answer = await askAgent(page, "Compare the last three pay runs");
+  await expect(answer).toContainText("the open draft stands out");
+  const turn = page.locator("[data-agent-panel] article").last();
+  await expect(turn.getByTestId(CT.actions)).toBeVisible();
+  await shot(page, "56-panel-turn");
+  await turn.getByTestId(CT.workLine).click();
+  await expect(turn.getByTestId(CT.workSteps)).toBeVisible();
+  await answer.getByTestId("agent-answer-cite").first().hover();
+  await expect(page.getByTestId(CT.citeCard)).toBeVisible();
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: `${OUT}/57-panel-work-line.png` });
+});
+
+test("screens UI revamp sidebar and cards", async ({ page, weft }) => {
+  await weft.post("/v1/routines/rt_pre_payroll/trigger", {});
+  const submit = await eventually(() => weft.proposals("pending"), (ps) => ps.find((p: Proposal) => p.command === "payroll.submit_run"), "the pre-payroll submit proposal");
+  await openApp(page, "/app/inbox");
+  await viewAs(page, "dana");
+  const card = page.getByTestId(tid.inboxCard(submit.id));
+  await expect(card).toBeVisible();
+  await card.getByTestId(PC.detailsToggle).click();
+  await expect(card.getByTestId(PC.details)).toBeVisible();
+  await shot(page, "60-proposal-details");
+  await page.locator(`#${DOM.sidebar}`).hover();
+  await page.getByTestId(SIDEBAR_TID.toggle).click();
+  await expect(page.getByTestId(SIDEBAR_TID.dock)).toHaveAttribute("data-state", "collapsed");
+  await page.mouse.move(900, 500);
+  await expect(page.getByTestId(SIDEBAR_TID.inboxDot)).toBeVisible();
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: `${OUT}/58-sidebar-strip.png` });
+  await page.mouse.move(28, 400);
+  await expect(page.getByTestId(SIDEBAR_TID.dock)).toHaveAttribute("data-peek", "true");
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: `${OUT}/59-sidebar-peek.png` });
+  // Back to the full sidebar, so the choice saved in this browser does not reach the next test.
+  await page.getByTestId(SIDEBAR_TID.toggle).click();
+  await expect(page.getByTestId(SIDEBAR_TID.dock)).toHaveAttribute("data-state", "expanded");
 });

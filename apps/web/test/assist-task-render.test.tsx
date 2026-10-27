@@ -5,9 +5,10 @@
 // words, the stored preview's facts and grounded lines, and on a phone collapses to a two-line strip.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ApprovalCardW3, Proposal, RunStepRow } from "@weft/contracts";
+import { W3_CHAT_TID, type ApprovalCardW3, type Proposal, type RunStepRow } from "@weft/contracts";
 import { dwellFor, FINALE_COPY, type Scene, type TaskFinale } from "../../../packages/contracts/src/ext/present";
-import { ASSIST_TID } from "../../../packages/contracts/src/ext/assist";
+import { ASSIST_TID, type ClosingChip } from "../../../packages/contracts/src/ext/assist";
+import { AGENT_MODE_TID } from "../../../packages/contracts/src/ext/agent-mode";
 import { IDLE_VIEW, TaskPresenter, type PresenterEnv, type PresenterView } from "../src/components/assist/presenter";
 import { TaskCard, type TaskCardProps } from "../src/components/assist/task-card";
 import { TASK_COPY } from "../src/components/assist/copy";
@@ -223,6 +224,33 @@ describe("the task card", () => {
     expect(renderToStaticMarkup(<TaskCard {...props({ trace: ask, status: "done", view: IDLE_VIEW })} />)).toContain(`data-testid="${ASSIST_TID.taskReplyOpen}"`);
     const done = trace({ run: { ...trace().run, status: "done", summary: "Done." }, task: { ...ask.task!, state: "done" } });
     expect(renderToStaticMarkup(<TaskCard {...props({ trace: done, status: "done", view: IDLE_VIEW })} />)).not.toContain(`data-testid="${ASSIST_TID.taskReplyOpen}"`);
+  });
+
+  it("as the cursor's replay it carries no follow-up actions and ends with View more details (features 1 and 2)", () => {
+    const card: ApprovalCardW3 = { proposalId: "prp_0012", headline: "Approve Lena Brooks's meal expense", risk: "R2", moneyCents: 4_210, routineName: null, subjectName: "Lena Brooks", approverName: "Dana Whitfield", fields: [], status: "pending" };
+    const f: TaskFinale = { runId: "run_0042", round: 2, roundsLeft: 1, proposalIds: ["prp_0012"], cards: [card], perCard: {}, after: null, answer: null, route: "/app/inbox?proposals=prp_0012", notes: {} };
+    const waiting = trace({ finale: f, scenes: [scene(1)], task: { mode: "task", round: 2, rounds: 3, canPropose: true, state: "waiting", note: null, outcomes: {}, continuesRunId: null }, run: { ...trace().run, status: "waiting" } });
+    const playing: PresenterView = { ...IDLE_VIEW, scene: scene(1), played: 1 };
+    const atCursor = { atCursor: true, onDetails: () => undefined } as const;
+    const html = renderToStaticMarkup(<TaskCard {...props({ trace: waiting, status: "waiting", view: playing, ...atCursor })} />);
+    for (const t of [ASSIST_TID.card, ASSIST_TID.taskContinue, W3_CHAT_TID.cardApprove(card.proposalId)]) expect(html, t).not.toContain(`data-testid="${t}"`);
+    expect(html).not.toMatch(/>\s*Approve\s*</);
+    // The captions and the person's controls over the replay stay.
+    for (const t of [ASSIST_TID.taskCaption, ASSIST_TID.taskPause, ASSIST_TID.taskSkip, ASSIST_TID.taskStop]) expect(html, t).toContain(`data-testid="${t}"`);
+    expect(html).toContain(`data-testid="${AGENT_MODE_TID.details}"`);
+    expect(text(html)).toContain("View more details");
+
+    const chip: ClosingChip = { id: "lvr_0003", label: "Caleb's time off", intent: "entity.show", params: [], route: "/app/time-off", anchor: null, selectors: [] };
+    const asked = trace({ closing: { chips: [chip], choose: null, proposals: [] }, scenes: [scene(1)], run: { ...trace().run, status: "done", summary: "Which offer do you mean?" }, task: { mode: "task", round: 1, rounds: 3, canPropose: true, state: "needs_reply", note: null, outcomes: {}, continuesRunId: null } });
+    const over = renderToStaticMarkup(<TaskCard {...props({ trace: asked, status: "done", view: IDLE_VIEW, ...atCursor })} />);
+    expect(over).not.toContain(`data-testid="${ASSIST_TID.chip}"`);
+    expect(over).not.toContain(`data-testid="${ASSIST_TID.taskReplyOpen}"`);
+    expect(over).toContain(`data-testid="${ASSIST_TID.taskReplay}"`);
+    expect(over).toContain(`data-testid="${AGENT_MODE_TID.details}"`);
+    // The same trace away from the cursor still offers them (the panel's own rendering is unchanged).
+    const panel = renderToStaticMarkup(<TaskCard {...props({ trace: asked, status: "done", view: IDLE_VIEW })} />);
+    expect(panel).toContain(`data-testid="${ASSIST_TID.chip}"`);
+    expect(panel).not.toContain(`data-testid="${AGENT_MODE_TID.details}"`);
   });
 
   it("on a phone, collapses to a strip with the caption, Pause and Skip as 44 px targets", () => {

@@ -58,7 +58,7 @@ describe("notices.get in the T2 shape", () => {
   let w: World;
   let h: RunHandle;
   beforeEach(async () => {
-    w = await makeWorld();
+    w = await makeWorld({ untrustedFlagging: true });   // taint is archived (off by default); this pins it switched on
     h = await w.executor.runs.openChatRun(w.ui("usr_dana"), { threadId: null, surface: "human_ui" });
   });
   afterEach(async () => { await w.close(); });

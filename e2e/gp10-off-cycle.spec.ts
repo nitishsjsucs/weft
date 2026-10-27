@@ -3,7 +3,8 @@
 // is refused and nothing is paid twice. They then propose a $1,500.00 bonus only. It arrives as a proposal whose card
 // lists every earning line in cents; Vic approves it and the off_cycle run goes to the bank simulator like a
 // regular run. The missed-period proration is covered by the GP10 scenario test and pnpm demo.
-import { approveCard, eventually, expect, openApp, PEOPLE, test, tid, type PayrollRun } from "./fixtures";
+import { approveCard, eventually, expect, openApp, PEOPLE, test, TID, tid, type PayrollRun } from "./fixtures";
+import { PROPOSAL_CARD_TID } from "../packages/contracts/src/ext/ui-revamp-shell";
 import { W2_OFFBOARDING_TID as OT } from "../packages/contracts/src/index";
 
 const HOLLIS = "wrk_0042";   // Hollis Grey, TX, $76,000.00 a year
@@ -30,7 +31,11 @@ test("GP10: off-cycle pay with a bonus is proposed with its earning lines and ap
   await test.step("the card shows each earning line in cents", async () => {
     const card = page.getByTestId(tid.inboxCard(proposalId));
     await expect(card).toContainText("Off-cycle pay (bonus)");
-    await expect(card).toContainText("Bonus (supplemental wages");
+    // The changes table keeps shorter labels (UI revamp feature 5): the long aside is the label cell's title.
+    await expect(card).toContainText("Bonus");
+    await expect(card.getByTestId(TID.proposalDiff).locator('td[title*="Bonus (supplemental wages"]')).toHaveCount(1);
+    await expect(card.getByTestId(PROPOSAL_CARD_TID.riskLevel)).toHaveText("High risk");
+    await expect(card.getByTestId(PROPOSAL_CARD_TID.chips)).toContainText("Moves money $1,614.75");
     await expect(card).toContainText("$1,500.00");
     await expect(card).not.toContainText("Salary (");
   });

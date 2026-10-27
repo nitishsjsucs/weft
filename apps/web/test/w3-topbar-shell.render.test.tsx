@@ -78,10 +78,13 @@ describe("the top bar", () => {
   });
 
   it("wires the toggles to what they control", () => {
-    const html = bar();
-    const side = tagsWith(html, "aria-controls").find((t) => t.includes("Toggle sidebar"))!;
+    // The bar's sidebar toggle is the drawer's, below 1024 px; the docked sidebar has its own on its edge (UI revamp
+    // feature 3, test/sidebar-collapse.test.tsx).
+    expect(bar(true)).not.toContain("Toggle sidebar");
+    const side = tagsWith(bar(false), "aria-controls").find((t) => t.includes("Toggle sidebar"))!;
     expect(attrOf(side, "aria-controls")).toBe(W3_TOPBAR_SHELL_DOM.sidebar);
-    expect(attrOf(side, "aria-expanded")).toBe("true");
+    expect(attrOf(side, "aria-expanded")).toBe("false");
+    const html = bar();
     const agent = tagsWith(html, "aria-controls").find((t) => t.includes("Toggle agent panel"))!;
     expect(attrOf(agent, "aria-controls")).toBe(W3_TOPBAR_SHELL_DOM.agentPanel);
     expect(attrOf(agent, "aria-pressed")).toBe("false");

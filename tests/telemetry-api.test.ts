@@ -116,7 +116,7 @@ describe("MCP calls through POST /v1/tools/:name", () => {
   it("each call is a root TOOL span: weft.outcome, the key's principal as user, mcp tags, a RETRIEVER for search hits", async () => {
     const exporter = new MemoryExporter();
     tracing = tracedWith(exporter);
-    weft = await createTestWeft();
+    weft = await createTestWeft({ untrustedFlagging: true });   // MCP taint is archived (off by default); pinned on here
     const payouts = await viaMcp(weft, "contractors__schedule_payouts", { worker_ids: ["wrk_0049", "wrk_0050"], scheduled_for: "2026-10-30" });
     expect(await payouts.json()).toMatchObject({ ok: true, status: "pending_approval" });
     expect((await viaMcp(weft, "memory__search", { query: "SUI rate" })).status).toBe(200);

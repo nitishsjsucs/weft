@@ -83,15 +83,17 @@ describe("the words while the mic listens", () => {
     expect(panel).not.toMatch(/C\.pauseHint/);
     expect(assistant.match(/listenCopy\(micMode\)/g)).toHaveLength(2);
     expect(panel).toMatch(/listenCopy\(micMode\)\.hint/);
-    expect(panel).toMatch(/onClick=\{\(\) => \{ if \(listening\.current\) \{ typed\.current = false; listening\.current\.stop\(\); return; \} send\(\); \}\}/);
+    // The panel's Send (composer.tsx SendStopButton) ends a clip while the mic listens.
+    expect(panel).toMatch(/onSend=\{\(\) => \{ if \(listening\.current\) \{ typed\.current = false; listening\.current\.stop\(\); return; \} send\(\); \}\}/);
   });
 });
 
 describe("on the Agent page, below", () => {
   const trace = (summary: string, extra: object = {}) => ({ run: { summary, tainted: false }, ...extra });
-  it("voice says the rest is below, and filed changes are below, where the page shows them", () => {
-    expect(spokenLine({ shape: "long", summary: "Three paychecks need review on this run. Lena Ortiz has a raise.\n- a", tainted: false, cards: 0, agentPage: true })).toBe(`Three paychecks need review on this run. ${C.restBelow}`);
-    expect(spokenLine({ shape: "long", summary: "- a\n- b", tainted: false, cards: 0, agentPage: true })).toBe(C.below);
+  it("voice says the summary there too, and filed changes are below, where the page shows them", () => {
+    // Agent mode: spoken answers read the dialogue's summary (no "the rest is below" after it).
+    expect(spokenLine({ shape: "long", summary: "Three paychecks need review on this run. Lena Ortiz has a raise.\n- a", tainted: false, cards: 0, agentPage: true })).toBe("Three paychecks need review on this run. Lena Ortiz has a raise.");
+    expect(spokenLine({ shape: "long", summary: "", tainted: false, cards: 0, agentPage: true })).toBeNull();
     expect(spokenLine({ shape: "long", summary: "x", tainted: true, cards: 0, agentPage: true })).toBe(C.untrustedVoiceBelow);
     expect(spokenLine({ shape: "long", summary: "x", tainted: false, cards: 2, agentPage: true })).toBe(C.filedManyBelow(2));
     expect(turnVoiceLine(trace("Done.", { cardsFiled: ["prp_1"] }), "long", true)).toBe(C.filedOneBelow);
@@ -100,12 +102,12 @@ describe("on the Agent page, below", () => {
     expect(pointerLine({ cards: 2, placement: "panel", agentPage: true })).toBe("2 changes wait for your decision below.");
     // Elsewhere, the panel as before.
     expect(filedNotice(1)).toEqual({ voice: C.filedOne, pointer: C.waits(1) });
-    expect(spokenLine({ shape: "long", summary: "- a", tainted: false, cards: 0 })).toBe(C.inPanel);
+    expect(spokenLine({ shape: "long", summary: "", tainted: false, cards: 1 })).toBe(C.filedOne);
     for (const l of [C.restBelow, C.untrustedVoiceBelow, C.filedOneBelow, C.filedManyBelow(4)]) expect(l).not.toMatch(new RegExp(`panel|[${String.fromCharCode(0x2013, 0x2014)}]`));
   });
   it("the cursor passes the page to the voice line and the filed notice", () => {
     const assistant = srcOf("assist/assistant.tsx");
-    expect(assistant).toContain("const line = turnVoiceLine(t, shape, agentPage);");
+    expect(assistant).toContain("const line = turnVoiceLine(t, shape, onAgentPage());");
     expect(assistant).toContain("const notice = filedNotice(n, onAgentPage());");
   });
 });
@@ -213,6 +215,11 @@ describe("Approved and Denied are announced", () => {
     expect(denied).toMatch(/<p role="status" aria-live="polite" data-card-outcome="" class="[^"]*">Denied<\/p>/);
     const approved = renderToStaticMarkup(<ApprovalCard card={card} status="approved" />);
     expect(approved).toMatch(/data-card-outcome="" class="[^"]*">Approved<\/p>/);
+    // The frame is shadcn's outline Item (small), with Approve and Deny in its actions.
+    expect(pending).toMatch(/data-slot="item" data-variant="outline" data-size="sm"[^>]*data-testid="chat-card-prp_0012"|data-testid="chat-card-prp_0012"[^>]*data-slot="item" data-variant="outline" data-size="sm"/);
+    expect(pending).toContain('data-slot="item-header"');
+    expect(pending).toContain('data-slot="item-title"');
+    expect(pending).toMatch(/data-slot="item-actions"[^>]*>.*Approve.*Deny/s);
     // After a decision, focus moves to the card when it was on its buttons (or fell to the page body).
     expect(srcOf("app/agent/approval-card.tsx")).toMatch(/box\.current\.focus\(\{ preventScroll: true \}\)/);
   });
@@ -259,5 +266,13 @@ describe("the replay on a phone folds", () => {
     const assistant = srcOf("assist/assistant.tsx");
     expect(assistant).toContain("collapsed={replayFolded} onExpand={(open) => setReplayFolded(!open)}");
     expect(assistant).not.toContain("onExpand={() => undefined}");
+  });
+});
+
+describe("the panel's Recent answers", () => {
+  it("read the conversation filter, which leaves archived conversations out, and drop any row marked archived", () => {
+    const src = srcOf("app/agent/panel-start.tsx");
+    expect(src).toContain('query: { trigger: "chat", limit: 100 }');
+    expect(src).toContain("!r.thread?.archivedAt");
   });
 });

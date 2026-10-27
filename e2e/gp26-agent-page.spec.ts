@@ -1,16 +1,21 @@
-// GP26. The Agent page (README "The Agent page"; packages/contracts/src/ext/agent-page.ts). Agent in the sidebar opens
-// the full-page agent with the side panel closed; the recorded showcase conversations (real runs on the live model,
-// packages/seed/src/rich/showcase.ts) show as threads titled by their first question and the routine runs as
-// background work; a recorded conversation opens with every turn; a new question starts a thread, a follow-up stays in
-// it and its context pack holds the first turn; the deep link reloads; and the page holds at 1440 by 900 and 390 by
-// 844. The recorded runs live in the rich profile, so this spec resets the e2e world to rich and back to base
-// afterwards (every other spec runs on base). New questions run on the scripted provider.
+// GP26. The Agent page (README "The Agent page"; UI revamp feature 4b; packages/contracts/src/ext/agent-page.ts and
+// agent-threads.ts). Agent in the sidebar opens the page with the side panel closed and the centred new-conversation
+// screen; the recorded showcase conversations (real runs on the live model, packages/seed/src/rich/showcase.ts) list in
+// date groups with Needs you on top and no status dots, and background runs open in the reading pane; a recorded
+// conversation opens with every turn and no model or cost badge; a new question starts a thread titled by its first
+// question (the scripted provider writes no title), a follow-up stays in it; Rename and Archive work from the title
+// menu and survive a reload; Show me navigates in the same tab and Back returns; the panel's expand opens the page with
+// Back, and Open in panel goes back with the panel open on the same conversation; the page holds at 1440 by 900 and at
+// 390 by 844 as list then conversation. The recorded runs live in the rich profile, so this spec resets the e2e world
+// to rich and back to base afterwards (every other spec runs on base). New questions run on the scripted provider.
 import type { Page } from "@playwright/test";
 import { expect, openApp, test, TID, type AgentRunRow } from "./fixtures";
 import { AGENT_PAGE_TID as T } from "../packages/contracts/src/ext/agent-page";
-import { W3_CHAT_TID, W3_SHELL_TID } from "../packages/contracts/src/index";
+import { AGENT_THREADS_TID as L } from "../packages/contracts/src/ext/agent-threads";
+import { CONVERSATION_TID } from "../packages/contracts/src/ext/assist";
+import { W3_SHELL_TID } from "../packages/contracts/src/index";
 
-type Row = AgentRunRow & { question: string | null; askedFrom: string };
+type Row = AgentRunRow & { question: string | null; askedFrom: string; pending?: number; thread?: { title: string | null; archivedAt: string | null } | null };
 
 /** No sideways scroll on the document, and the element (its rendered copy, when a hidden one shares the id) fits
  * inside the window. */
@@ -25,27 +30,35 @@ async function fitsWidth(page: Page, testId: string): Promise<void> {
   expect(m.right).toBeLessThanOrEqual(m.win + 0.5);
 }
 
+const crumb = (page: Page) => page.getByRole("navigation", { name: "Breadcrumb" });
+async function titleMenu(page: Page, item: string): Promise<void> {
+  await page.getByTestId(L.titleMenu).click();
+  await page.getByTestId(item).click();
+}
+
 test.afterEach(async ({ weft }) => {
   // Back to the pinned base world, which every later spec's reset keeps (a reset keeps the world's own profile).
   const r = await weft.post<{ ok: boolean; profile: string }>("/v1/sim/reset", { profile: "base" }, 60_000);
   expect(r.profile).toBe("base");
 });
 
-test("GP26: the Agent page lists conversations and background work, threads a follow-up and survives a reload", async ({ page, weft }) => {
+test("GP26: the Agent page lists, reads, titles, archives and threads conversations, and moves between the panel and the page", async ({ page, weft }) => {
   const rich = await weft.post<{ ok: boolean; profile: string }>("/v1/sim/reset", { profile: "rich" }, 60_000);
   expect(rich.profile).toBe("rich");
   const page1 = await weft.get<{ data: Row[] }>("/v1/agent/runs", { trigger: "chat", limit: 100 });
   const seeded = page1.data.filter((r) => r.askedFrom === "agent");
   expect(seeded.length, "Vic has recorded chat runs on the rich world").toBeGreaterThan(0);
   expect(seeded.every((r) => r.threadId !== null && r.question), "every recorded run is a turn of a thread, with its question").toBe(true);
-  expect(seeded.every((r) => r.provider === "openai"), "the recorded runs ran on the live model").toBe(true);
+  expect(seeded.every((r) => r.thread === null), "a seeded world stores no title").toBe(true);
   const flagged = seeded.find((r) => r.question === "Which paychecks are flagged in the Oct 30 payroll draft?")!;
   expect(flagged, "the flagged-paychecks conversation").toBeTruthy();
   const flaggedTurns = seeded.filter((r) => r.threadId === flagged.threadId).length;
-  const background = await weft.get<{ data: AgentRunRow[] }>("/v1/agent/runs", { trigger: "background", limit: 50 });
+  const background = await weft.get<{ data: Row[] }>("/v1/agent/runs", { trigger: "background", limit: 50 });
   expect(background.data.length).toBeGreaterThan(0);
+  const waitingThreads = new Set(seeded.filter((r) => (r.pending ?? 0) > 0).map((r) => r.threadId));
+  const waitingRuns = background.data.filter((r) => (r.pending ?? 0) > 0).length;
 
-  await test.step("Agent in the sidebar opens the page with the side panel closed", async () => {
+  await test.step("Agent in the sidebar opens the page with the side panel closed and a centred new conversation", async () => {
     await openApp(page, "/app");
     const nav = page.getByTestId("nav-agent");
     await expect(nav).toHaveText("Agent");
@@ -54,53 +67,81 @@ test("GP26: the Agent page lists conversations and background work, threads a fo
     await expect(nav).toHaveAttribute("aria-current", "page");
     await expect(page.getByTestId(T.page)).toBeVisible();
     await expect(page.getByTestId(TID.agentComposer), "the side panel is closed on the Agent page").toHaveCount(0);
-    await expect(page.getByTestId(T.start)).toBeVisible();
-    await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toContainText("New chat");
+    const start = page.getByTestId(T.start);
+    await expect(start).toBeVisible();
+    await expect(start.getByTestId(L.suggestion)).toHaveCount(4);
+    await expect(start.getByTestId(L.suggestion).filter({ hasText: /approve/i })).toHaveCount(0);
+    await expect(start).toContainText("It asks before it changes anything.");
+    await expect(start.getByTestId(T.composer)).toBeVisible();
+    await expect(crumb(page)).toContainText("New conversation");
   });
 
-  await test.step("the recorded conversations show as threads, and the routine runs as background work", async () => {
-    const items = page.getByTestId(T.thread);
+  await test.step("the list: Needs you on top, then date groups, one-line rows and no status dots", async () => {
+    const list = page.getByTestId(T.list).first();
+    const items = list.getByTestId(T.thread);
     await expect(items).toHaveCount(new Set(seeded.map((r) => r.threadId)).size);
-    await expect(items.filter({ hasText: "Show payroll cost by month for 2026" })).toHaveCount(1);
-    await expect(items.filter({ hasText: "Show payroll cost by month for 2026" })).toContainText("2 turns");
+    await expect(list.locator("[data-tone]"), "no status dots").toHaveCount(0);
+    await expect(items.filter({ hasText: "turns" }), "the turn count is in the hover title only").toHaveCount(0);
+    const needs = list.getByTestId(L.needsYou);
+    await expect(needs.getByTestId(L.needsYouCount)).toHaveText(String(waitingThreads.size + waitingRuns));
+    await expect(list.getByTestId(L.group).first()).toBeVisible();
+    await expect(items.filter({ hasText: "Show payroll cost by month for 2026" })).toHaveAttribute("title", /2 turns/);
+    await list.getByTestId(L.search).fill("flagged paychecks");
+    await expect(list.getByTestId(L.group).getByTestId(T.thread)).toHaveCount(1);
+    await list.getByTestId(L.search).fill("");
+  });
+
+  await test.step("background runs open in the reading pane, not on the run page", async () => {
     await page.getByTestId(T.backgroundTab).click();
-    const bg = page.getByTestId(T.background);
-    await expect(bg.first()).toBeVisible();
-    // A routine may start on the frozen clock's first tick after the reset, so compare with a fresh read.
-    await expect.poll(async () => (await bg.count()) === (await weft.get<{ data: AgentRunRow[] }>("/v1/agent/runs", { trigger: "background", limit: 50 })).data.length).toBe(true);
-    await expect(bg.first()).toHaveAttribute("href", /\/app\/runs\/run_\d+/);
-    await expect(bg.first()).not.toContainText(/rtr_|run_\d/);
+    await expect(page).toHaveURL(/\?tab=background$/);
+    const row = page.getByTestId(T.list).first().getByTestId(L.group).getByTestId(T.background).first();
+    await expect(row).toBeVisible();
+    await expect(row).toHaveAttribute("href", /\/app\/agent\?run=run_\d+&tab=background$/);
+    await expect(row).not.toContainText(/rtr_|run_\d/);
+    const runId = (await row.getAttribute("data-run-id"))!;
+    await row.click();
+    await expect(page).toHaveURL(new RegExp(`/app/agent\\?run=${runId}&tab=background$`));
+    await expect(page.getByTestId(L.runHeader)).toBeVisible();
+    // Only when it started: the work line carries the state, so no "Done" or "Needs approval" sits above it.
+    await expect(page.getByTestId(L.runHeader)).not.toContainText(/·|Done|Needs approval|Running|Failed/);
+    await expect(page.getByTestId(T.turn)).toHaveAttribute("data-run-id", runId);
+    await expect(row).toHaveAttribute("aria-current", "page");
     await page.getByTestId(T.threadsTab).click();
   });
 
-  await test.step("a recorded conversation opens with every turn, the live model and its cost", async () => {
-    await page.getByTestId(T.thread).filter({ hasText: "Which paychecks are flagged" }).click();
+  await test.step("a recorded conversation opens with every turn and no model or cost badge", async () => {
+    await page.getByTestId(T.thread).filter({ hasText: "Which paychecks are flagged" }).first().click();
     await expect(page).toHaveURL(new RegExp(`\\?thread=${flagged.threadId}$`));
     await expect(page.getByTestId(T.turn)).toHaveCount(flaggedTurns);
     const lena = page.getByTestId(T.turn).filter({ has: page.getByTestId(T.question).filter({ hasText: "Why is Lena Brooks flagged?" }) });
     await expect(lena.getByTestId(TID.agentAnswer)).toContainText("18.0%");
-    await expect(page.getByTestId(T.model)).toHaveText("openai gpt-5.6-luna (live)");
-    await expect(page.getByTestId(T.cost)).toHaveText(/^\$\d/);
-    await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toContainText("Which paychecks are flagged");
-    await expect(page.getByTestId(T.composerNote)).toContainText("A follow-up sees the last five turns");
+    await expect(page.getByTestId(T.model)).toHaveCount(0);
+    await expect(page.getByTestId(T.cost)).toHaveCount(0);
+    await expect(page.getByTestId(T.title)).toHaveText("Which paychecks are flagged in the Oct 30 payroll draft?");
+    await expect(crumb(page)).toContainText("Which paychecks are flagged");
+    await expect(page.getByTestId(T.composerNote)).toHaveAttribute("aria-label", /A follow-up sees the last five turns/);
     await expect(page.getByTestId(T.composer)).toHaveAttribute("placeholder", "Ask a follow-up...");
   });
 
   let threadId = "";
-  await test.step("New chat, then a question on the scripted provider, starts a thread", async () => {
+  await test.step("New conversation, then a question on the scripted provider, starts a thread titled by its question", async () => {
     await page.getByTestId(T.newChat).click();
     await expect(page).toHaveURL(/\/app\/agent$/);
     await page.getByTestId(T.composer).fill("Show payroll cost by month");
-    await page.getByTestId(T.send).click();
+    // Sent by keyboard from the centred composer: the conversation's own composer takes its place and the focus.
+    await page.getByTestId(T.composer).press("Enter");
     await expect(page).toHaveURL(/\?thread=thr_[0-9a-f]{20}$/);
+    await expect(page.getByTestId(T.start)).toHaveCount(0);
+    await expect(page.getByTestId(T.composer)).toBeFocused();
     threadId = new URL(page.url()).searchParams.get("thread")!;
     const turn = page.getByTestId(T.turn).first();
     await expect(turn.getByTestId(T.question)).toHaveText("Show payroll cost by month");
     await expect(turn.getByTestId(TID.agentAnswer)).toContainText("Sep 2026");
-    await expect(turn.getByTestId(W3_CHAT_TID.chart)).toBeVisible();
-    await expect(page.getByTestId(T.thread).first()).toContainText("Show payroll cost by month");
-    await expect(page.getByTestId(T.thread).first()).toHaveAttribute("aria-current", "page");
-    await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toContainText("Show payroll cost by month");
+    const row = page.getByTestId(T.thread).filter({ hasText: "Show payroll cost by month" }).first();
+    await expect(row).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId(L.group).first()).toHaveAttribute("data-group", "Today");
+    await expect(page.getByTestId(T.title)).toHaveText("Show payroll cost by month");
+    expect((await weft.get<{ data: Row[] }>("/v1/agent/runs", { thread_id: threadId })).data[0]!.thread, "the scripted provider wrote no title").toBeNull();
   });
 
   await test.step("a follow-up stays in the thread and reads the first turn", async () => {
@@ -113,7 +154,6 @@ test("GP26: the Agent page lists conversations and background work, threads a fo
     await expect(second.getByTestId(TID.agentAnswer)).toContainText("gross change");
     await expect(second.getByTestId(TID.agentStatus)).toHaveAttribute("data-status", "done");
     expect(new URL(page.url()).searchParams.get("thread")).toBe(threadId);
-    await expect(page.getByTestId(T.thread).first()).toContainText("2 turns");
     const runs = (await weft.get<{ data: Row[] }>("/v1/agent/runs", { thread_id: threadId })).data;
     expect(runs).toHaveLength(2);
     const followUp = runs.find((r) => r.question?.startsWith("Why"))!;
@@ -123,15 +163,43 @@ test("GP26: the Agent page lists conversations and background work, threads a fo
     expect(pack).toContain("<question>Show payroll cost by month</question>");
   });
 
-  await test.step("the deep link reloads to the same conversation", async () => {
+  await test.step("Rename and Archive from the title menu, kept on the server", async () => {
+    await titleMenu(page, L.rename);
+    const field = page.getByTestId(L.renameInput);
+    await expect(field).toBeFocused();
+    await field.fill("Cost by month and the NY raise");
+    await field.press("Enter");
+    await expect(page.getByTestId(T.title)).toHaveText("Cost by month and the NY raise");
+    // Focus goes back to the title's menu button, which reads the new title.
+    await expect(page.getByTestId(L.titleMenu)).toBeFocused();
+    await expect(page.getByTestId(L.titleMenu)).toHaveAccessibleName(/Cost by month and the NY raise/);
+    await expect(page.getByTestId(T.thread).filter({ hasText: "Cost by month and the NY raise" })).toHaveCount(1);
+    await expect.poll(async () => (await weft.get<{ data: Row[] }>("/v1/agent/runs", { thread_id: threadId })).data[0]!.thread?.title).toBe("Cost by month and the NY raise");
     await page.reload();
+    await expect(page.getByTestId(T.title)).toHaveText("Cost by month and the NY raise");
     await expect(page.getByTestId(T.turn)).toHaveCount(2);
-    await expect(page.getByTestId(T.question).first()).toHaveText("Show payroll cost by month");
-    await expect(page.getByTestId(TID.agentComposer)).toHaveCount(0);
-    await expect(page.getByTestId(T.composer)).toHaveAttribute("placeholder", "Ask a follow-up...");
+
+    await titleMenu(page, L.archive);
+    await expect(page.getByTestId(T.thread).filter({ hasText: "Cost by month and the NY raise" })).toHaveCount(0);
+    await expect(page.getByTestId(T.turn), "an archived conversation still reads").toHaveCount(2);
+    // The archived note's Restore, by keyboard: the note goes away, and focus moves to the title's menu button.
+    await page.getByTestId(L.restoreInPane).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId(L.restoreInPane)).toHaveCount(0);
+    await expect(page.getByTestId(L.titleMenu)).toBeFocused();
+    await expect(page.getByTestId(T.thread).filter({ hasText: "Cost by month and the NY raise" })).toHaveCount(1);
+    await titleMenu(page, L.archive);
+    await expect(page.getByTestId(T.thread).filter({ hasText: "Cost by month and the NY raise" })).toHaveCount(0);
+    await page.getByTestId(L.archivedToggle).click();
+    await expect(page).toHaveURL(/archived=1/);
+    await expect(page.getByTestId(T.thread)).toHaveCount(1);
+    await expect(page.getByTestId(T.thread)).toContainText("Cost by month and the NY raise");
+    await titleMenu(page, L.unarchive);
+    await page.getByTestId(L.archivedToggle).click();
+    await expect(page.getByTestId(T.thread).filter({ hasText: "Cost by month and the NY raise" })).toHaveCount(1);
   });
 
-  await test.step("the sidebar's New agent thread starts a new chat on this page, not in the side panel", async () => {
+  await test.step("the sidebar's New agent thread starts a new conversation on this page, not in the side panel", async () => {
     await page.getByTestId(W3_SHELL_TID.newThread).click();
     await expect(page).toHaveURL(/\/app\/agent\/?$/);
     await expect(page.getByTestId(T.turn)).toHaveCount(0);
@@ -142,32 +210,136 @@ test("GP26: the Agent page lists conversations and background work, threads a fo
     await expect(page.getByTestId(T.turn)).toHaveCount(2);
   });
 
+  await test.step("Show me opens its page in the same tab, and Back returns to the conversation", async () => {
+    await page.getByTestId(T.thread).filter({ hasText: "Show payroll cost by month for 2026" }).click();
+    await expect(page.getByTestId(T.turn)).toHaveCount(2);
+    const show = page.getByRole("button", { name: "Show me the Jan 15 pay run" }).first();
+    await show.click();
+    await expect(page).toHaveURL(/\/app\/payroll\/pay_2026_01_15$/);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/app\/agent\?thread=thr_/);
+    await expect(page.getByTestId(T.title)).toHaveText("Show payroll cost by month for 2026");
+  });
+
+  await test.step("the panel's expand opens the page with Back; Open in panel goes back with the panel open", async () => {
+    await page.getByTestId(T.thread).filter({ hasText: "Cost by month and the NY raise" }).click();
+    await expect(page.getByTestId(T.turn)).toHaveCount(2);
+    await page.getByTestId("nav-payroll").click();
+    await expect(page).toHaveURL(/\/app\/payroll$/);
+    // Leaving the Agent page restores the saved panel preference (open on a fresh browser); open it if it is not.
+    const toggle = page.getByTestId(W3_SHELL_TID.agentToggle);
+    await expect(toggle).toBeVisible();
+    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+    await expect(page.getByTestId(CONVERSATION_TID.title)).toHaveText("Cost by month and the NY raise");
+    await page.getByTestId(CONVERSATION_TID.openPage).click();
+    await expect(page).toHaveURL(new RegExp(`/app/agent\\?thread=${threadId}&from=%2Fapp%2Fpayroll$`));
+    await expect(page.getByTestId(T.turn)).toHaveCount(2);
+    await page.getByTestId(L.back).click();
+    await expect(page).toHaveURL(/\/app\/payroll$/);
+    await page.goBack();
+    await expect(page.getByTestId(L.back)).toHaveText("Back to Payroll");
+    await titleMenu(page, L.openInPanel);
+    await expect(page).toHaveURL(/\/app\/payroll$/);
+    await expect(page.getByTestId(TID.agentComposer)).toBeVisible();
+    await expect(page.getByTestId(CONVERSATION_TID.title)).toHaveText("Cost by month and the NY raise");
+  });
+
+  await test.step("archived from the page, a conversation is no longer the panel's: Back, then a question in the panel starts a new one", async () => {
+    // On Payroll with the panel open on the conversation (the step before): expand it to the page and archive it.
+    await page.getByTestId(CONVERSATION_TID.openPage).click();
+    await expect(page).toHaveURL(new RegExp(`/app/agent\\?thread=${threadId}&from=%2Fapp%2Fpayroll$`));
+    await titleMenu(page, L.archive);
+    await expect(page.getByTestId(T.thread).filter({ hasText: "Cost by month and the NY raise" })).toHaveCount(0);
+    await expect.poll(async () => (await weft.get<{ data: Row[] }>("/v1/agent/runs", { thread_id: threadId })).data[0]!.thread?.archivedAt ?? null).not.toBeNull();
+    await page.getByTestId(L.back).click();
+    await expect(page).toHaveURL(/\/app\/payroll$/);
+    const toggle = page.getByTestId(W3_SHELL_TID.agentToggle);
+    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+    await expect(page.getByTestId(TID.agentComposer)).toBeVisible();
+    await expect(page.getByTestId(CONVERSATION_TID.title).filter({ hasText: "Cost by month and the NY raise" })).toHaveCount(0);
+    await expect(page.getByTestId(TID.agentComposer)).toHaveAttribute("placeholder", "Ask the agent...");
+    const question = "Show payroll cost by month, after the archive";
+    await page.getByTestId(TID.agentComposer).fill(question);
+    await page.getByTestId(TID.agentComposer).press("Enter");
+    let asked: Row | undefined;
+    await expect.poll(async () => {
+      asked = (await weft.get<{ data: Row[] }>("/v1/agent/runs", { trigger: "chat", limit: 100 })).data.find((r) => r.question === question);
+      return asked?.threadId ?? null;
+    }, { message: "the question is a turn of a conversation the list shows" }).not.toBeNull();
+    expect(asked!.threadId, "a new thread, not the archived one").not.toBe(threadId);
+    await openApp(page, "/app/agent");
+    await expect(page.getByTestId(T.thread).filter({ hasText: question })).toHaveCount(1);
+    await expect(page.getByTestId(T.thread).filter({ hasText: question })).toHaveAttribute("href", new RegExp(`thread=${asked!.threadId}`));
+    // Restored, it is the selected conversation again, so the panel continues it.
+    await openApp(page, `/app/agent?thread=${threadId}`);
+    await titleMenu(page, L.unarchive);
+    await expect(page.getByTestId(T.thread).filter({ hasText: "Cost by month and the NY raise" })).toHaveCount(1);
+    await openApp(page, "/app/payroll");
+    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+    await expect(page.getByTestId(CONVERSATION_TID.title)).toHaveText("Cost by month and the NY raise");
+    // Archived elsewhere (another tab) while it is the stored conversation: a reload starts a new one instead of
+    // bringing the archived one back as the live conversation.
+    const put = (archived: boolean) => page.request.put(`/api/v1/agent/threads/${threadId}`, { headers: { "x-weft-principal": weft.principal, "content-type": "application/json" }, data: { archived } });
+    expect((await put(true)).ok()).toBe(true);
+    await page.reload();
+    await expect(toggle).toBeVisible();
+    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+    await expect(page.getByTestId(TID.agentComposer)).toBeVisible();
+    await expect(page.getByTestId(TID.agentComposer)).toHaveAttribute("placeholder", "Ask the agent...");
+    await expect(page.getByTestId(CONVERSATION_TID.title).filter({ hasText: "Cost by month and the NY raise" })).toHaveCount(0);
+    expect((await put(false)).ok()).toBe(true);
+  });
+
+  await test.step("Open in panel on a background run shows only that run in the panel, and the panel's expand opens that run", async () => {
+    // The conversation is the active one (selected on the page), then a background run is opened and sent to the panel.
+    await openApp(page, `/app/agent?thread=${threadId}`);
+    await expect(page.getByTestId(T.turn)).toHaveCount(2);
+    const bgRun = background.data[0]!.id;
+    await openApp(page, `/app/agent?run=${bgRun}&tab=background`);
+    await expect(page.getByTestId(T.turn)).toHaveAttribute("data-run-id", bgRun);
+    await titleMenu(page, L.openInPanel);
+    await expect(page).toHaveURL(/\/app\/payroll$/);
+    const panelBox = page.locator("[data-agent-panel]");
+    await expect(page.getByTestId(TID.agentComposer)).toBeVisible();
+    await expect(panelBox.locator(`[data-run-id="${bgRun}"]`)).toHaveCount(1);
+    for (const r of (await weft.get<{ data: Row[] }>("/v1/agent/runs", { thread_id: threadId })).data) await expect(panelBox.locator(`[data-run-id="${r.id}"]`), "only the background run, not the conversation's turns").toHaveCount(0);
+    await expect(page.getByTestId(CONVERSATION_TID.title).filter({ hasText: "Cost by month and the NY raise" })).toHaveCount(0);
+    await expect(page.getByTestId(CONVERSATION_TID.openPage)).toHaveAttribute("href", new RegExp(`/app/agent\\?run=${bgRun}&from=%2Fapp%2Fpayroll$`));
+    await page.getByTestId(CONVERSATION_TID.openPage).click();
+    await expect(page.getByTestId(T.turn)).toHaveAttribute("data-run-id", bgRun);
+    await expect(page.getByTestId(L.missing)).toHaveCount(0);
+  });
+
   await test.step("1440 by 900: the list column, the conversation and the composer side by side", async () => {
+    await openApp(page, `/app/agent?thread=${threadId}`);
     await page.setViewportSize({ width: 1440, height: 900 });
     const list = await page.getByTestId(T.list).first().boundingBox();
     const composer = await page.getByTestId(T.composer).boundingBox();
     expect(list!.width).toBeGreaterThan(250);
+    expect(list!.width).toBeLessThan(300);
     expect(composer!.x).toBeGreaterThan(list!.x + list!.width);
     expect(composer!.y + composer!.height).toBeLessThanOrEqual(900);
     await fitsWidth(page, T.page);
-    await expect(page.getByTestId(T.listToggle)).toBeHidden();
+    await expect(page.getByTestId(L.phoneBack)).toBeHidden();
   });
 
-  await test.step("390 by 844: the list is a drawer and the conversation fills the width", async () => {
+  await test.step("390 by 844: the list is the screen, and a conversation opens over it with a back arrow", async () => {
     await page.setViewportSize({ width: 390, height: 844 });
+    await openApp(page, "/app/agent");
+    await expect(page.getByTestId(T.list)).toBeVisible();
+    await expect(page.getByTestId(T.start)).toBeHidden();
+    await fitsWidth(page, T.list);
+    await page.getByTestId(T.thread).filter({ hasText: "Show payroll cost by month for 2026" }).click();
+    await expect(page).toHaveURL(/\?thread=thr_[0-9a-f]{20}$/);
     await expect(page.getByTestId(T.list)).toBeHidden();
+    await expect(page.getByTestId(T.turn)).toHaveCount(2);
+    await expect(page.getByTestId(T.title)).toHaveText("Show payroll cost by month for 2026");
     await fitsWidth(page, T.page);
     await fitsWidth(page, T.composer);
     const composer = await page.getByTestId(T.composer).boundingBox();
     expect(composer!.y + composer!.height).toBeLessThanOrEqual(844);
-    await page.getByTestId(T.listToggle).click();
-    const drawer = page.getByTestId(T.list).last();
-    await expect(drawer).toBeVisible();
-    await fitsWidth(page, T.list);
-    await drawer.getByTestId(T.thread).filter({ hasText: "Show payroll cost by month for 2026" }).click();
-    await expect(drawer).toBeHidden();
-    await expect(page).toHaveURL(/\?thread=thr_[0-9a-f]{20}$/);
-    await expect(page.getByTestId(T.turn)).toHaveCount(2);
-    await expect(page.getByTestId(T.title)).toHaveText("Show payroll cost by month for 2026");
+    await page.getByTestId(L.phoneBack).filter({ visible: true }).click();
+    await expect(page.getByTestId(T.list)).toBeVisible();
+    await expect(page.getByTestId(T.turn)).toHaveCount(0);
   });
 });

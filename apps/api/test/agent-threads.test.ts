@@ -38,7 +38,9 @@ const earlierOf = (pack: string) => { const i = pack.indexOf("<earlier_conversat
 const row = async (runId: string) => (await weft.db.select().from(agentRuns).where(eq(agentRuns.id, runId)).limit(1))[0]!;
 const taintOf = async (runId: string) => (await weft.db.select().from(runTaint).where(eq(runTaint.runId, runId)).limit(1))[0];
 
-beforeAll(async () => { weft = await createTestWeft(); }, 120_000);
+// Untrusted-content flagging is archived (off by default; packages/executor/test/untrusted-flag.test.ts pins that). These
+// tests exercise the taint or autoAllow rules it switches, so their world turns it on.
+beforeAll(async () => { weft = await createTestWeft({ untrustedFlagging: true }); }, 120_000);
 afterAll(async () => { await weft.close(); });
 
 describe("POST /v1/agent/runs with a threadId", () => {

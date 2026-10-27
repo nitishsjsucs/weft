@@ -321,7 +321,7 @@ describe("spoken answers on a task", () => {
     const calls = [...src.matchAll(/void say\(([^)]*\)?)\)/g)].map((m) => m[1]!.trim());
     expect(calls.length).toBeGreaterThanOrEqual(3);
     for (const a of calls) expect(a, a).toMatch(/^(?:line|notice\.voice|C\.working|taskLine\(\)|turnVoiceLine\(t, shape\)|turnVoiceLine\(t, "long", onAgentPage\(\))$/);
-    expect(src).toContain("const line = turnVoiceLine(t, shape, agentPage);");
+    expect(src).toContain("const line = turnVoiceLine(t, shape, onAgentPage());");
   });
 
   it("a scene's caption is said in the card's words, and never once the task is over (the answer is heard whole)", () => {

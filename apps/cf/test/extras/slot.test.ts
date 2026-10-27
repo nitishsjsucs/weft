@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { createTestWeft, type TestWeft } from "@weft/api";
+import { createTestWeft, setUntrustedFlagging, type TestWeft } from "@weft/api";
 import { assembleWeft } from "@weft/api/assemble";
 import { hostedServiceCommands } from "@weft/executor";
 import { seedWorld } from "@weft/seed";
@@ -31,6 +31,8 @@ async function hostedTestWeft(): Promise<TestWeft> {
   const dataDir = mkdtempSync(join(tmpdir(), "weft-cf-slot-"));
   const weft = await assembleWeft({ kind: "node", executor: { extraCommands: hostedServiceCommands() as never } }, { dataDir, testMode: true });
   await seedWorld(weft);
+  // Untrusted-content flagging is archived (off by default); the OCR and scan reads here exercise taint, so it is on.
+  await setUntrustedFlagging(weft.db, true);
   await weft.clock.set("2026-10-26T15:30:00.000Z", 0);
   const close = weft.close.bind(weft);
   return Object.assign(weft, {

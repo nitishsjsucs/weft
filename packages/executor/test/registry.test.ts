@@ -60,8 +60,12 @@ describe("registry", () => {
   });
 });
 
+// The first two columns pin the rules with untrusted-content flagging on (it is archived, off by default). The last two
+// are the shipped default: in a conversation every change the agent makes is a proposal, while a routine run keeps its
+// autoAllow sends (Nitish's update of 17:20 PDT).
 const facts = (x: Partial<PolicyFacts> = {}): PolicyFacts => ({
-  caller: "agent", agentKind: "main", tainted: false, taintedBy: null, blockedInBatch: false, pendingInBatch: false, amountCents: null, ceiling: null, openR4: 0, systemAllowed: false, ...x,
+  caller: "agent", agentKind: "main", tainted: false, taintedBy: null, blockedInBatch: false, pendingInBatch: false, amountCents: null, ceiling: null, openR4: 0, systemAllowed: false,
+  untrustedFlagging: true, ...x,
 });
 
 describe("policy snapshot", () => {
@@ -71,32 +75,34 @@ describe("policy snapshot", () => {
       const i = d.input.parse(nullToUndefined(sample(d)));
       const p = policy(d, i, facts());
       const t = policy(d, i, facts({ tainted: true, taintedBy: "notice:ntc_0001" }));
-      snap[d.name] = `${p.risk} ${p.decision}${p.code ? ` ${p.code}` : ""} | tainted ${t.decision}${t.code ? ` ${t.code}` : ""}`;
+      const a = policy(d, i, facts({ untrustedFlagging: false }));
+      const r = policy(d, i, facts({ untrustedFlagging: false, routineRun: true }));
+      snap[d.name] = `${p.risk} ${p.decision}${p.code ? ` ${p.code}` : ""} | tainted ${t.decision}${t.code ? ` ${t.code}` : ""} | archived ${a.decision}${a.code ? ` ${a.code}` : ""} | archived routine ${r.decision}${r.code ? ` ${r.code}` : ""}`;
     }
     expect(snap).toMatchInlineSnapshot(`
       {
-        "actions.get_run": "R0 execute | tainted execute",
-        "actions.list": "R0 execute | tainted execute",
-        "agent.read_artifact": "R0 execute | tainted execute",
-        "code.run": "R0 execute | tainted execute",
-        "comms.post_update": "R1 execute | tainted execute",
-        "comms.send_message": "R3 execute | tainted propose",
-        "it.order_device": "R4 propose | tainted propose",
-        "memory.read": "R0 execute | tainted execute",
-        "memory.search": "R0 execute | tainted execute",
-        "memory.write_note": "R1 execute | tainted refuse TAINTED_WRITE",
-        "notices.get": "R0 execute | tainted execute",
-        "payroll.mark_processed": "R1 propose | tainted propose",
-        "payroll.preview_run": "R1 execute | tainted execute",
-        "payroll.submit_run": "R4 propose | tainted propose",
-        "people.search": "R0 execute | tainted execute",
-        "people.set_pay_rate": "R2 propose | tainted propose",
-        "routines.draft": "R1 execute | tainted refuse TAINTED_WRITE",
-        "routines.enable": "R1 execute | tainted execute",
-        "tax.revert_rate": "R2 propose | tainted propose",
-        "tax.update_rate": "R2 propose | tainted propose",
-        "vault.list": "R0 execute | tainted execute",
-        "vault.request": "R1 propose | tainted refuse TAINTED_WRITE",
+        "actions.get_run": "R0 execute | tainted execute | archived execute | archived routine execute",
+        "actions.list": "R0 execute | tainted execute | archived execute | archived routine execute",
+        "agent.read_artifact": "R0 execute | tainted execute | archived execute | archived routine execute",
+        "code.run": "R0 execute | tainted execute | archived execute | archived routine execute",
+        "comms.post_update": "R1 execute | tainted execute | archived execute | archived routine execute",
+        "comms.send_message": "R3 execute | tainted propose | archived propose | archived routine execute",
+        "it.order_device": "R4 propose | tainted propose | archived propose | archived routine propose",
+        "memory.read": "R0 execute | tainted execute | archived execute | archived routine execute",
+        "memory.search": "R0 execute | tainted execute | archived execute | archived routine execute",
+        "memory.write_note": "R1 execute | tainted refuse TAINTED_WRITE | archived execute | archived routine execute",
+        "notices.get": "R0 execute | tainted execute | archived execute | archived routine execute",
+        "payroll.mark_processed": "R1 propose | tainted propose | archived propose | archived routine propose",
+        "payroll.preview_run": "R1 execute | tainted execute | archived execute | archived routine execute",
+        "payroll.submit_run": "R4 propose | tainted propose | archived propose | archived routine propose",
+        "people.search": "R0 execute | tainted execute | archived execute | archived routine execute",
+        "people.set_pay_rate": "R2 propose | tainted propose | archived propose | archived routine propose",
+        "routines.draft": "R1 execute | tainted refuse TAINTED_WRITE | archived execute | archived routine execute",
+        "routines.enable": "R1 execute | tainted execute | archived execute | archived routine execute",
+        "tax.revert_rate": "R2 propose | tainted propose | archived propose | archived routine propose",
+        "tax.update_rate": "R2 propose | tainted propose | archived propose | archived routine propose",
+        "vault.list": "R0 execute | tainted execute | archived execute | archived routine execute",
+        "vault.request": "R1 propose | tainted refuse TAINTED_WRITE | archived propose | archived routine propose",
       }
     `);
   });

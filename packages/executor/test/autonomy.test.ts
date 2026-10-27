@@ -17,8 +17,12 @@ const decide: WeftCommand = {
 };
 const all: WeftCommand[] = [...fixtureCommands, ...builtinCommands({ dataDir: "/nonexistent" } as never), ...memoryCommands({} as never), decide];
 const sample = (d: WeftCommand) => (d.errorHints.INVALID_INPUT?.example as Record<string, unknown> | undefined) ?? (sampleFromSchema(rawJsonSchema(d.input)) as Record<string, unknown>);
+// These tests pin the rules with untrusted-content flagging on (it is archived, off by default). The snapshot's last
+// column is the shipped default in a routine run (autonomy only exists there): routine sends and Auto autonomy work as
+// with the flag on (Nitish's update of 17:20 PDT).
 const facts = (x: Partial<PolicyFacts> = {}): PolicyFacts => ({
-  caller: "agent", agentKind: "main", tainted: false, taintedBy: null, blockedInBatch: false, pendingInBatch: false, amountCents: null, ceiling: null, openR4: 0, systemAllowed: false, ...x,
+  caller: "agent", agentKind: "main", tainted: false, taintedBy: null, blockedInBatch: false, pendingInBatch: false, amountCents: null, ceiling: null, openR4: 0, systemAllowed: false,
+  untrustedFlagging: true, ...x,
 });
 const level = (l: AutonomyFacts["level"], over: Partial<AutonomyFacts> = {}): AutonomyFacts => ({ level: l, allowAuto: true, autoLimitCents: 50_000, ...over });
 const show = (d: ReturnType<typeof policy>) => `${d.decision}${d.code ? ` ${d.code}` : ""}${d.suggest ? " suggest" : ""}`;
@@ -29,33 +33,34 @@ describe("policy snapshot per autonomy level", () => {
     for (const d of all) {
       const i = d.input.parse(nullToUndefined(sample(d)));
       const at = (l: AutonomyFacts["level"]) => show(policy(d, i, facts({ amountCents: 12_000, autonomy: level(l) })));
-      snap[d.name] = `${policy(d, i, facts()).risk} recommend ${at("recommend")} | approve ${at("approve")} | auto ${at("auto")}`;
+      const archived = show(policy(d, i, facts({ amountCents: 12_000, autonomy: level("auto"), untrustedFlagging: false, routineRun: true })));
+      snap[d.name] = `${policy(d, i, facts()).risk} recommend ${at("recommend")} | approve ${at("approve")} | auto ${at("auto")} | archived auto ${archived}`;
     }
     expect(snap).toMatchInlineSnapshot(`
       {
-        "actions.get_run": "R0 recommend execute | approve execute | auto execute",
-        "actions.list": "R0 recommend execute | approve execute | auto execute",
-        "agent.read_artifact": "R0 recommend execute | approve execute | auto execute",
-        "code.run": "R0 recommend execute | approve execute | auto execute",
-        "comms.post_update": "R1 recommend execute | approve execute | auto execute",
-        "comms.send_message": "R3 recommend propose suggest | approve execute | auto execute",
-        "expenses.decide_fixture": "R2 recommend propose suggest | approve propose | auto execute",
-        "it.order_device": "R4 recommend propose suggest | approve propose | auto propose",
-        "memory.read": "R0 recommend execute | approve execute | auto execute",
-        "memory.search": "R0 recommend execute | approve execute | auto execute",
-        "memory.write_note": "R1 recommend execute | approve execute | auto execute",
-        "notices.get": "R0 recommend execute | approve execute | auto execute",
-        "payroll.mark_processed": "R1 recommend propose | approve propose | auto propose",
-        "payroll.preview_run": "R1 recommend execute | approve execute | auto execute",
-        "payroll.submit_run": "R4 recommend propose suggest | approve propose | auto propose",
-        "people.search": "R0 recommend execute | approve execute | auto execute",
-        "people.set_pay_rate": "R2 recommend propose suggest | approve propose | auto propose",
-        "routines.draft": "R1 recommend execute | approve execute | auto execute",
-        "routines.enable": "R1 recommend execute | approve execute | auto execute",
-        "tax.revert_rate": "R2 recommend propose suggest | approve propose | auto propose",
-        "tax.update_rate": "R2 recommend propose suggest | approve propose | auto propose",
-        "vault.list": "R0 recommend execute | approve execute | auto execute",
-        "vault.request": "R1 recommend propose | approve propose | auto propose",
+        "actions.get_run": "R0 recommend execute | approve execute | auto execute | archived auto execute",
+        "actions.list": "R0 recommend execute | approve execute | auto execute | archived auto execute",
+        "agent.read_artifact": "R0 recommend execute | approve execute | auto execute | archived auto execute",
+        "code.run": "R0 recommend execute | approve execute | auto execute | archived auto execute",
+        "comms.post_update": "R1 recommend execute | approve execute | auto execute | archived auto execute",
+        "comms.send_message": "R3 recommend propose suggest | approve execute | auto execute | archived auto execute",
+        "expenses.decide_fixture": "R2 recommend propose suggest | approve propose | auto execute | archived auto execute",
+        "it.order_device": "R4 recommend propose suggest | approve propose | auto propose | archived auto propose",
+        "memory.read": "R0 recommend execute | approve execute | auto execute | archived auto execute",
+        "memory.search": "R0 recommend execute | approve execute | auto execute | archived auto execute",
+        "memory.write_note": "R1 recommend execute | approve execute | auto execute | archived auto execute",
+        "notices.get": "R0 recommend execute | approve execute | auto execute | archived auto execute",
+        "payroll.mark_processed": "R1 recommend propose | approve propose | auto propose | archived auto propose",
+        "payroll.preview_run": "R1 recommend execute | approve execute | auto execute | archived auto execute",
+        "payroll.submit_run": "R4 recommend propose suggest | approve propose | auto propose | archived auto propose",
+        "people.search": "R0 recommend execute | approve execute | auto execute | archived auto execute",
+        "people.set_pay_rate": "R2 recommend propose suggest | approve propose | auto propose | archived auto propose",
+        "routines.draft": "R1 recommend execute | approve execute | auto execute | archived auto execute",
+        "routines.enable": "R1 recommend execute | approve execute | auto execute | archived auto execute",
+        "tax.revert_rate": "R2 recommend propose suggest | approve propose | auto propose | archived auto propose",
+        "tax.update_rate": "R2 recommend propose suggest | approve propose | auto propose | archived auto propose",
+        "vault.list": "R0 recommend execute | approve execute | auto execute | archived auto execute",
+        "vault.request": "R1 recommend propose | approve propose | auto propose | archived auto propose",
       }
     `);
   });

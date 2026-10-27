@@ -86,7 +86,10 @@ const dana: HumanSession = { principalId: "usr_dana", companyId: "cmp_larkspur",
 const before = process.env.WEFT_TASK_WAKE_MS;
 beforeAll(async () => {
   process.env.WEFT_TASK_WAKE_MS = "60000";
+  // Untrusted-content flagging is archived (off by default; packages/executor/test/untrusted-flag.test.ts pins that).
+  // These tests exercise the taint or autoAllow rules it switches, so their world turns it on.
   weft = await createTestWeft({
+    untrustedFlagging: true,
     provider: scriptedProvider({ scriptsDir: defaultScriptsDir(), scripts: INLINE }),
     admitRun: async (i) => { admitted.push(i); return { ok: true }; },
   });

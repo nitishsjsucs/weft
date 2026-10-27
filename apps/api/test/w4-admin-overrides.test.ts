@@ -19,7 +19,9 @@ function capturingModel(): ModelProvider & { seen: ModelStepRequest[] } {
 
 let weft: TestWeft;
 const model = capturingModel();
-beforeAll(async () => { weft = await createTestWeft({ provider: model }); });
+// Untrusted-content flagging is archived (off by default; packages/executor/test/untrusted-flag.test.ts pins that). These
+// tests exercise the taint or autoAllow rules it switches, so their world turns it on.
+beforeAll(async () => { weft = await createTestWeft({ untrustedFlagging: true, provider: model }); });
 afterAll(async () => { await weft.close(); });
 
 const json = { "content-type": "application/json" };

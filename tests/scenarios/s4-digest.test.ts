@@ -12,6 +12,7 @@ import { createTestWeft, type TestWeft } from "./helpers";
 let weft: TestWeft;
 let missing: string[] = [];
 beforeAll(async () => {
+  // On the shipped default: untrusted-content flagging is archived, and routine sends still run on their own.
   weft = await createTestWeft();
   missing = weft.stubs.filter((s) => ["sim", "executor", "agent", "routines"].includes(s) || s.startsWith("wiring"));
 });

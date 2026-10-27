@@ -6,7 +6,9 @@ import type { Page } from "@playwright/test";
  * Live captions with a stubbed recognizer: Cache Storage says the first model is cached (or, `fresh`, that it is
  * not, so the stub reports a download), the live captions worker is a stand-in that answers each turn from
  * `window.__asrQueue` (live words in three passes, committed then tentative, then the final text when the turn ends;
- * a listener with its own clock hears silence), and the microphone is a quiet tone whose tracks the page can check. The capture worklet is the real one.
+ * a listener with its own clock hears silence; in agent mode's push-to-talk and hands-free, where a pause never ends
+ * the turn, the final text comes only when the page ends it), and the microphone is a quiet tone whose tracks the page
+ * can check. The capture worklet is the real one.
  */
 export async function stubbedCaptions(page: Page, utterances: string[], opts: { fresh?: boolean; finalAfterMs?: number } = {}): Promise<void> {
   await page.addInitScript(({ queue, fresh, finalAfter }: { queue: string[]; fresh: boolean; finalAfter: number }) => {
@@ -30,7 +32,7 @@ export async function stubbedCaptions(page: Page, utterances: string[], opts: { 
       (w.__tracks as MediaStreamTrack[]).push(...out.stream.getTracks());
       return out.stream;
     };
-    type Msg = { type: string; id?: string; opts?: { noSpeechMs: number | null } };
+    type Msg = { type: string; id?: string; opts?: { noSpeechMs: number | null; pauseEnds?: boolean } };
     class StubAsr {
       onmessage: ((e: { data: unknown }) => void) | null = null;
       onerror: ((e: unknown) => void) | null = null;
@@ -46,7 +48,8 @@ export async function stubbedCaptions(page: Page, utterances: string[], opts: { 
         if (m.type === "begin") {
           w.__asrBegins = (w.__asrBegins as number) + 1;
           // A listener with its own clock (the "stop" ear while a spoken question works, the follow-up window) hears silence.
-          const text = m.opts?.noSpeechMs === null ? "" : (w.__asrQueue as string[]).shift() ?? "";
+          const sends = m.opts?.pauseEnds === false;
+          const text = m.opts?.noSpeechMs === null && !sends ? "" : (w.__asrQueue as string[]).shift() ?? "";
           const t = { timers: [] as ReturnType<typeof setTimeout>[], text, ended: false };
           this.turns.set(id, t);
           if (!text) return;
@@ -58,7 +61,7 @@ export async function stubbedCaptions(page: Page, utterances: string[], opts: { 
           at(700, () => this.emit(pass(2, 2)));
           // Held a while with a tentative tail, so the page can be read in that state.
           at(1_100, () => this.emit(pass(Math.max(1, words.length - 1), 1)));
-          at(finalAfter, () => { t.ended = true; this.emit({ type: "final", id, text }); });
+          if (!sends) at(finalAfter, () => { t.ended = true; this.emit({ type: "final", id, text }); });
           return;
         }
         const t = this.turns.get(id);
@@ -76,4 +79,33 @@ export async function stubbedCaptions(page: Page, utterances: string[], opts: { 
       return o?.name === "weft-asr" ? new StubAsr() : new Real(url, o);
     };
   }, { queue: utterances, fresh: !!opts.fresh, finalAfter: opts.finalAfterMs ?? 3_200 });
+}
+
+/**
+ * The browser's speech recognition, stood in (agent mode's push-to-talk and hands-free, UI revamp feature 1): it
+ * hears `window.__assistHeard` and keeps listening until the page stops it, so a pause never ends the turn. Live
+ * captions stay off (no AudioWorklet), so voice in is this stand-in and no model is downloaded.
+ */
+export async function fakeSpeech(page: Page, heard: string): Promise<void> {
+  await page.addInitScript((words: string) => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__assistHeard = words;
+    class FakeRecognition {
+      lang = "en-US"; interimResults = true; continuous = false; maxAlternatives = 1;
+      onresult: ((e: unknown) => void) | null = null;
+      onerror: ((e: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      private live = true;
+      start() {
+        const text = String(w.__assistHeard ?? "");
+        const result = (t: string, isFinal: boolean) => Object.assign([{ transcript: t }], { isFinal });
+        setTimeout(() => { if (this.live) this.onresult?.({ resultIndex: 0, results: [result(text, true)] }); }, 200);
+      }
+      stop() { if (this.live) { this.live = false; this.onend?.(); } }
+      abort() { this.live = false; }
+    }
+    w.SpeechRecognition = FakeRecognition;
+    w.webkitSpeechRecognition = FakeRecognition;
+    delete w.AudioWorkletNode;
+  }, heard);
 }

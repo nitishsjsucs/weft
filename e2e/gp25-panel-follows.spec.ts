@@ -1,11 +1,14 @@
 // GP25. The agent panel follows every run a person starts (demo polish, docs/demo-scenarios.md): Deliver on a notice,
 // Mark accepted on an offer and Review with agent on Expenses each open the panel on their run, the notice run says
 // it never read the notice text, and the injected copy shows the line that was held back. Scripted provider.
-import { expect, openApp, SEED, test, tid, viewAs } from "./fixtures";
+import { expect, openApp, SEED, setUntrustedFlagging, test, tid, viewAs } from "./fixtures";
 
 const run = (page: import("@playwright/test").Page, label: RegExp) => page.locator('[data-tour="agent-run"]').filter({ hasText: label }).last();
 
 test("GP25: the panel follows the notice, the accepted offer and the expense review", async ({ page }) => {
+  // Untrusted-content flagging is archived (off by default; tests/scenarios/untrusted-flag-archived.test.ts runs the
+  // default). This spec exercises the taint or autoAllow rules it switches, so it turns it on after the reset.
+  await setUntrustedFlagging(page.request, true);
   await test.step("Deliver opens the notice run, which worked from the parsed fields only", async () => {
     await openApp(page, "/app/simulators");
     await viewAs(page, "dana");

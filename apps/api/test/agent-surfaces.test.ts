@@ -15,7 +15,9 @@ import { mentionsAgent, stripMention } from "../../../packages/sim/src/chat";
 import { portalPack, ROLE_PORTAL } from "../../../packages/agent/src/prompts/portal";
 
 let weft: TestWeft;
-beforeAll(async () => { weft = await createTestWeft(); });
+// Untrusted-content flagging is archived (off by default; packages/executor/test/untrusted-flag.test.ts pins that). These
+// tests exercise the taint or autoAllow rules it switches, so their world turns it on.
+beforeAll(async () => { weft = await createTestWeft({ untrustedFlagging: true }); });
 afterAll(async () => { await weft.close(); });
 
 const call = async (who: string, method: string, path: string, body?: unknown) => {

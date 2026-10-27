@@ -6,6 +6,7 @@
 // every action a person takes and use the API only to read exact values back (cents, statuses, ids).
 import { test as base, expect, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import { TID, tid } from "../packages/contracts/src/testids";
+import { CHAT_TURN_TID } from "../packages/contracts/src/ext/chat-turn";
 import type {
   Action, AgentRunRow, ChainStatus, ChatMessage, EmployerRate, MemoryHit, Notice, Offer, PageResult, Paycheck, PayrollRun,
   Proposal, ProposalStatus, RoutineDef, RoutineRunDto, Stats, TaxAccount, Worker,
@@ -128,6 +129,16 @@ export const chatChannel = (page: Page, channel: string): Locator => {
   return page.locator(`[data-testid="${tid.chatChannel(bare)}"], [data-testid="${tid.chatChannel(`#${bare}`)}"]`).first();
 };
 
+/**
+ * Switches the archived untrusted-content flag (packages/contracts/src/ext/untrusted-flag.ts; off by default) as Dana
+ * through PUT /v1/settings/agent. Specs that exercise taint or autoAllow turn it on after their reset; the next test's
+ * reset re-seeds the world without it.
+ */
+export async function setUntrustedFlagging(request: APIRequestContext, on: boolean): Promise<void> {
+  const res = await request.put("/api/v1/settings/agent", { data: { untrustedFlagging: on }, headers: { "x-weft-principal": "usr_dana" } });
+  expect(res.ok(), "PUT /v1/settings/agent { untrustedFlagging }").toBe(true);
+}
+
 /** Opens an app route and waits for the shell (the sim clock chip renders once the shell has data). */
 export async function openApp(page: Page, path: string): Promise<void> {
   await page.goto(path);
@@ -177,6 +188,19 @@ export async function askAgent(page: Page, text: string): Promise<Locator> {
   await expect(answer).toBeVisible();
   await expect(page.getByTestId(TID.agentStatus)).not.toHaveText(/working|running|thinking/i);
   return answer;
+}
+
+/**
+ * Opens every work line in `scope` (UI revamp feature 4: each run has one quiet line, closed by default, that opens to
+ * its tool steps, the effects that played and Open full run). A turn the cursor handed on holds two runs.
+ */
+export async function openWorkLine(scope: Locator | Page): Promise<void> {
+  const lines = scope.getByTestId(CHAT_TURN_TID.workLine);
+  await expect(lines.last()).toBeVisible();
+  for (const line of await lines.all()) {
+    if ((await line.getAttribute("aria-expanded")) !== "true") await line.click();
+    await expect(line).toHaveAttribute("aria-expanded", "true");
+  }
 }
 
 /** Clicks a proposal card's Approve and waits for the API to show it decided. */

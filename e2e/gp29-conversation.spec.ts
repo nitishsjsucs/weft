@@ -1,22 +1,32 @@
 // GP29. The conversation the cursor and the docked Weft agent panel share (the conversation spec; SPEC 9.12; README
-// "The cursor assistant"). One thread holds every turn from the pointer and from the panel. A short answer (two
-// sentences and two lines at most, no cards, lists or tasks) stays at the pointer and is written into the panel's
-// thread; anything longer opens the panel on its own (never writing the person's panel preference) and the card
-// shrinks to "The answer is in the panel." with Read it. Follow-ups from either place continue the thread. Nothing
+// "The cursor assistant"). One thread holds every turn from the pointer and from the panel. Every answer asked at the
+// pointer is a dialogue there with its summary (agent mode, Nitish 2026-10-26), and is written into the panel's
+// thread; the panel opens only on View more details (never writing the person's panel preference). Follow-ups from
+// either place continue the thread. Nothing
 // moves the page unless the request asks to be shown: the server's show tier and its allowlist, then the client's
 // fence. A change is a proposal whose card waits in the panel, and a spoken approve is refused in code. Live words
 // come from live captions, here with a stubbed recognizer in place of the Moonshine worker (no model is downloaded):
 // committed words in the text colour, the tentative tail in gray, the turn sent at its end, and the microphone's
 // tracks stopped. Scripted provider and the instant resolver; every safety check reads the API back.
 import type { Locator, Page } from "@playwright/test";
-import { eventually, expect, openApp, test, TID, tid } from "./fixtures";
+import { eventually, expect, openApp, openWorkLine, test, TID, tid } from "./fixtures";
+import { CHAT_TURN_TID as TURN } from "../packages/contracts/src/ext/chat-turn";
 import { ASSIST_TID as A, CONVERSATION_TID as CT } from "../packages/contracts/src/ext/assist";
+import { AGENT_MODE_TID as AM } from "../packages/contracts/src/ext/agent-mode";
 import { W3_CHAT_TID, W3_SHELL_TID } from "../packages/contracts/src/index";
 import { stubbedCaptions } from "./assist-stubs";
 
 const panel = (page: Page): Locator => page.locator("[data-agent-panel]");
 const lastTurn = (page: Page): Locator => panel(page).locator("article").last();
 const feedOf = (page: Page, runId: string): Locator => panel(page).locator(`[data-tour="agent-run"][data-run-id="${runId}"]`);
+
+/** Opens the docked panel with the header's agent toggle unless it is open already. */
+async function openPanelIfClosed(page: Page): Promise<void> {
+  const toggle = page.getByTestId(W3_SHELL_TID.agentToggle);
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+  await expect(page.getByTestId(TID.agentComposer)).toBeVisible();
+}
 
 type Accepted = { runId: string; threadId: string; lane?: string; show?: string };
 const acceptedRun = (page: Page): Promise<Accepted> => page.waitForResponse((r) => r.request().method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname))
@@ -79,8 +89,9 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
     await openApp(page, "/app/payroll");
     const { run, card } = await ask(page, "Where is the audit log?");
     expect(run.show, "a where question is the locate tier").toBe("locate");
-    await expect(card.getByTestId(A.answer)).toContainText("Every change is a row in the audit log");
-    await expect(card.getByTestId(A.place)).toHaveText("Take me there");
+    await expect(card.getByTestId(AM.summary)).toContainText("Every change is a row in the audit log");
+    // Take me there is a follow-up action: the panel's, never the dialogue's.
+    await expect(card.getByTestId(A.place)).toHaveCount(0);
     await expect(card.getByTestId(A.pointed)).toContainText("Every change is a row in the audit log");
     // Nothing moved, nothing was ringed, the panel did not open, and the person's preference is as they left it.
     await page.waitForTimeout(600);
@@ -97,29 +108,34 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
     await page.getByTestId(W3_SHELL_TID.agentToggle).click();
     const turn = lastTurn(page);
     await expect(turn.getByRole("heading")).toContainText("Where is the audit log?");
-    await expect(turn.getByTestId(CT.turnMeta)).toHaveText("Asked at the pointer on Payroll");
+    // Asked at the cursor: the red-orange arrow in the bubble names where (UI revamp feature 4; no meta line).
+    await expect(turn.getByTestId(TURN.askedAtPointer)).toHaveAttribute("data-label", "Asked at the pointer on Payroll");
+    await expect(turn.getByTestId(CT.turnMeta)).toHaveCount(0);
     await expect(turn.getByTestId(TID.agentAnswer)).toContainText("Every change is a row in the audit log");
+    await expect(turn.getByTestId(A.place)).toHaveText("Take me there");
     await expect(panel(page).getByTestId(CT.title)).toHaveText("Where is the audit log?");
   });
 
-  test("a long answer opens the closed panel on its own, the card points to it, and the person's preference is not written", async ({ page }) => {
+  test("a long answer is a summary at the pointer; the closed panel opens only on View more details, and the person's preference is not written", async ({ page }) => {
     await panelClosed(page);
     await openApp(page, "/app");
     const { run, card } = await ask(page, "How do I run payroll end to end?");
     expect(run.show).toBe("none");
+    // The dialogue gives the context in its own words: never only "the answer is in the panel".
+    await expect(card.getByTestId(AM.summary)).toContainText("say walk me through it");
+    await expect(card.getByTestId(AM.summary)).not.toContainText("in the panel");
+    await expect(card.getByTestId(A.pointed)).toContainText("say walk me through it");
+    await page.waitForTimeout(800);
+    await expect(panel(page)).toHaveCount(0);
+    await card.getByTestId(AM.details).click();
     await expect(panel(page)).toBeVisible();
-    await expect(card.getByTestId(A.panelPointer)).toHaveText(/The answer is in the panel\.\s*Read it/);
-    // Focus moved to the answer's heading, so the line names no key (Ctrl or Cmd Shift J would take focus away again).
-    await expect(card.getByTestId(A.pointed)).toHaveText("The answer is in the Weft agent panel.");
+    await expect(page.getByTestId(A.popover)).toHaveCount(0);
     const turn = lastTurn(page);
     await expect(turn.getByTestId(TID.agentAnswer)).toContainText("say walk me through it");
-    // Focus was in the card, so it moved to the answer's heading; the panel's log announces the finished answer.
+    // View more details moves focus to the answer's heading.
     await expect(turn.getByRole("heading")).toBeFocused();
-    await expect(panel(page).getByTestId(CT.log)).toContainText("Weft agent: Here are the steps; say walk me through it to see each one on the page.");
     expect(await page.evaluate(() => window.localStorage.getItem("weft.agentOpen"))).toBe("0");
     await expect(page).toHaveURL(/\/app$/);
-    // The pointer closes on its own after 5 s.
-    await expect(page.getByTestId(A.popover)).toHaveCount(0, { timeout: 8_000 });
     // Ctrl or Cmd Shift J moves focus to the panel's composer and back.
     await page.locator("main h1").first().click();
     await page.keyboard.press("ControlOrMeta+Shift+KeyJ");
@@ -168,7 +184,9 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
       const run = await accepted;
       expect(run.threadId).toBe(thread);
       const turn = lastTurn(page);
-      await expect(turn.getByTestId(CT.turnMeta)).toHaveText("Asked here");
+      // Typed in the panel: no "Asked here" line and no arrow (UI revamp feature 4).
+      await expect(turn.getByTestId(CT.turnMeta)).toHaveCount(0);
+      await expect(turn.getByTestId(TURN.askedAtPointer)).toHaveCount(0);
       await expect(turn.getByTestId(TID.agentAnswer)).toContainText("The pill in the top bar holds the simulated clock");
       // A panel turn answers in the panel only: nothing at the pointer.
       await expect(page.getByTestId(A.popover)).toHaveCount(0);
@@ -200,7 +218,8 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
       const { run, card } = await ask(page, "Show me Lena's pay tab");
       expect(run.show).toBe("show");
       await expect(page).toHaveURL(/\/app\/people\/wrk_0026\?tab=pay$/);
-      await expect(card.getByTestId(A.answer)).toContainText("Here is the Pay and tax tab");
+      await expect(card.getByTestId(AM.summary)).toContainText("Here is the Pay and tax tab");
+      await openWorkLine(lastTurn(page));
       await expect(lastTurn(page).getByTestId(CT.effectLine).first()).toBeVisible();
       const t = await weft.get<Trace>(`/v1/agent/runs/${run.runId}/trace`);
       expect(t.show).toBe("show");
@@ -216,6 +235,7 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
       await page.waitForTimeout(600);
       await expect(page).toHaveURL(/\/app$/);
       await expect(page.getByTestId(A.walk)).toHaveCount(0);
+      await openWorkLine(turn);
       await expect(turn.getByTestId(CT.effectLine)).toHaveCount(0);
       const t = await weft.get<Trace>(`/v1/agent/runs/${run.runId}/trace`);
       expect(t.steps.filter((s) => s.toolName && [...MOVES, "ui__point"].includes(s.toolName))).toEqual([]);
@@ -264,7 +284,7 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
     await stubbedCaptions(page, ["Where is the audit log?", "Where is the clock?"]);
     await openApp(page, "/app/payroll");
 
-    await test.step("a double right-click listens with live words at the pointer, then asks what was said", async () => {
+    await test.step("a double right-click listens hands-free with live words at the pointer; a second one asks what was said", async () => {
       const h1 = (await page.locator("main h1").first().boundingBox())!;
       const spot = { x: h1.x + h1.width + 80, y: h1.y + h1.height / 2 };
       const accepted = acceptedRun(page);
@@ -279,9 +299,14 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
       await expect(live).toHaveText("Where is the audit log?");
       await expect(live.locator("[data-tentative]")).toHaveText("log?");
       await expect(live).toHaveAttribute("aria-hidden", "true");
-      await expect(composer.getByTestId(A.transcript)).toHaveText("Pause to send. Click the words to edit. Esc to cancel.");
+      await expect(composer.getByTestId(A.transcript)).toHaveText("Listening hands-free. Pauses never send: double right-click or press Enter to send, Esc to cancel.");
+      // A pause never sends: the words wait until the person sends them.
+      await page.waitForTimeout(4_000);
+      await expect(composer).toBeVisible();
+      await page.mouse.click(spot.x, spot.y, { button: "right" });
+      await page.mouse.click(spot.x, spot.y, { button: "right" });
       const run = await accepted;
-      await expect(page.getByTestId(A.answer)).toContainText("Every change is a row in the audit log");
+      await expect(page.getByTestId(AM.summary)).toContainText("Every change is a row in the audit log");
       const row = (await weft.get<{ data: Row[] }>("/v1/agent/runs", { thread_id: run.threadId })).data.find((r) => r.id === run.runId)!;
       expect(row.question).toBe("Where is the audit log?");
       expect(row.asked).toMatchObject({ source: "cursor", spoken: true });
@@ -327,6 +352,55 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
     const accepted = acceptedRun(page);
     await field.press("Enter");
     expect((await accepted).show).toBe("locate");
-    await expect(page.getByTestId(A.answer)).toContainText("Every change is a row in the audit log");
+    await expect(page.getByTestId(AM.summary)).toContainText("Every change is a row in the audit log");
+  });
+  test("a finished conversation reopened shows no live line while its run loads: a neutral line, Send and not Stop", async ({ page }) => {
+    await openApp(page, "/app/payroll");
+    await openPanelIfClosed(page);
+    await page.getByTestId(TID.agentComposer).fill("Where is the audit log?");
+    await page.getByTestId(TID.agentComposer).press("Enter");
+    await expect(lastTurn(page).getByTestId(TID.agentAnswer)).toContainText("Every change is a row in the audit log");
+    // Every read of a run (its row, its trace, its stream) waits; the list that rebuilds the thread does not.
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((r) => { open = r; });
+    await page.route("**/api/v1/agent/runs/*/**", async (route) => { await gate; await route.fallback(); });
+    await page.route(/\/api\/v1\/agent\/runs\/run_[^/?]+$/, async (route) => { await gate; await route.fallback(); });
+    await page.reload();
+    const turn = lastTurn(page);
+    await expect(turn.getByRole("heading")).toContainText("Where is the audit log?");
+    const feed = turn.locator('[data-tour="agent-run"]');
+    await expect(feed).toHaveAttribute("data-status", "starting");
+    await expect(turn.getByTestId(TURN.workLine)).toContainText("Loading");
+    await expect(turn.locator('[data-slot="trace-line"][data-status="running"]'), "no shimmer").toHaveCount(0);
+    await expect(turn.getByText(/Starting|\d+s$/)).toHaveCount(0);
+    await expect(page.getByTestId(CT.stopTurn), "no Stop for a run that is done").toHaveCount(0);
+    await expect(page.getByTestId(TID.agentSend)).toBeVisible();
+    open();
+    await expect(turn.getByTestId(TID.agentAnswer)).toContainText("Every change is a row in the audit log");
+    await expect(turn.getByTestId(TURN.workLine)).toContainText("Worked for");
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  });
+
+  test("the panel's Recent answers leave out an archived conversation, and keep the others", async ({ page }) => {
+    await openApp(page, "/app");
+    const headers = { "x-weft-principal": "usr_dana" };
+    const start = async (text: string, threadId: string) => {
+      const res = await page.request.post("/api/v1/agent/runs", { data: { text, threadId }, headers });
+      expect(res.ok(), `POST /v1/agent/runs ${text}`).toBe(true);
+      const { runId } = (await res.json()) as { runId: string };
+      await eventually(async () => (await (await page.request.get(`/api/v1/agent/runs/${runId}`, { headers })).json()) as { status: string }, (r) => r.status === "done", `${runId} is done`);
+    };
+    await start("Where is the audit log?", "thr_e2earchived0001");
+    await start("How do I run payroll end to end?", "thr_e2ekept0000001");
+    // The scripted provider has no script for a plain chat question, so both answers read alike: they are told apart by count.
+    await page.goto("/app");
+    await openPanelIfClosed(page);
+    const recent = page.getByTestId("agent-recent-run");
+    await expect(recent).toHaveCount(2);
+    const archive = await page.request.put("/api/v1/agent/threads/thr_e2earchived0001", { data: { archived: true }, headers });
+    expect(archive.ok(), "PUT /v1/agent/threads").toBe(true);
+    await page.goto("/app");
+    await openPanelIfClosed(page);
+    await expect(recent, "the archived conversation's answer is not offered; the other one is").toHaveCount(1);
   });
 });

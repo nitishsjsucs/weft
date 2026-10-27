@@ -10,8 +10,9 @@
 // assist_explain_card.json). Every safety check reads the API back: the agent files proposals and never decides,
 // submits or presses anything.
 import type { Locator, Page } from "@playwright/test";
-import { eventually, expect, openApp, test, tid, TID, type WeftApi } from "./fixtures";
+import { eventually, expect, openApp, openWorkLine, setUntrustedFlagging, test, tid, TID, type WeftApi } from "./fixtures";
 import { ASSIST_TID as A, CONVERSATION_TID as CT } from "../packages/contracts/src/ext/assist";
+import { AGENT_MODE_TID as AM } from "../packages/contracts/src/ext/agent-mode";
 import { W3_CHAT_TID } from "../packages/contracts/src/index";
 
 const PAYDAY = "Get Lena Brooks's expense and Hollis Grey's bonus ready for payday";
@@ -68,9 +69,13 @@ test.describe("GP28 a task held in the panel", () => {
       expect(lane, "code read a task: the task lane").toBe("task");
       const feed = feedOf(page, runId);
 
-      await test.step("the card says where the task is; the panel holds its reads as caption lines with the grounded why line", async () => {
-        await expect(popover.getByTestId(A.progress)).toHaveText("Working on it in the panel.");
-        await expect(page.getByTestId(A.popover)).toHaveCount(0, { timeout: 10_000 });
+      await test.step("the dialogue says what the task works on; the panel holds its reads as caption lines with the grounded why line", async () => {
+        await expect(popover.getByTestId(AM.summary)).toContainText("Working on “");
+        await expect(popover.getByTestId(AM.details)).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(page.getByTestId(A.popover)).toHaveCount(0);
+        // The caption lines wait inside the task's closed work line (UI revamp feature 4).
+        await openWorkLine(feed);
         const lines = feed.getByTestId(CT.taskLine);
         await expect(lines.first()).toContainText("Lena Brooks");
         await expect(feed.getByTestId(CT.taskLines)).toContainText("Reading Lena Brooks's record first");
@@ -86,7 +91,7 @@ test.describe("GP28 a task held in the panel", () => {
 
       await test.step("the cards wait in the panel; no finale, no Inbox, and the dot on the panel toggle says it waits", async () => {
         for (const p of [expense, bonus]) await expect(feed.getByTestId(W3_CHAT_TID.card(p.id))).toBeVisible();
-        await expect(feed.getByTestId(TID.agentStatus)).toContainText("Waiting for your decision on 2 cards");
+        await expect(feed.getByTestId(TID.agentStatus)).toContainText("2 changes need you");
         await expect(page.getByTestId(CT.taskDot)).toHaveAttribute("data-state", "waiting");
         await expect(feed.getByTestId(A.chip).filter({ hasText: "Show me in the Inbox" }).first()).toBeVisible();
         expect((await weft.get<{ status: string }>(`/v1/agent/runs/${runId}`)).status).toBe("waiting");
@@ -126,7 +131,7 @@ test.describe("GP28 a task held in the panel", () => {
       await openApp(page, "/app");
       const { runId } = await ask(page, PAYDAY);
       const feed = feedOf(page, runId);
-      await expect(feed.getByTestId(TID.agentStatus)).toContainText("Waiting for your decision", { timeout: 60_000 });
+      await expect(feed.getByTestId(TID.agentStatus)).toContainText(/changes? needs? you/, { timeout: 60_000 });
       const seen = urlsOf(page);
       await test.step("pressed, the replay plays the reads one move per page", async () => {
         await feed.getByTestId(A.taskReplay).click();
@@ -136,6 +141,11 @@ test.describe("GP28 a task held in the panel", () => {
         expect(seen.filter((u) => u === "/app/people/wrk_0026")).toHaveLength(1);
         // A replay decides nothing: the task still waits on the person.
         expect((await weft.get<{ status: string }>(`/v1/agent/runs/${runId}`)).status).toBe("waiting");
+        // Beside the cursor the replay carries no follow-up actions (features 1 and 2): no approval cards, no
+        // Continue now. View more details opens the panel on the run, where those actions are.
+        await expect(task.getByTestId(A.card)).toHaveCount(0);
+        await expect(task.getByTestId(A.taskContinue)).toHaveCount(0);
+        await expect(task.getByTestId(AM.details)).toBeVisible();
         await page.keyboard.press("Escape");
         await expect(page.getByTestId(A.popover)).toHaveCount(0);
       });
@@ -180,20 +190,26 @@ test.describe("GP28 a task held in the panel", () => {
     expect(await page.evaluate(() => window.localStorage.getItem("weft.assist.task.quiet.v1"))).toBeNull();
   });
 
-  test("on a phone (375 px) the task opens the panel over the whole screen, with no sideways scroll, and its cards in reach", async ({ page }) => {
+  test("on a phone (375 px) View more details opens the task's panel over the whole screen, with no sideways scroll, and its cards in reach", async ({ page }) => {
     await setCanPropose(page, true);
     try {
       await page.setViewportSize({ width: 375, height: 812 });
       await openApp(page, "/app");
-      const { runId } = await ask(page, PAYDAY);
+      const { runId, popover } = await ask(page, PAYDAY);
+      // The panel never opens on its own: the dialogue's View more details opens it.
+      await expect(popover.getByTestId(AM.summary)).toContainText("Working on “");
+      await expect(panel(page)).toHaveCount(0);
+      await popover.getByTestId(AM.details).click();
       const overlay = panel(page);
       await expect(overlay).toBeVisible();
       await expect.poll(async () => { const b = (await overlay.boundingBox())!; return [b.x, b.width].map(Math.round); }).toEqual([0, 375]);
       const feed = feedOf(page, runId);
-      await expect(feed.getByTestId(TID.agentStatus)).toContainText("Waiting for your decision", { timeout: 60_000 });
+      await expect(feed.getByTestId(TID.agentStatus)).toContainText(/changes? needs? you/, { timeout: 60_000 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
       const approve = feed.locator(`[data-testid^="${W3_CHAT_TID.cardApprove("")}"]`).first();
-      await approve.scrollIntoViewIfNeeded();
+      // The cards now sit under the answer (UI revamp feature 2), lower in the turn: scrolled to the middle of the panel,
+      // nothing covers Approve (the dialogue's sheet stays at the bottom).
+      await approve.evaluate((el) => el.scrollIntoView({ block: "center" }));
       const reachable = await approve.evaluate((el) => {
         const r = el.getBoundingClientRect();
         const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -203,7 +219,7 @@ test.describe("GP28 a task held in the panel", () => {
       await overlay.getByRole("button", { name: "Back to page" }).click();
       await expect(panel(page)).toHaveCount(0);
       await expect(page).toHaveURL(/\/app$/);
-      expect(await page.evaluate(() => window.localStorage.getItem("weft.agentOpen")), "an automatic open is not the person's preference").toBeNull();
+      expect(await page.evaluate(() => window.localStorage.getItem("weft.agentOpen")), "the open View more details made is not the person's preference").toBeNull();
     } finally {
       await setCanPropose(page, false);
     }
@@ -229,6 +245,8 @@ test.describe("GP28 a task held in the panel", () => {
 
   test("a task that read untrusted text: its card carries the taint with Approve off, in the panel, and nothing moves", async ({ page, weft }) => {
     await setCanPropose(page, true);
+    // Untrusted-content flagging is archived (off by default): this test checks the taint, so it turns it on.
+    await setUntrustedFlagging(page.request, true);
     try {
       await openApp(page, "/app/people");
       const seen = urlsOf(page);
@@ -267,16 +285,15 @@ test.describe("GP28 a task held in the panel", () => {
     const box = (await card.boundingBox())!;
     await page.mouse.move(box.x + 40, box.y + box.height / 2);
     await page.mouse.click(box.x + 40, box.y + box.height / 2, { button: "right" });
-    await page.getByTestId(A.menuAsk).click();
     const accepted = page.waitForResponse((r) => r.request().method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname));
     const input = page.getByTestId(A.input);
     await input.fill("Explain this to me.");
     await input.press("Enter");
     const { runId, lane } = (await (await accepted).json()) as { runId: string; lane?: string };
     expect(lane).toBe("assist");
-    // Short at the pointer or long in the panel, the answer is the same words; neither holds a copy of the card.
-    // With the panel open a short answer is in both places (the turn appears there live): either one is read.
-    const answer = page.getByTestId(A.answer).or(feedOf(page, runId).getByTestId(TID.agentAnswer)).first();
+    // The dialogue's summary and the panel's answer are the same words; neither holds a copy of the card.
+    // With the panel open the answer is in both places (the turn appears there live): either one is read.
+    const answer = page.getByTestId(AM.summary).or(feedOf(page, runId).getByTestId(TID.agentAnswer)).first();
     await expect(answer).toContainText("This approval card is already decided, so there is nothing left for you to do on it.");
     await expect(page.getByTestId(A.popover)).not.toContainText("Show a proposal's approval card");
     await expect(page.getByTestId(A.card)).toHaveCount(0);

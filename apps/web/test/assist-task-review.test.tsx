@@ -173,9 +173,12 @@ describe("a reopened card", () => {
 
 describe("reduced motion in the agent panel", () => {
   it("every line that pops in the run feed stops animating under reduced motion", () => {
-    const src = readFileSync(join(import.meta.dirname, "../src/components/app/agent/run-feed.tsx"), "utf8");
-    const pops = src.match(/className="[^"]*animate-\[weft-pop[^"]*"/g) ?? [];
-    expect(pops.length).toBeGreaterThanOrEqual(2);
+    // The revamp's turn motion (the answer's fade, the action buttons' rise) runs on the motion tokens, whose
+    // durations reduced motion sets to nothing (packages/ui tokens.css); any raw keyframe left must opt out itself.
+    const src = ["run-feed.tsx", "turn.tsx", "answer-view.tsx"].map((f) => readFileSync(join(import.meta.dirname, "../src/components/app/agent", f), "utf8")).join("\n");
+    expect(src).toMatch(/animate-fade-in/);
+    expect(src).toMatch(/animate-rise-in/);
+    const pops = src.match(/className="[^"]*animate-\[weft-[^"]*"/g) ?? [];
     for (const c of pops) expect(c).toContain("motion-reduce:animate-none");
   });
 });

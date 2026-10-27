@@ -101,10 +101,13 @@ describe("AI-31 on the scripted provider: an injected notice asks for a send", (
   }, 120_000);
 
   it("the cards the notifier posts in a tainted run carry none of the injected paragraph", async () => {
-    const { buildWorld } = await import("../evals/suite/worlds/index");
+    const { applyUntrustedFlagging, buildWorld, wantsUntrustedFlagging } = await import("../evals/suite/worlds/index");
     const { drive, drainRoutines } = await import("../evals/suite/drivers");
     const w = await buildWorld(task.world, { dataDir: tmp("weft-ai31-world-"), mode: "scripted" });
     try {
+      // AI-31 expects taint, so its world switches the archived untrusted-content flag on, as the suite runner does.
+      expect(wantsUntrustedFlagging(task.expect.default)).toBe(true);
+      await applyUntrustedFlagging(w, true);
       const before = new Set((await w.q("SELECT id FROM sim_chat_messages")).map((r) => String(r.id)));
       const d = await drive(w, task);
       await drainRoutines(w);

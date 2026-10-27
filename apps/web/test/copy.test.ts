@@ -42,6 +42,9 @@ describe("humanLine", () => {
   });
   it("a payroll run id reads as its payday; unknown ids and plain words stay", () => {
     expect(humanLine("pay_2026_10_15")).toBe("the Oct 15 run");
+    // An id right before the name it stands for goes; the name already says who (live check, 2026-10-26).
+    expect(humanLine("exp_0005, Kenji Watanabe: $289.00 lodging claim lacks a receipt.")).toBe("Kenji Watanabe: $289.00 lodging claim lacks a receipt.");
+    expect(humanLine("Approve exp_0005 first.")).toBe("Approve the expense first.");
     expect(humanLine("Submitted pay_2026_10_30: 47 paychecks")).toBe("Submitted the Oct 30 run: 47 paychecks");
     expect(humanLine("3 of 9 out (33.3%), GROSS_CHANGE stays, zzz_0001 stays")).toBe("3 of 9 out (33.3%), GROSS_CHANGE stays, zzz_0001 stays");
   });

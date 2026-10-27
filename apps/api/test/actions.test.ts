@@ -10,8 +10,10 @@ import { seedGovernance } from "../../../packages/seed/src/governance";
 
 let weft: TestWeft;
 let h: RunHandle;
+// Untrusted-content flagging is archived (off by default; packages/executor/test/untrusted-flag.test.ts pins that). These
+// tests exercise the taint or autoAllow rules it switches, so their world turns it on.
 beforeEach(async () => {
-  weft = await createTestWeft({ seed: false });
+  weft = await createTestWeft({ seed: false, untrustedFlagging: true });
   weft.executor = await createExecutor({ db: weft.db, clock: weft.clock, dataDir: weft.dataDir, commands: fixtureCommands, simulators: fakeSims as never, testMode: true });
   await seedFixtureRows(weft.db);
   await seedGovernance({ db: weft.db, clock: weft.clock, executor: weft.executor, sims: weft.sims, dataDir: weft.dataDir, companyId: "cmp_larkspur", faker: null as never });

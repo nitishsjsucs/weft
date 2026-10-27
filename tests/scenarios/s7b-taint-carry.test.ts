@@ -6,7 +6,8 @@ import { createTestWeft, type TestWeft } from "./helpers";
 import { fixtureWeft } from "../../packages/executor/test/fixtures";
 
 let weft: TestWeft;
-beforeEach(async () => { weft = await fixtureWeft(await createTestWeft({ seed: false })); });
+// Untrusted-content flagging is archived (off by default); these scenarios exercise taint, so they turn it on.
+beforeEach(async () => { weft = await fixtureWeft(await createTestWeft({ seed: false, untrustedFlagging: true })); });
 afterEach(async () => { await weft.close(); });
 
 const insertRoutine = (id: string, taintedBy: string | null) => weft.db.run(`INSERT INTO routines (id, company_id, name, description, owner_principal_id, enabled, trigger_json, instructions, tools_json, budget_json, surface_json, source, tainted_by, created_at)

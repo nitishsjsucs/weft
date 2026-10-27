@@ -3,6 +3,7 @@
 // filed response; Vic approves both; the rate history, notice, next preview and audit chain reflect it; Undo on
 // the rate change restores 3.4% and the filing says it cannot be reversed.
 import { approveCard, byTidPrefix, employerTaxCents, eventually, expect, openApp, SEED, test, TID, tid, viewAs, type Paycheck, type Proposal } from "./fixtures";
+import { PROPOSAL_CARD_TID } from "../packages/contracts/src/ext/ui-revamp-shell";
 
 const SCENARIO = "ca_de2088_rate_change";
 
@@ -59,12 +60,17 @@ test("GP1: CA EDD DE 2088 notice becomes an approved SUI rate change, a filed re
     await expect(filingCard.getByTestId(TID.proposalContent)).not.toBeEmpty();
     for (const c of filing.content) await expect(filingCard.getByTestId(TID.proposalContent)).toContainText(c.text.slice(0, 60));
     await expect(page.getByTestId(TID.inboxTaintedBanner)).toHaveCount(0);
-    // The notice routine's run proposed both, so each card names the routine (its run id behind the name) and links
-    // the agent run.
+    // The notice routine's run proposed both, so each card names the routine; its run id and the agent run's link
+    // are internal details behind the card's Details toggle (UI revamp feature 5).
     for (const [card, p] of [[rateCard, rate], [filingCard, filing]] as const) {
       await expect(card).toContainText("Routine: Agency notice handling");
-      await expect(card).toContainText(p.routineRunId!);
-      await expect(card.locator(`a[href="/app/runs/${p.proposerRunId}"]`)).toBeVisible();
+      await expect(card).not.toContainText(p.routineRunId!);
+      await expect(card.locator(`a[href="/app/runs/${p.proposerRunId}"]`)).toHaveCount(0);
+      await card.getByTestId(PROPOSAL_CARD_TID.detailsToggle).click();
+      const details = card.getByTestId(PROPOSAL_CARD_TID.details);
+      await expect(details).toContainText(p.routineRunId!);
+      await expect(details).toContainText(p.command!);
+      await expect(details.locator(`a[href="/app/runs/${p.proposerRunId}"]`)).toBeVisible();
     }
   });
 

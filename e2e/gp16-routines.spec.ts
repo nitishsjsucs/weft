@@ -16,7 +16,8 @@ test("GP16: agent settings and a routine autonomy change through the Inbox", asy
     await expect(page.getByTestId(T.settingAllowAutoAutonomy)).toHaveAttribute("aria-checked", "false");
     await page.getByTestId(T.settingAllowAutoAutonomy).click();
     await expect(page.getByTestId(T.settingAllowAutoAutonomy)).toHaveAttribute("aria-checked", "true");
-    expect(await weft.get<{ chatCanPropose: boolean; allowAutoAutonomy: boolean }>("/v1/settings/agent")).toEqual({ chatCanPropose: false, allowAutoAutonomy: true });
+    // untrustedFlagging: the archived untrusted-content flag, off by default and not on this screen.
+    expect(await weft.get<{ chatCanPropose: boolean; allowAutoAutonomy: boolean; untrustedFlagging: boolean }>("/v1/settings/agent")).toEqual({ chatCanPropose: false, allowAutoAutonomy: true, untrustedFlagging: false });
   });
 
   let proposal: Proposal;

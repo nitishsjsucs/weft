@@ -35,7 +35,7 @@ describe("code.run", () => {
   let n = 0;
   const exec = (source: string, extra: Record<string, unknown> = {}) => w.executor.agent.exec(h, { callId: `c${++n}`, command: "code__run", args: { purpose: "test", source, ...extra } });
   beforeEach(async () => {
-    w = await makeWorld({ commands });
+    w = await makeWorld({ commands, untrustedFlagging: true });   // taint is archived (off by default); this pins it switched on
     h = await w.executor.runs.openChatRun(w.ui("usr_dana"), { threadId: null, surface: "human_ui", allowlist: ALLOW });
   });
   afterEach(async () => { await w.close(); });
@@ -71,7 +71,7 @@ describe("code.run", () => {
     const d = dataOf(await exec("return [await weft.call('payroll__preview_run', { run_id: 'pay_2026_10_30' }), await weft.call('nope__nothing', {}), await weft.call('code__run', { purpose: 'x', source: 'return 1' })].map((r) => r.refusal.code);"))!;
     // payroll.preview_run is a draft, so the sandbox field refuses it first; unknown names and code.run itself too.
     expect(d.value).toEqual(["SANDBOX_NOT_ALLOWED", "UNKNOWN_COMMAND", "SANDBOX_NOT_ALLOWED"]);
-    const off = await makeWorld({ commands });
+    const off = await makeWorld({ commands, untrustedFlagging: true });
     try {
       const narrow = await off.executor.runs.openChatRun(off.ui("usr_dana"), { threadId: null, surface: "human_ui", allowlist: ["code.run", "notices.get"] });
       const o = await off.executor.agent.exec(narrow, { callId: "x", command: "code.run", args: { purpose: "p", source: "return (await weft.call('people__search', {})).refusal.code;" } });

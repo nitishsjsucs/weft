@@ -11,7 +11,9 @@ import { createTestWeft, type TestWeft } from "../src/testing";
 import { chooseChatTools, notProposalOnly, readsActionIntent, registered, strictUnsafe } from "../src/agent/chat-allowlist";
 
 let weft: TestWeft;
-beforeAll(async () => { weft = await createTestWeft(); });
+// Untrusted-content flagging is archived (off by default; packages/executor/test/untrusted-flag.test.ts pins that). These
+// tests exercise the taint or autoAllow rules it switches, so their world turns it on.
+beforeAll(async () => { weft = await createTestWeft({ untrustedFlagging: true }); });
 afterAll(async () => { await weft.close(); });
 
 const session = (principalId: string) => ({ principalId, companyId: "cmp_larkspur", via: "ui" as const, keyScope: null });

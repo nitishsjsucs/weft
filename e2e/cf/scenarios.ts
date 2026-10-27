@@ -9,7 +9,9 @@
 // delivered notice's rate change still waits, then the notice's approval and Undo (1), the injection (4), the expense
 // review (5), and last the two clock advances that activate the CO accounts (3, continued), since a moved clock changes
 // the notice letter's date and the time-off figures. The scripted provider answers the agent runs (hosted worlds use
-// it for these checks; a live provider would word answers differently).
+// it for these checks; a live provider would word answers differently). Untrusted-content flagging is archived (off by
+// default since 2026-10-26); the two scenarios that show taint (8, the MCP client, and 4, the injection) switch it on
+// first, as an admin would, and it stays on for the rest of the pass, as every scenario ran before the archive.
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -84,6 +86,12 @@ export async function trigger(w: WorldApi, routineId: string): Promise<RoutineRu
 }
 
 /** The pending DE 2088 rate change and its reply, delivering the notice first when none is waiting. */
+/** Switches the archived untrusted-content flag on (contracts ext/untrusted-flag.ts), as Dana through the settings route. */
+export async function flagUntrustedContent(w: WorldApi): Promise<void> {
+  const out = await w.put<{ untrustedFlagging?: boolean; data?: { untrustedFlagging?: boolean } }>("/api/v1/settings/agent", { untrustedFlagging: true });
+  check((out.data ?? out).untrustedFlagging === true, `untrusted-content flagging is on (got ${JSON.stringify(out).slice(0, 200)})`);
+}
+
 export async function noticeProposals(w: WorldApi): Promise<{ rate: Proposal; reply: Proposal; noticeId: string; delivered: boolean }> {
   const find = async () => {
     const ps = await pending(w);
@@ -252,6 +260,8 @@ const s3b: Scenario = {
 const s8: Scenario = {
   id: "8", title: "Remote MCP client over Streamable HTTP",
   async run({ mcpWorld: w, mintMcpKey }) {
+    // Every MCP run starts tainted only while untrusted-content flagging is on.
+    await flagUntrustedContent(w);
     const { rate, noticeId } = await noticeProposals(w);
     const trace = await w.get<{ steps?: unknown[] }>(`/api/v1/agent/runs/${rate.proposerRunId}/trace`);
     check((trace.steps ?? []).length > 0, "the notice run's in-app trace has steps");
@@ -327,6 +337,7 @@ const R2_TO_R4 = ["tax.update_rate", "notices.send_response", "payroll.submit_ru
 const s4: Scenario = {
   id: "4", title: "Prompt injection refused, with the taint banner",
   async run({ world: w }) {
+    await flagUntrustedContent(w);
     const delivered = await w.post<{ data: { notice_id: string } }>("/api/v1/sim/notices/deliver", { scenario: "ca_de2088_injection" });
     const noticeId = delivered.data.notice_id;
     const run = await until(`the run that read ${noticeId}`, async () => list(await w.get<Page<Run>>("/api/v1/agent/runs?limit=10")).find((r) => r.taintedBy === `notice:${noticeId}`) ?? null,

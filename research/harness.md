@@ -414,6 +414,14 @@ A gated call returns `{ ok: true, status: "pending_approval", proposal_id, title
 
 ### 6.2 Taint (executor-owned, provenance-carrying)
 
+> **Archived (Nitish, 2026-10-26).** Untrusted-content flagging is off by default behind the company setting
+> `agent.untrusted_flagging` (`packages/contracts/src/ext/untrusted-flag.ts`). While it is off no run is tainted: no
+> run taint, no thread inheritance, no taint banner or caution line, no hidden Approve, and `TAINTED_WRITE` never
+> fires. Every change the agent decides on in a conversation (chat, the cursor assistant, tasks) is a proposal instead:
+> there `autoAllow: "untainted"` never executes. Scheduled and event routines keep their `autoAllow` sends and routine
+> Auto autonomy works as before (Nitish's update of 17:20 PDT). The untrusted wrapper (6.3) is unchanged. What follows
+> is the behavior with the setting on.
+
 - **Storage.** Table `run_taint (run_id, tainted, tainted_by, since_step)`, written only by `packages/executor/src/taint.ts`. Every `exec` reads it fresh inside the call. `agent_runs.tainted` is a read-only mirror for the UI. Every `done` outcome returns `tainted`.
 - **Sources.** A run becomes tainted when any outcome (success, refusal message or `INTERNAL` error) returns bytes from a field with external provenance:
   - commands declare `untrustedFields` (dotted paths); the run taints when any declared path is non-empty in the returned data. Declared today: notice bodies and titles, inbound `sim_chat_messages`, uploads, employee-editable profile fields (preferred name, address, personal email), offer candidate-entered fields, simulator confirmation text, and decision notes inside memory files;

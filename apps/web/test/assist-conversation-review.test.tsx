@@ -21,7 +21,8 @@ describe("the spoken lead sentence", () => {
   it("a colon mid sentence is part of it: the negation before it is kept", () => {
     const answer = "None of these people has a pending raise: Lena Ortiz, Sam Lee and Ana Ruiz. Their last raises were in March.\n\nThe next review is in January, and each manager has the list.";
     expect(leadSentence(answer)).toBe("None of these people has a pending raise: Lena Ortiz, Sam Lee and Ana Ruiz.");
-    expect(spokenLine({ shape: "long", summary: answer, tainted: false, cards: 0 })).toBe(`None of these people has a pending raise: Lena Ortiz, Sam Lee and Ana Ruiz. ${C.restInPanel}`);
+    // Spoken, the dialogue's summary: the answer's opening passage, the negation and its colon kept.
+    expect(spokenLine({ shape: "long", summary: answer, tainted: false, cards: 0 })).toBe("None of these people has a pending raise: Lena Ortiz, Sam Lee and Ana Ruiz. Their last raises were in March.");
   });
   it("a.m., p.m. and U.S. end no sentence", () => {
     expect(leadSentence("Payroll closes at 5 p.m. on Thursday for everyone in the New York office. The bank pays Friday.")).toBe("Payroll closes at 5 p.m. on Thursday for everyone in the New York office.");
@@ -92,12 +93,12 @@ describe("a typed draft when the mic starts", () => {
     expect(listen).toMatch(/onPartial: \(t, tl\) => \{ if \(mine\(\) && !typed\.current\) \{ setText\(draft\.text\(t\)\);/);
     expect(listen.indexOf("if (draft.holds)")).toBeLessThan(listen.indexOf("void assist.ask(t"));
     const assistant = srcOf("assist/assistant.tsx");
-    const cursor = between(assistant, "const startListening = (draft: string = textRef.current) => {", "const editLive = ");
+    const cursor = between(assistant, "const startListening = (draft: string = textRef.current, kind: VoiceKind = \"turn\") => {", "const editLive = ");
     expect(cursor).toContain("const typed = draftTurn(draft);");
     expect(cursor).toMatch(/setText\(typed\.text\(t\)\); setTail\(tl \?\? ""\)/);
-    expect(cursor.indexOf("if (typed.holds)")).toBeLessThan(cursor.indexOf("void ask(t"));
+    expect(cursor.indexOf("if (typed.holds && kind === \"turn\")")).toBeLessThan(cursor.indexOf("void ask(typed.text(t)"));
     // A composer opened by a double right-click starts empty, whatever the last one held.
-    expect(assistant).toContain('if (opts.listen) startListening("");');
+    expect(assistant).toContain('if (opts.listen) startListening("", opts.listen);');
   });
 });
 
@@ -118,7 +119,8 @@ describe("run errors read in the spec's words", () => {
     expect(assistant).not.toMatch(/pushError\(errorText\(/);
     expect(assistant.match(/pushError\(runErrorLine\(e2?\), q, errorText\(e2?\)\)/g)).toHaveLength(3);
     const panel = srcOf("app/agent/agent-panel.tsx");
-    expect(panel).toContain('<span className="min-w-0 flex-1" title={m.detail}>{m.text}</span>');
+    // The panel's row is a quiet note (turn.tsx TurnNote) with the error's own text in its tooltip.
+    expect(panel).toContain('<TurnNote key={m.id} kind="error" text={m.text ?? ""} title={m.detail}');
     expect(srcOf("app/agent-context.tsx")).toMatch(/pushError = useCallback\(\(text: string, retry\?: string, detail\?: string\)/);
   });
 });
@@ -168,8 +170,10 @@ describe("below the docked width the panel is a modal overlay", () => {
   });
   it("a task or handoff moves focus into the overlay, and the card never sends it back behind the backdrop", () => {
     const assistant = srcOf("assist/assistant.tsx");
-    expect(between(assistant, "const toPanel = ", "const watchAssist = ")).toContain("a.requestFocus(runId, !onAgentPage() && window.innerWidth < DOCK_MIN_PX);");
-    const close = between(assistant, "const closeAll = useCallback(", "useEffect(() => { if (tour.active)");
+    // The panel never opens on its own (agent mode): focus moves into it only when it is already open as the overlay.
+    expect(between(assistant, "const toPanel = ", "const watchAssist = ")).toContain("a.requestFocus(runId, a.open && !onAgentPage() && window.innerWidth < DOCK_MIN_PX);");
+    expect(between(assistant, "const toPanel = ", "const watchAssist = ")).not.toContain("setOpen(");
+    const close = between(assistant, "const closeAll = useCallback(", "const leaveAgentMode = ");
     const overlay = close.indexOf("if (panelOverlays({ width: window.innerWidth, open: agentRef.current.open");
     expect(overlay).toBeGreaterThan(close.indexOf("if (!restore || !focusIsOurs()) return;"));
     expect(overlay).toBeLessThan(close.indexOf("back.focus({ preventScroll: true })"));
@@ -184,8 +188,8 @@ describe("below the docked width the panel is a modal overlay", () => {
     // A note an effect leaves after the overlay closed is on the card too.
     expect(askPanel).toMatch(/if \(shownAt !== null && shownAt === seq\.current\) addNote\(t\);/);
     const at = between(assistant, "const answerAtPointer = ", "// ---- \"Show me what happened\"");
-    expect(at).toMatch(/if \(phaseRef\.current !== "idle" \|\| live\.current\.walk \|\| live\.current\.menu\) return null;/);
-    expect(at).toMatch(/assistId: x\.runId, assist: x\.watch,[^\n]*shape: x\.shape, placement: x\.shape === "short" \? "cursor" : "panel"/);
+    expect(at).toMatch(/if \(phaseRef\.current !== "idle" \|\| live\.current\.walk\) return null;/);
+    expect(at).toMatch(/assistId: x\.runId, assist: x\.watch,[^\n]*shape: x\.shape, pick: null/);
   });
 });
 
@@ -197,11 +201,14 @@ describe("focus never falls to the page body", () => {
     expect(fx).toMatch(/if \(a && a !== document\.body\) return;/);
     expect(fx).toContain("(card?.querySelector<HTMLElement>(`[data-testid=\"${ASSIST_TID.reply}\"]`) ?? card)?.focus({ preventScroll: true });");
   });
-  it("Stop talking and the About chip's X leave focus in the field; a Pick one chip and Show me that restore it", () => {
+  it("Stop talking and the About chip's X leave focus in the field; Show me that restores it", () => {
     expect(assistant).toContain("onClick={() => { onStopTalking(); toField(); }}");
     expect(assistant).toContain("onClick={() => { onClearAbout(); toField(); }}");
-    expect(assistant).toContain("onClick={() => { closeAll(true); playChip(c); }}");
+    // "Show me that" with one chip plays it after closing the card with focus restored; the dialogue has no chips of
+    // its own (agent mode: Show me and Pick one are the panel's buttons).
+    expect(assistant).toContain("if (plan.kind === \"play\") { closeAll(true); playChip(plan.chip); return; }");
     expect(assistant).not.toContain("closeAll(false); playChip(");
+    expect(assistant).not.toContain("data-testid={ASSIST_TID.chip}");
   });
 });
 

@@ -127,6 +127,7 @@ describe("GP3 new hire in a new state (asserts tainted === false)", () => {
 // provider and the real executor. Then Vic's decisions, the sim clock route, the chain and memory checks.
 describe("GP3 end to end through the routine and the executor (asserts tainted === false)", () => {
   let weft: TestWeft;
+  // On the shipped default: untrusted-content flagging is archived, and routine sends still run on their own.
   beforeAll(async () => { weft = await createTestWeft(); });
   afterAll(async () => { await weft.close(); });
   const live = () => !["executor", "agent", "routines"].some((s) => weft.stubs.includes(s));

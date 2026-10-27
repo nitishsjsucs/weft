@@ -1,11 +1,12 @@
 // GP27. The cursor assistant (research/cursor-assistant.md; SPEC 9.12; packages/contracts/src/ext/assist.ts), the quick
-// way into the conversation the docked Weft agent panel holds. Inside the app shell a single right-click opens the
-// small Weft menu and a double right-click wakes the assistant and listens (speech recognition is replaced here by a
-// fake that hears a fixed transcript); Ctrl or Cmd J opens the composer. Each question is an assist run on the
-// scripted provider, or the instant resolver with no model at all. A short answer stays at the pointer; a longer one
-// is the panel's, and the card shrinks to "The answer is in the panel." Nothing moves the page unless the request
-// asked to be shown ("show me", "open", "walk me through") or the person presses a chip: "where" rings what is on this
-// page and otherwise answers in words with "Take me there". The spec checks pointing in place, show through typed
+// way into the conversation the docked Weft agent panel holds. Inside the app shell a quick right-click starts agent
+// mode with the composer about the thing under the pointer, and a double right-click listens hands-free until a second
+// one sends (speech recognition is replaced here by a fake that hears a fixed transcript; gp30 covers agent mode
+// itself); Ctrl or Cmd J opens the composer. Each question is an assist run on the scripted provider, or the instant
+// resolver with no model at all. The answer is a dialogue at the pointer with its summary, View more details and a
+// follow-up field; the full answer and every button that acts are the panel's. Nothing moves the page unless the
+// request asked to be shown ("show me", "open", "walk me through") or the person presses a button in the panel:
+// "where" rings what is on this page and otherwise answers in words with "Take me there". The spec checks pointing in place, show through typed
 // intents and through a row, the refusal to approve, the deep link a show lands on, a handoff and a change held in
 // the panel (its cards, Show me in the Inbox, the task dot, Stop task), a choice, a walkthrough asked for (and the
 // same steps in words when it was not), view state kept in the link (tabs, the Time Off calendar's department and
@@ -13,14 +14,19 @@
 // recognition fails with "network", so a clip goes to the local transcription route), and the phone layout. Every
 // check that matters for safety reads the API back: the assistant never decides, submits or changes anything.
 import type { Locator, Page } from "@playwright/test";
-import { eventually, expect, openApp, SEED, test, TID, tid, type WeftApi } from "./fixtures";
+import { eventually, expect, openApp, openWorkLine, SEED, setUntrustedFlagging, test, TID, tid, type WeftApi } from "./fixtures";
+import { CHAT_TURN_TID as TURN } from "../packages/contracts/src/ext/chat-turn";
 import { ASSIST_TID as A, CONVERSATION_TID as CT } from "../packages/contracts/src/ext/assist";
+import { AGENT_MODE_TID as AM } from "../packages/contracts/src/ext/agent-mode";
 import { AGENT_PAGE_TID } from "../packages/contracts/src/ext/agent-page";
 import { W3_TOPBAR_SHELL_DOM as DOM } from "../packages/contracts/src/ext/w3-topbar-shell";
 import { W3_SHELL_TID as S } from "../packages/contracts/src/w3/testids-shell";
 import { W2_BENEFITS_TID, W2_OFFBOARDING_TID, W2_ONBOARDING_TID, W3_CHAT_TID, W3_SETTINGS, W3_SHELL_TID, W3_TIMEOFF_TID } from "../packages/contracts/src/index";
 
-/** A stand-in for the browser's speech recognition: it hears `window.__assistHeard` (partial words, then the whole). */
+/**
+ * A stand-in for the browser's speech recognition: it hears `window.__assistHeard` (partial words, then the whole) and
+ * keeps listening until the page stops it (Weft's own end of turn, or the person's send in agent mode).
+ */
 async function fakeSpeech(page: Page, heard: string): Promise<void> {
   await page.addInitScript((words: string) => {
     const w = window as unknown as Record<string, unknown>;
@@ -37,7 +43,6 @@ async function fakeSpeech(page: Page, heard: string): Promise<void> {
         const result = (t: string, isFinal: boolean) => Object.assign([{ transcript: t }], { isFinal });
         setTimeout(() => { if (this.live) this.onresult?.({ resultIndex: 0, results: [result(half, false)] }); }, 150);
         setTimeout(() => { if (this.live) this.onresult?.({ resultIndex: 0, results: [result(text, true)] }); }, 350);
-        setTimeout(() => { if (this.live) { this.live = false; this.onend?.(); } }, 450);
       }
       stop() { if (this.live) { this.live = false; this.onend?.(); } }
       abort() { this.live = false; }
@@ -73,13 +78,12 @@ async function ask(page: Page, question: string): Promise<Locator> {
   return card;
 }
 
-/** Asks about the record under the pointer: a right-click on it, then Ask about this. */
+/** Asks about the record under the pointer: a right-click on it starts agent mode with the composer about it. */
 async function askAbout(page: Page, target: Locator, question: string): Promise<Locator> {
   await target.scrollIntoViewIfNeeded();
   const box = (await target.boundingBox())!;
   await page.mouse.move(box.x + Math.min(40, box.width / 2), box.y + box.height / 2);
   await page.mouse.click(box.x + Math.min(40, box.width / 2), box.y + box.height / 2, { button: "right" });
-  await page.getByTestId(A.menuAsk).click();
   await expect(page.getByTestId(A.composer)).toContainText("About:");
   const input = page.getByTestId(A.input);
   await input.fill(question);
@@ -89,10 +93,11 @@ async function askAbout(page: Page, target: Locator, question: string): Promise<
   return card;
 }
 
-/** Closes whatever the assistant has open. */
+/** Closes whatever the assistant has open, and leaves agent mode. */
 async function dismiss(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
   await expect(page.getByTestId(A.popover)).toHaveCount(0);
+  await expect(page.locator("html[data-agent-mode]")).toHaveCount(0);
 }
 
 /** The docked Weft agent panel (the right column at 1440 px; it is open by default). */
@@ -102,10 +107,22 @@ const lastTurn = (page: Page): Locator => panel(page).locator("article").last();
 /** The run feed of one run in the panel. */
 const feedOf = (page: Page, runId: string): Locator => panel(page).locator(`[data-tour="agent-run"][data-run-id="${runId}"]`);
 
-/** A long answer: the card shrinks to its one-line pointer, and the answer is the panel's latest turn's. */
+/** The answer at the pointer: a dialogue with its summary, View more details and a follow-up field, and nothing that acts. */
+async function dialogue(page: Page): Promise<Locator> {
+  const card = page.getByTestId(A.popover);
+  await expect(card.getByTestId(AM.summary)).toBeVisible();
+  await expect(card.getByTestId(AM.details)).toHaveText("View more details");
+  await expect(card.getByTestId(A.reply)).toHaveAttribute("placeholder", "Ask a follow-up...");
+  for (const id of [A.chip, A.choice, A.place, A.toPanel, A.card]) await expect(card.getByTestId(id)).toHaveCount(0);
+  return card;
+}
+
+/** The full answer is the panel's: the dialogue shows its summary, and View more details opens the panel on it. */
 async function answerInPanel(page: Page): Promise<Locator> {
-  await expect(page.getByTestId(A.panelPointer)).toContainText("The answer is in the panel.");
-  await expect(page.getByTestId(A.readIt)).toHaveText("Read it");
+  const card = await dialogue(page);
+  await card.getByTestId(AM.details).click();
+  await expect(page.getByTestId(A.popover)).toHaveCount(0);
+  await expect(panel(page)).toBeVisible();
   return lastTurn(page).getByTestId(TID.agentAnswer);
 }
 
@@ -139,45 +156,65 @@ test.describe("GP27 the cursor assistant", () => {
     const hb = (await heading.boundingBox())!;
     const spot = { x: hb.x + hb.width + 80, y: hb.y + hb.height / 2 };
 
-    await test.step("a single right-click shows the Weft menu instead of the browser's; Escape closes it", async () => {
+    await test.step("a single right-click starts agent mode at once instead of the browser's menu; Escape leaves it", async () => {
       await page.mouse.move(spot.x, spot.y);
       await page.mouse.click(spot.x, spot.y, { button: "right" });
-      const menu = page.getByTestId(A.menu);
-      await expect(menu).toBeVisible();
-      await expect(menu.getByTestId(A.menuCopy)).toHaveText("Copy selected text");
-      await expect(menu.getByTestId(A.menuCopy)).toBeDisabled();
-      await expect(menu.getByTestId(A.menuAsk)).toHaveText("Ask about this");
+      await expect(page.locator("html[data-agent-mode]")).toHaveCount(1);
+      await expect(page.getByTestId(A.composer)).toBeVisible();
+      await expect(page.getByTestId(A.input)).toBeFocused();
+      // No Weft menu any more, and no icon follows the pointer.
+      await expect(page.getByTestId(A.menu)).toHaveCount(0);
+      await expect(page.getByTestId(A.icon)).toHaveCount(0);
       await page.keyboard.press("Escape");
-      await expect(menu).toHaveCount(0);
-      // From the keyboard (the context menu key on a focused link), the menu gives focus back where it was.
+      await expect(page.getByTestId(A.composer)).toHaveCount(0);
+      await expect(page.locator("html[data-agent-mode]")).toHaveCount(0);
+      // From the keyboard (the context menu key on a focused link), agent mode gives focus back where it was.
       const nav = page.getByTestId("nav-inbox");
       await nav.focus();
       await nav.evaluate((el) => { const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 10, clientY: r.top + 10, button: 2 })); });
-      await expect(menu).toBeVisible();
+      await expect(page.getByTestId(A.composer)).toBeVisible();
       await page.keyboard.press("Escape");
-      await expect(menu).toHaveCount(0);
+      await expect(page.getByTestId(A.composer)).toHaveCount(0);
       await expect(nav).toBeFocused();
       await page.waitForTimeout(450);
     });
 
-    await test.step("a double right-click wakes it and listens; a where question rings the Approve control on this page", async () => {
-      const accepted = acceptedRun(page);
+    await test.step("a double right-click listens hands-free and a second one sends; a where question rings the Approve control on this page", async () => {
+      let posted = 0;
+      const count = (r: { method(): string; url(): string }) => { if (r.method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname)) posted++; };
+      page.on("request", count);
       await page.mouse.click(spot.x, spot.y, { button: "right" });
       await page.mouse.click(spot.x, spot.y, { button: "right" });
       await expect(page.getByTestId(A.composer)).toBeVisible();
+      await expect(page.getByTestId(A.input)).toHaveValue("Where do I approve Ruth's time off?");
+      // A pause to think never sends.
+      await page.waitForTimeout(1_500);
+      expect(posted, "nothing is sent until the person sends it").toBe(0);
+      page.off("request", count);
+      const accepted = acceptedRun(page);
+      await page.waitForTimeout(450);
+      await page.mouse.click(spot.x, spot.y, { button: "right" });
+      await page.mouse.click(spot.x, spot.y, { button: "right" });
       const run = await accepted;
       // "Where" is the locate tier: a ring on this page, never a move to another one.
       expect(run.show).toBe("locate");
       await expect(page.getByTestId(A.bubble)).toHaveText("Approve it here");
       await ringed(page, card.getByTestId("inbox-approve"));
       await expect(page).toHaveURL(/\/app\/inbox$/);
-      // Three lines at the card's width: the answer is the panel's, and the turn says how and where it was asked.
+      // The dialogue gives the summary; the panel has the whole answer, and the turn says how and where it was asked.
+      await expect(page.getByTestId(AM.summary)).toContainText("Time-off decisions wait in the Inbox");
       const answer = await answerInPanel(page);
       await expect(answer).toContainText("Time-off decisions wait in the Inbox");
       const turn = lastTurn(page);
       await expect(turn.getByRole("heading")).toContainText("Where do I approve Ruth's time off?");
       await expect(turn.getByRole("img", { name: "Spoken question" })).toBeVisible();
-      await expect(turn.getByTestId(CT.turnMeta)).toHaveText("Asked at the pointer on Inbox");
+      // Asked at the cursor: the red-orange arrow in the bubble names where (UI revamp feature 4; no meta line).
+      await expect(turn.getByTestId(TURN.askedAtPointer)).toBeVisible();
+      await expect(turn.getByTestId(TURN.askedAtPointer)).toHaveAttribute("data-label", "Asked at the pointer on Inbox");
+      await expect(turn.getByRole("heading")).toContainText("asked at the pointer on Inbox");
+      await expect(turn.getByTestId(CT.turnMeta)).toHaveCount(0);
+      // What played waits in the turn's closed work line.
+      await openWorkLine(turn);
       await expect(turn.getByTestId(CT.effectLine)).toHaveText("Pointed at Approve it here");
       const row = (await weft.get<{ data: (Asked & { model?: string })[] }>("/v1/agent/runs", { thread_id: run.threadId })).data.find((r) => r.id === run.runId)!;
       expect(row.model, "the resolver answered without a model call").toBe("resolver");
@@ -187,6 +224,7 @@ test.describe("GP27 the cursor assistant", () => {
 
     await test.step("a name no card on the page holds is said plainly: another person's Approve is never ringed", async () => {
       await ask(page, "Where do I approve Zed's time off?");
+      await expect(page.getByTestId(A.popover).getByTestId(A.note)).toHaveText("Nothing on this page names Zed, so I did not point at anyone else's.");
       await answerInPanel(page);
       await expect(lastTurn(page).getByTestId(A.note)).toHaveText("Nothing on this page names Zed, so I did not point at anyone else's.");
       await expect(page.getByTestId(A.bubble)).toHaveCount(0);
@@ -241,10 +279,11 @@ test.describe("GP27 the cursor assistant", () => {
       const run = await accepted;
       expect(run.lane).toBe("assist");
       expect(run.show).toBe("none");
-      await expect(await answerInPanel(page)).toContainText("approvals are yours to make");
+      await expect(popover.getByTestId(AM.summary)).toBeVisible();
       await expect(popover.getByTestId(A.task)).toHaveCount(0);
       // The card is on the page under the pointer: no copy of it at the pointer or in the panel.
       await expect(popover.getByTestId(A.card)).toHaveCount(0);
+      await expect(await answerInPanel(page)).toContainText("approvals are yours to make");
       await expect(lastTurn(page).getByTestId(W3_CHAT_TID.card(prp))).toHaveCount(0);
       await page.waitForTimeout(500);
       await expect(page).toHaveURL(/\/app\/inbox$/);
@@ -254,7 +293,7 @@ test.describe("GP27 the cursor assistant", () => {
     });
   });
 
-  test("goes there when asked, answers short at the pointer and long in the panel, and the deep link reopens the view", async ({ page, weft }) => {
+  test("goes there when asked, answers in a dialogue at the pointer with the rest in the panel, and the deep link reopens the view", async ({ page, weft }) => {
     await openApp(page, "/app/inbox");
 
     await test.step("go there: asked to be shown, the Oct 30 draft opens with its Needs review section ringed", async () => {
@@ -264,12 +303,13 @@ test.describe("GP27 the cursor assistant", () => {
       await expect(page).toHaveURL(new RegExp(`/app/payroll/${SEED.draftRun}`));
       await expect(page.getByTestId(A.bubble)).toHaveText("Needs review");
       await ringed(page, page.locator('[data-tour~="payroll-needs-review"]').first());
-      // The panel's turn has one quiet line for what played.
-      await expect(lastTurn(page).getByTestId(CT.effectLine).first()).toBeVisible();
+      // The panel's turn has one quiet line for what played, inside its work line (the dialogue may sit over the panel).
       await dismiss(page);
+      await openWorkLine(lastTurn(page));
+      await expect(lastTurn(page).getByTestId(CT.effectLine).first()).toBeVisible();
     });
 
-    await test.step("a short answer stays at the pointer: words, Take me there, More in the panel and a reply row", async () => {
+    await test.step("the answer is a dialogue at the pointer: its summary, View more details and a reply row; Take me there is the panel's", async () => {
       const accepted = acceptedRun(page);
       const popover = await ask(page, "Where is the audit log?");
       expect((await accepted).show).toBe("locate");
@@ -277,40 +317,37 @@ test.describe("GP27 the cursor assistant", () => {
       await expect(popover).toBeFocused();
       await expect(popover).toHaveAttribute("role", "dialog");
       await expect(popover).toHaveAttribute("aria-label", "Weft assistant");
-      await expect(popover.getByTestId(A.answer)).toContainText("Every change is a row in the audit log");
-      // The audit log is on another page: words, and a chip that goes there only when pressed.
+      await dialogue(page);
+      await expect(popover.getByTestId(AM.summary)).toContainText("Every change is a row in the audit log");
+      // The audit log is on another page: words, and a button that goes there only when pressed, in the panel.
       await expect(page).toHaveURL(new RegExp(`/app/payroll/${SEED.draftRun}$`));
       await expect(page.getByTestId(A.bubble)).toHaveCount(0);
-      await expect(popover.getByTestId(A.place)).toHaveText("Take me there");
-      await expect(popover.getByTestId(A.toPanel)).toHaveText("More in the panel");
-      await expect(popover.getByTestId(A.reply)).toHaveAttribute("placeholder", "Ask a follow-up...");
       // The voice toggle keeps its name; aria-pressed says whether it is on.
       await expect(popover.getByTestId(A.voiceOut)).toHaveAttribute("aria-label", "Speak answers");
       await expect(popover.getByTestId(A.voiceOut)).toHaveAttribute("aria-pressed", "false");
-      // A right-click opens the menu over the answer and the answer stays (opening a menu is not a choice); the first
-      // Escape closes the menu only.
+      // Shift and right-click is the browser's own menu: the assistant leaves it alone, and the answer stays.
+      await page.evaluate(() => { const w = window as unknown as { __menu?: boolean | null }; w.__menu = null; document.addEventListener("contextmenu", (e) => { setTimeout(() => { w.__menu = e.defaultPrevented; }, 0); }, { once: true }); });
       const h1 = (await page.locator("main h1").first().boundingBox())!;
+      await page.keyboard.down("Shift");
       await page.mouse.click(h1.x + h1.width + 40, h1.y + h1.height / 2, { button: "right" });
-      await expect(page.getByTestId(A.menu)).toBeVisible();
-      await expect(popover.getByTestId(A.answer)).toBeVisible();
+      await page.keyboard.up("Shift");
+      await expect.poll(() => page.evaluate(() => (window as unknown as { __menu?: boolean | null }).__menu)).toBe(false);
+      await expect(popover.getByTestId(AM.summary)).toBeVisible();
+      await expect(page.locator("html[data-agent-mode]")).toHaveCount(0);
       await page.keyboard.press("Escape");
-      await expect(page.getByTestId(A.menu)).toHaveCount(0);
-      await expect(popover.getByTestId(A.answer)).toBeVisible();
       await page.waitForTimeout(450);
-      // Pressed, it goes there (the place's route, checked again in the browser).
-      await popover.getByTestId(A.place).click();
+      // Pressed in the panel, Take me there goes there (the place's route, checked again in the browser).
+      await lastTurn(page).getByTestId(A.place).click();
       await expect(page).toHaveURL(/\/app\/audit$/);
-      await dismiss(page);
       await page.goto(`/app/payroll/${SEED.draftRun}`);
     });
 
-    await test.step("a grounded count is one fact: it stays at the pointer, and More in the panel moves it there with its citation", async () => {
+    await test.step("a grounded count is one fact: the dialogue says it, and View more details opens it in the panel with its citation", async () => {
       await expect(page.getByTestId(TID.simClock)).toBeVisible();
       const popover = await ask(page, "How many paychecks need review on this draft?");
-      await expect(popover.getByTestId(A.answer)).toContainText(`${SEED.needsReview} paychecks need review on this draft`);
-      // It names no record (the draft is this page's), so the rows its read returned are not offered as chips here.
-      await expect(popover.getByTestId(A.chip)).toHaveCount(0);
-      await popover.getByTestId(A.toPanel).click();
+      await expect(popover.getByTestId(AM.summary)).toHaveText(`${SEED.needsReview} paychecks need review on this draft.`);
+      await dialogue(page);
+      await popover.getByTestId(AM.details).click();
       await expect(page.getByTestId(A.popover)).toHaveCount(0);
       await expect(lastTurn(page).getByRole("heading")).toBeFocused();
       const answer = lastTurn(page).getByTestId(TID.agentAnswer);
@@ -319,9 +356,9 @@ test.describe("GP27 the cursor assistant", () => {
       await expect(cite).toHaveCount(1);
       await expect(cite).toHaveAttribute("data-cite", /^res_/);
       await expect(cite).toHaveAttribute("href", /^\/app\/runs\/run_\d+#res_/);
-      // The panel's header opens the conversation on the Agent page.
+      // The panel's header opens the conversation on the Agent page, which offers Back to this page (?from=).
       const open = panel(page).getByTestId(CT.openPage);
-      await expect(open).toHaveAttribute("href", /\/app\/agent\?thread=thr_[0-9a-f]{20}$/);
+      await expect(open).toHaveAttribute("href", /\/app\/agent\?thread=thr_[0-9a-f]{20}&from=%2Fapp%2Fpayroll%2F/);
       await page.goto((await open.getAttribute("href"))!);
       await expect(page.getByText("How many paychecks need review on this draft?").first()).toBeVisible();
       await page.goto(`/app/payroll/${SEED.draftRun}`);
@@ -356,7 +393,7 @@ test.describe("GP27 the cursor assistant", () => {
       await expect(drawer).toBeVisible();
       await expect(page.getByRole("dialog", { name: "Lena Brooks" })).toBeVisible();
       await ringed(page, drawer);
-      await expect(page.getByTestId(A.answer)).toContainText("Here is Lena Brooks's paycheck");
+      await expect(page.getByTestId(AM.summary)).toContainText("Here is Lena Brooks's paycheck");
     });
 
     await test.step("the same link pasted into the address bar opens the same view", async () => {
@@ -395,15 +432,17 @@ test.describe("GP27 the cursor assistant", () => {
     expect(await weft.proposals("pending")).toHaveLength(0);
   });
 
-  test("hands complicated requests to the full agent in the panel, holds a change's card there, and offers a choice", async ({ page, weft }) => {
+  test("hands complicated requests to the full agent, holds a change's card in the panel, and asks which one", async ({ page, weft }) => {
     await openApp(page, "/app");
     let filed = "";
 
-    await test.step("analysis: handed off and answered in the panel with Show me chips; the page moves only on a press", async () => {
+    await test.step("analysis: handed off, its summary in the dialogue, and Show me buttons in the panel; the page moves only on a press", async () => {
       await ask(page, "Compare the last three pay runs and show me the outliers");
-      // The handoff is the panel's from the start: the card says so for 3 s, then closes.
-      await expect(page.getByTestId(A.progress)).toHaveText("Working on it in the panel.");
-      await expect(page.getByTestId(A.popover)).toHaveCount(0, { timeout: 10_000 });
+      // The handoff works in the conversation: the dialogue says on what (never only where), then its summary once the
+      // full agent answers (the scripted one answers at once; the Stop task step below sees the working line).
+      const summary = page.getByTestId(AM.summary);
+      await expect(summary).toContainText("the open draft stands out", { timeout: 20_000 });
+      await dialogue(page);
       const feed = panel(page).locator('[data-tour="agent-run"]').last();
       await expect(feed).toHaveAttribute("data-status", "done");
       await expect(feed.getByTestId(TID.agentAnswer)).toContainText("the open draft stands out");
@@ -424,12 +463,16 @@ test.describe("GP27 the cursor assistant", () => {
         await ask(page, "Pay Hollis Grey an off-cycle bonus of $1,500.00 with payday Oct 27");
         const { runId, lane } = await accepted;
         expect(lane, "code read a change: the task lane, with no assist step").toBe("task");
-        await expect(page.getByTestId(A.progress)).toHaveText("Working on it in the panel.");
+        await expect(page.getByTestId(AM.summary)).toContainText("Working on “Pay Hollis Grey an off-cycle bonus");
         const p = await eventually(() => weft.proposals("pending"), (ps) => ps.find((x) => x.command === "payroll.propose_off_cycle"), "the task files the off-cycle proposal");
         expect(p.proposerRunId).toBe(runId);
+        // Settled waiting: the dialogue says what waits for a decision, with no button to decide it there.
+        await expect(page.getByTestId(AM.summary)).toContainText(/approv/i);
+        await dialogue(page);
+        await page.keyboard.press("Escape");
         const feed = feedOf(page, runId);
         await expect(feed.getByTestId(W3_CHAT_TID.card(p.id))).toBeVisible();
-        await expect(feed.getByTestId(TID.agentStatus)).toContainText("Waiting for your decision on 1 card");
+        await expect(feed.getByTestId(TID.agentStatus)).toContainText("1 change needs you");
         await expect(page.getByTestId(CT.taskDot)).toHaveAttribute("data-state", "waiting");
         // No finale: the page stays where the person is until they press the chip.
         await page.waitForTimeout(1_000);
@@ -468,16 +511,17 @@ test.describe("GP27 the cursor assistant", () => {
       await expect(page.getByRole("tab", { name: /Decided/ })).toHaveAttribute("data-state", "active");
     });
 
-    await test.step("ambiguity: one question with the candidates as buttons; the choice continues the thread", async () => {
+    await test.step("ambiguity: the dialogue asks which one; the candidates are buttons in the panel, and the choice continues the thread", async () => {
       await openApp(page, "/app/people");
       const popover = await ask(page, "Open the account executive's record");
-      await expect(popover.getByTestId(A.answer)).toContainText("Which one do you mean?");
-      const choices = popover.getByTestId(A.choice);
+      await expect(popover.getByTestId(AM.summary)).toContainText("Which one do you mean?");
+      await dialogue(page);
+      await popover.getByTestId(AM.details).click();
+      const choices = lastTurn(page).getByTestId(A.choice);
       await expect(choices).toHaveCount(2);
-      await popover.locator(`[data-testid="${A.choice}"][data-entity="wrk_0026"]`).click();
+      await lastTurn(page).locator(`[data-testid="${A.choice}"][data-entity="wrk_0026"]`).click();
       await expect(page).toHaveURL(/\/app\/people\/wrk_0026$/);
-      await expect(page.getByTestId(A.answer)).toContainText("Here is");
-      await dismiss(page);
+      await expect(lastTurn(page).getByTestId(TID.agentAnswer)).toContainText("Here is");
     });
   });
 
@@ -563,7 +607,7 @@ test.describe("GP27 the cursor assistant", () => {
       // Done ends the walkthrough only: the run's card comes back with its answer and the note on the refused step.
       const popover = page.getByTestId(A.popover);
       await expect(popover).toBeVisible();
-      await expect(popover.getByTestId(A.answer)).toContainText("you press every button yourself");
+      await expect(popover.getByTestId(AM.summary)).toContainText("you press every button yourself");
       await expect(popover).toContainText("Shown, not pressed: only you can make that change.");
       await expect(popover).toBeFocused();
       await dismiss(page);
@@ -572,7 +616,7 @@ test.describe("GP27 the cursor assistant", () => {
   });
 
   test("the review's client fixes: the word a right-click selects, a waiting step, Back's focus, and the label read out", async ({ page }) => {
-    await test.step("a right-click's own word selection (as macOS makes one) is never the person's: no Copy, no selection sent", async () => {
+    await test.step("a right-click's own word selection (as macOS makes one) is never the person's: none is sent; one made before the press is", async () => {
       await openApp(page, "/app");
       // WebKit on macOS selects the word under the pointer before contextmenu fires; this does the same, first.
       await page.evaluate(() => window.addEventListener("contextmenu", (e) => {
@@ -586,12 +630,9 @@ test.describe("GP27 the cursor assistant", () => {
       const h1 = page.locator("main h1").first();
       const box = (await h1.boundingBox())!;
       await page.mouse.click(box.x + 10, box.y + box.height / 2, { button: "right" });
-      await expect(page.getByTestId(A.menu)).toBeVisible();
-      await expect(page.getByTestId(A.menuCopy)).toBeDisabled();
-      expect(await page.evaluate(() => window.getSelection()?.toString() ?? ""), "the page's selection is as it was").toBe("");
-      await page.getByTestId(A.menuAsk).click();
       const input = page.getByTestId(A.input);
       await expect(input).toBeFocused();
+      expect(await page.evaluate(() => window.getSelection()?.toString() ?? ""), "the page's selection is as it was").toBe("");
       await input.fill("Where is the clock?");
       const sent = page.waitForRequest((r) => r.method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname));
       await input.press("Enter");
@@ -600,17 +641,20 @@ test.describe("GP27 the cursor assistant", () => {
       expect(body.source).toBe("cursor");
       expect(body.spoken).toBe(false);
       await dismiss(page);
-      // A selection the person made before the press is theirs: Copy offers it.
+      // A selection the person made before the press is theirs: the question carries it (and Cmd C still copies it).
       await page.evaluate(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector("main h1")!); window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(r); });
       const words = (await h1.textContent())!.trim();
       const again = (await h1.boundingBox())!;
       // Past the double right-click window: this press is a first one, not the second of a pair.
       await page.waitForTimeout(450);
       await page.mouse.click(again.x + 10, again.y + again.height / 2, { button: "right" });
-      await expect(page.getByTestId(A.menuCopy)).toBeEnabled();
-      expect((await page.evaluate(() => window.getSelection()?.toString() ?? "")).trim()).toBe(words);
-      await page.keyboard.press("Escape");
-      await expect(page.getByTestId(A.menu)).toHaveCount(0);
+      await expect(input).toBeFocused();
+      await input.fill("What does this say?");
+      const sentAgain = page.waitForRequest((r) => r.method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname));
+      await input.press("Enter");
+      const second = (await sentAgain).postDataJSON() as { assist: { cursor: { selection: { text: string } | null } } };
+      expect(second.assist.cursor.selection?.text.trim()).toBe(words);
+      await dismiss(page);
     });
 
     await test.step("a pointer's label is read out through the card's one status region, and a long answer says where it is", async () => {
@@ -663,6 +707,8 @@ test.describe("GP27 the cursor assistant", () => {
   });
 
   test("untrusted titles stay untrusted, records open through their link, and the card keeps out of the person's way", async ({ page, weft }) => {
+    // Untrusted-content flagging is archived (off by default): this test checks the taint the title gives, so it turns it on.
+    await setUntrustedFlagging(page.request, true);
     /** Asks, and returns the request the page sent and the run it started. */
     const askSent = async (question: string) => {
       const sent = page.waitForRequest((r) => r.method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname));
@@ -745,7 +791,7 @@ test.describe("GP27 the cursor assistant", () => {
       await openApp(page, "/app/agent");
       const question = "Where is the audit log?";
       const card = await ask(page, question);
-      await expect(card.getByTestId(A.answer)).toContainText("Every change is a row in the audit log");
+      await expect(card.getByTestId(AM.summary)).toContainText("Every change is a row in the audit log");
       // The page minted the thread and wrote it into the link, and its feed shows the turn (the panel is closed here).
       await expect(page).toHaveURL(/\/app\/agent\?thread=thr_[0-9a-f]{20}$/);
       await expect(page.getByTestId("agent-page-question").first()).toHaveText(question);
@@ -838,7 +884,6 @@ test.describe("GP27 the cursor assistant", () => {
       const box = (await row.boundingBox())!;
       await page.mouse.move(box.x + 40, box.y + box.height / 2);
       await page.mouse.click(box.x + 40, box.y + box.height / 2, { button: "right" });
-      await page.getByTestId(A.menuAsk).click();
       const composer = page.getByTestId(A.composer);
       await expect(composer).toContainText("About:");
       await expect(composer.locator('[data-entity="offr_0001"]')).toHaveCount(1);
@@ -849,45 +894,32 @@ test.describe("GP27 the cursor assistant", () => {
     expect((await weft.actions()).filter((a) => a.actorKind === "agent")).toHaveLength(0);
   });
 
-  test("the icon can be hidden from Viewing as, and Stop task in the panel ends a task before it writes anything", async ({ page, weft }) => {
+  test("with a mouse no icon follows the pointer, and Stop task in the panel ends a task before it writes anything", async ({ page, weft }) => {
     await openApp(page, "/app");
     const icon = page.getByTestId(A.icon);
     const point = async () => { await page.mouse.move(700, 420); await page.mouse.move(720, 440); };
     /** The handoff's chat run (a task in the panel) for a request just accepted as an assist run. */
     const handedTo = (runId: string) => eventually(() => weft.get<{ handoff?: { to: string | null } }>(`/v1/agent/runs/${runId}/trace`), (t) => t.handoff?.to ?? undefined, "the resolver hands the change to the full agent");
 
-    await test.step("Hide the assistant icon: it stays hidden after a reload, and Ctrl or Cmd J and the right-click menu still work", async () => {
+    await test.step("no icon follows a mouse and Viewing as has no icon switch; Ctrl or Cmd J and a right-click are the ways in", async () => {
       await point();
-      await expect(icon).not.toHaveAttribute("aria-hidden", "true");
+      await expect(icon).toHaveCount(0);
       await page.getByTestId("viewing-as").click();
-      const toggle = page.getByTestId(A.toggle);
-      await expect(toggle).toHaveAttribute("data-on", "true");
-      await expect(toggle).toContainText("Hide the assistant icon");
-      await toggle.click();
-      await point();
-      await expect(icon).toHaveAttribute("aria-hidden", "true");
-      await page.reload();
-      await expect(page.getByTestId("sim-clock")).toBeVisible();
-      await point();
-      await page.waitForTimeout(300);
-      await expect(icon).toHaveAttribute("aria-hidden", "true");
+      await expect(page.getByRole("menu").first()).toBeVisible();
+      await expect(page.getByTestId(A.toggle)).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("menu")).toHaveCount(0);
       await page.keyboard.press("ControlOrMeta+KeyJ");
       await expect(page.getByTestId(A.input)).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(page.getByTestId(A.composer)).toHaveCount(0);
       const h1 = (await page.locator("main h1").first().boundingBox())!;
       await page.mouse.click(h1.x + h1.width + 80, h1.y + h1.height / 2, { button: "right" });
-      await expect(page.getByTestId(A.menu)).toBeVisible();
-      await page.keyboard.press("Escape");
+      await expect(page.getByTestId(A.composer)).toBeVisible();
       await expect(page.getByTestId(A.menu)).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId(A.composer)).toHaveCount(0);
       await page.waitForTimeout(450);
-      // And back on.
-      await page.getByTestId("viewing-as").click();
-      await expect(toggle).toHaveAttribute("data-on", "false");
-      await expect(toggle).toContainText("Show the assistant icon");
-      await toggle.click();
-      await point();
-      await expect(icon).not.toHaveAttribute("aria-hidden", "true");
     });
 
     await test.step("Stop task in the panel cancels the task while it works; no proposal or action is written", async () => {
@@ -896,8 +928,12 @@ test.describe("GP27 the cursor assistant", () => {
       const accepted = acceptedRun(page);
       await ask(page, "Give Felix Wainwright a raise of 2 percent from November 16");
       const chatId = await handedTo((await accepted).runId);
-      // The card says where the task is; the panel holds it, its first model step held (scenarios/chat_held_raise.json).
-      await expect(page.getByTestId(A.progress)).toHaveText("Working on it in the panel.");
+      // The dialogue says what the task works on; the panel holds it, its first model step held (scenarios/chat_held_raise.json).
+      await expect(page.getByTestId(AM.summary)).toContainText("Working on “Give Felix Wainwright a raise of 2 percent from November 16”");
+      await expect(page.getByTestId(AM.details)).toBeVisible();
+      // The dialogue stays until dismissed (it may sit over the panel); closing it leaves the task working.
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId(A.popover)).toHaveCount(0);
       const feed = feedOf(page, chatId);
       await expect(feed).toHaveAttribute("data-status", /queued|running/);
       await expect(page.getByTestId(CT.taskDot)).toHaveAttribute("data-state", "working");
@@ -948,6 +984,8 @@ test.describe("GP27 the cursor assistant", () => {
       await ask(page, "Give Felix Wainwright a raise of 2 percent from November 16");
       const chatId = await handedTo((await accepted).runId);
       await expect(feedOf(page, chatId)).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId(A.popover)).toHaveCount(0);
       const toggle = page.getByTestId(W3_SHELL_TID.agentToggle);
       await toggle.click();
       await expect(panel(page)).toHaveCount(0);
@@ -1097,7 +1135,7 @@ test.describe("GP27 the cursor assistant", () => {
     await test.step("without the local route it says the browser has no speech service and what to do", async () => {
       dictation = false;
       await page.reload();
-      await expect(page.getByTestId(A.icon)).toBeVisible();
+      await expect(page.getByTestId(TID.simClock)).toBeVisible();
       await page.keyboard.press("ControlOrMeta+KeyJ");
       await page.getByTestId(A.mic).click();
       await expect(page.getByTestId(A.voiceNote)).toHaveText("This browser has no speech service, and this Weft is not set up to transcribe clips (that needs WEFT_LLM=openai and an OpenAI key). Type your question instead.");
@@ -1105,24 +1143,24 @@ test.describe("GP27 the cursor assistant", () => {
     });
   });
 
-  test("on a phone (390 by 844) a short answer is a bottom sheet and a long one the full-screen panel, with no sideways scroll", async ({ page }) => {
+  test("on a phone (390 by 844) the answer is a bottom sheet and View more details the full-screen panel, with no sideways scroll", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openApp(page, "/app");
-    await test.step("a short answer stays in the sheet, 16 px from each side and from the bottom", async () => {
+    await test.step("the answer's summary is in the sheet, 16 px from each side and from the bottom", async () => {
       const sheet = await ask(page, "Show me Lena's pay tab");
       await expect(page).toHaveURL(/\/app\/people\/wrk_0026\?tab=pay$/);
-      await expect(sheet.getByTestId(A.answer)).toContainText("Here is the Pay and tax tab");
+      await expect(sheet.getByTestId(AM.summary)).toContainText("Here is the Pay and tax tab");
       // Once its short pop-in animation has settled.
       await expect.poll(async () => { const b = (await sheet.boundingBox())!; return [b.x, b.x + b.width, b.y + b.height].map(Math.round); }).toEqual([16, 390 - 16, 844 - 16]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-      await expect(sheet.getByTestId(A.toPanel)).toBeVisible();
+      await expect(sheet.getByTestId(AM.details)).toBeVisible();
       await expect(sheet.getByTestId(A.reply)).toBeVisible();
       await dismiss(page);
     });
     await test.step("a ring the answer explains stays above the sheet once the answer has grown it from Working", async () => {
       await openApp(page, `/app/payroll/${SEED.draftRun}`);
       const sheet = await ask(page, "Show me the needs review section");
-      await expect(sheet.getByTestId(A.answer)).toBeVisible();
+      await expect(sheet.getByTestId(AM.summary)).toBeVisible();
       const band = page.locator('[data-tour~="payroll-needs-review"]').first();
       await ringed(page, band);
       await page.waitForTimeout(400);
@@ -1131,15 +1169,20 @@ test.describe("GP27 the cursor assistant", () => {
       expect(b.y).toBeGreaterThanOrEqual(0);
       await dismiss(page);
     });
-    await test.step("a long answer closes the sheet and opens the panel over the whole screen, with Back to page", async () => {
-      await ask(page, "How do I run payroll end to end?");
+    await test.step("a long answer stays a summary in the sheet; View more details opens the panel over the whole screen, with Back to page", async () => {
+      const sheet = await ask(page, "How do I run payroll end to end?");
+      await expect(sheet.getByTestId(AM.summary)).toBeVisible();
+      // The panel opens only on View more details.
+      await page.waitForTimeout(500);
+      await expect(panel(page)).toHaveCount(0);
+      await sheet.getByTestId(AM.details).click();
       const overlay = panel(page);
       await expect(overlay).toBeVisible();
       await expect(overlay.getByTestId(TID.agentAnswer).last()).toContainText("say walk me through it");
       await expect.poll(async () => { const b = (await overlay.boundingBox())!; return [b.x, b.width].map(Math.round); }).toEqual([0, 390]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-      // The sheet gave way to the panel (its pointer closes on its own).
-      await expect(page.getByTestId(A.popover)).toHaveCount(0, { timeout: 10_000 });
+      // The sheet gave way to the panel.
+      await expect(page.getByTestId(A.popover)).toHaveCount(0);
       await overlay.getByRole("button", { name: "Back to page" }).click();
       await expect(panel(page)).toHaveCount(0);
       // An automatic open never wrote the person's panel preference.
@@ -1174,17 +1217,17 @@ test.describe("GP27 the cursor assistant", () => {
     });
   });
 
-  test("the icon that followed a mouse docks in its corner when the screen turns to touch", async ({ page }) => {
+  test("with a mouse no icon shows; when the screen turns to touch the icon docks in its corner", async ({ page }) => {
     await openApp(page, "/app");
     const icon = page.getByTestId(A.icon);
     await page.mouse.move(500, 400);
     await page.mouse.move(520, 420);
-    await expect.poll(() => icon.evaluate((el) => (el as HTMLElement).style.transform)).toContain("translate3d");
+    await expect(icon).toHaveCount(0);
     // A 2-in-1 detached into tablet mode: touch emulation makes the primary pointer coarse with no hover.
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     await expect.poll(() => page.evaluate(() => matchMedia("(hover: none) and (pointer: coarse)").matches)).toBe(true);
-    await expect.poll(() => icon.evaluate((el) => (el as HTMLElement).style.transform)).toBe("");
+    await expect(icon).toBeVisible();
     const box = (await icon.boundingBox())!;
     const vp = page.viewportSize()!;
     expect(box.x + box.width).toBeLessThanOrEqual(vp.width);

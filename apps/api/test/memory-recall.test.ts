@@ -18,7 +18,9 @@ const approxTokens = (s: string) => Math.ceil(s.length / 4);
 const open = async () => (await weft.executor.runs.openChatRun({ principalId: "usr_dana", companyId: "cmp_larkspur", via: "ui", keyScope: null }, { threadId: null, surface: "human_ui" })).runId;
 const tainted = async (runId: string) => (await weft.db.select().from(runTaint).where(eq(runTaint.runId, runId)))[0];
 
-beforeAll(async () => { weft = await createTestWeft(); });
+// Untrusted-content flagging is archived (off by default; packages/executor/test/untrusted-flag.test.ts pins that). These
+// tests exercise the taint or autoAllow rules it switches, so their world turns it on.
+beforeAll(async () => { weft = await createTestWeft({ untrustedFlagging: true }); });
 afterAll(async () => { await weft?.close(); });
 
 describe("memory recall (w2-memory)", () => {

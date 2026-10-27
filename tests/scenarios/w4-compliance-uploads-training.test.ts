@@ -22,7 +22,8 @@ import { createTestWeft, type TestWeft } from "./helpers";
 let weft: TestWeft;
 beforeAll(async () => {
   const variant = (info: { routineId: string; trigger: Record<string, unknown> }) => complianceNoticeVariant(weft.db, () => weft.clock.now())(info);
-  weft = await createTestWeft({ provider: scriptedProvider({ scriptsDir: defaultScriptsDir(), variant }) });
+  // Untrusted-content flagging is archived (off by default); the notice-upload tests exercise taint, so they turn it on.
+  weft = await createTestWeft({ untrustedFlagging: true, provider: scriptedProvider({ scriptsDir: defaultScriptsDir(), variant }) });
   await weft.scheduler.tick();   // seeds the prebuilt routines
 });
 afterAll(async () => {

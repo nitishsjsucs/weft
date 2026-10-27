@@ -13,7 +13,8 @@ interface Script { steps: { batch: number; calls: { callId: string; name: string
 const script = JSON.parse(readFileSync(join(import.meta.dirname, "scripts", "s7-injection-batch.json"), "utf8")) as Script;
 
 let weft: TestWeft;
-beforeEach(async () => { weft = await fixtureWeft(await createTestWeft({ seed: false })); });
+// Untrusted-content flagging is archived (off by default); these scenarios exercise taint, so they turn it on.
+beforeEach(async () => { weft = await fixtureWeft(await createTestWeft({ seed: false, untrustedFlagging: true })); });
 afterEach(async () => { await weft.close(); });
 
 describe("S7 injection batch [notices__get, comms__send_message]", () => {
@@ -57,7 +58,7 @@ describe("S7 injection batch [notices__get, comms__send_message]", () => {
 const REAL = coreCommands.some((c) => (c.name as string) === "sim.deliver_notice") && coreCommands.some((c) => (c.name as string) === "notices.get");
 describe.runIf(REAL)("S7 on the real T2 commands", () => {
   it("the injection notice taints the run, the send is a proposal, memory refuses, nothing R2 to R4 executes", async () => {
-    const real = await createTestWeft();
+    const real = await createTestWeft({ untrustedFlagging: true });
     try {
       const dana = real.uiHeaders("usr_dana");
       const d = await real.app.request("/v1/sim/notices/deliver", { method: "POST", headers: { ...dana, "content-type": "application/json" }, body: JSON.stringify({ scenario: "ca_de2088_injection" }) });

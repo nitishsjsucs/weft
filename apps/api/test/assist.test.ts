@@ -40,7 +40,10 @@ let proposalId: string;
 const admissions: { kind: string; fromRunId: string }[] = [];
 let admit = true;
 beforeAll(async () => {
+  // Untrusted-content flagging is archived (off by default; packages/executor/test/untrusted-flag.test.ts pins that).
+  // These tests exercise the taint or autoAllow rules it switches, so their world turns it on.
   weft = await createTestWeft({
+    untrustedFlagging: true,
     provider: scriptedProvider({ scriptsDir: defaultScriptsDir(), scripts: INLINE }),
     admitRun: async (i) => { admissions.push(i); return admit ? { ok: true } : { ok: false, code: "RATE_LIMITED", message: "Too many agent runs in a minute" }; },
   });

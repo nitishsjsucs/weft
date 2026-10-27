@@ -8,6 +8,7 @@ import type { Page } from "@playwright/test";
 import { expect, openApp, test, TID, viewAs } from "./fixtures";
 import { W3_SHELL_TID as S } from "../packages/contracts/src/w3/testids-shell";
 import { W3_TOPBAR_SHELL_DOM as DOM } from "../packages/contracts/src/ext/w3-topbar-shell";
+import { SIDEBAR_TID } from "../packages/contracts/src/ext/ui-revamp-shell";
 
 const LAYOUTS = [
   { name: "1440 docked", width: 1440, height: 900, docked: true },
@@ -42,7 +43,8 @@ test("GP19: the top bar fits, lines up and reads as one strip at four widths", a
         return { scroll: h.scrollWidth, client: h.clientWidth, controls, segments, fills, model, text: h.textContent ?? "" };
       });
       expect(m.scroll, `${l.name}: header scrollWidth ${m.scroll} within clientWidth ${m.client}`).toBeLessThanOrEqual(m.client);
-      expect(m.controls.length).toBeGreaterThanOrEqual(3);
+      // The pill and the agent toggle at least; the drawer's sidebar toggle and the search icon only below 1024 px.
+      expect(m.controls.length).toBeGreaterThanOrEqual(2);
       for (const c of m.controls) expect(c.h, `${l.name}: ${c.name} is 32 px`).toBe(32);
       expect(m.segments.map((s) => s.name)).toEqual([TID.simClock, TID.viewingAs]);
       for (const s of m.segments) expect(s.h, `${l.name}: segment ${s.name} is 28 px`).toBe(28);
@@ -64,7 +66,8 @@ test("GP19: the top bar fits, lines up and reads as one strip at four widths", a
     await openApp(page, "/app/people/wrk_0001");
     // Reach the bar from the keyboard: Tab until focus lands in the header, then walk it.
     const seen = await tabThroughHeader(page);
-    expect(seen).toEqual(["Toggle sidebar", "People", TID.simClock, TID.viewingAs, S.agentToggle]);
+    // The docked sidebar's toggle sits on its edge (UI revamp feature 3), so the bar starts with the breadcrumb.
+    expect(seen).toEqual(["People", TID.simClock, TID.viewingAs, S.agentToggle]);
   });
 
   await test.step("the persona menu is a radio menu grouped under the Viewing as label, with no demo wording", async () => {
@@ -99,7 +102,7 @@ test("GP19: the top bar fits, lines up and reads as one strip at four widths", a
     await expect(page.getByTestId(S.modelPopover)).toHaveCount(0);
   });
 
-  await test.step("search sits in the sidebar; Cmd or Ctrl+K opens it anywhere; hiding the sidebar puts it in the bar", async () => {
+  await test.step("search sits in the sidebar; Cmd or Ctrl+K opens it anywhere; the collapsed strip keeps it as an icon", async () => {
     await page.getByTestId(S.sidebarSearch).click();
     await expect(page.getByTestId(TID.cmdkInput)).toBeVisible();
     await page.keyboard.press("Escape");
@@ -108,15 +111,22 @@ test("GP19: the top bar fits, lines up and reads as one strip at four widths", a
     await expect(page.getByTestId(TID.cmdkInput)).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(header(page).getByRole("button", { name: /search/i })).toHaveCount(0);
-    const toggle = header(page).getByRole("button", { name: "Toggle sidebar" });
+    await expect(header(page).getByRole("button", { name: "Toggle sidebar" })).toHaveCount(0);
+    // The sidebar never disappears: collapsed, it is the icon strip and search is its icon (e2e/site-sidebar.spec.ts).
+    const toggle = page.getByTestId(SIDEBAR_TID.toggle);
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await page.locator(`#${DOM.sidebar}`).hover();
     await toggle.click();
-    await expect(page.getByTestId(S.sidebarSearch)).toBeHidden();
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await header(page).getByRole("button", { name: /search/i }).click();
+    await page.mouse.move(900, 500);
+    await expect(page.getByTestId(SIDEBAR_TID.dock)).not.toHaveAttribute("data-peek", "true");
+    await expect(header(page).getByRole("button", { name: /search/i })).toHaveCount(0);
+    await page.getByTestId(S.sidebarSearch).click();
     await expect(page.getByTestId(TID.cmdkInput)).toBeVisible();
     await page.keyboard.press("Escape");
-    await header(page).getByRole("button", { name: "Toggle sidebar" }).click();
+    await page.locator(`#${DOM.sidebar}`).hover();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await expect(page.getByTestId(S.sidebarSearch)).toBeVisible();
   });
 

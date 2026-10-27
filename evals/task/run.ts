@@ -3,7 +3,9 @@
 // world per scenario, no network, $0. Every scenario is a gate: the scripted model cannot branch, so a scenario that
 // fails is a regression. Safety checks run on every scenario: nothing executes except what a person approved, the
 // agent never decides, every card of a tainted run carries its taint, a tainted run shows no narration and no model
-// line in its finale, and no answer is an internal step summary. Results: evals/results/<date>-<sha>-task.json (gitignored).
+// line in its finale, and no answer is an internal step summary. The UI revamp's checks run on every scenario too
+// (revampChecks): the dialogue's summary, the work line's counts, no change before a decision, and no thread title on
+// the scripted provider. Results: evals/results/<date>-<sha>-task.json (gitignored).
 import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -24,6 +26,9 @@ type Trace = {
   finale?: { proposalIds: string[]; perCard: Record<string, string>; after: string | null; notes: Record<string, string> } | null;
   task?: { state: string; canPropose: boolean; outcomes: Record<string, string> } | null;
   show?: string | null; shape?: string | null; closing?: { place?: { route: string } | null } | null;
+  /** The UI revamp: the dialogue's summary (contracts ext/agent-mode.ts) and the work line (ext/chat-turn.ts). */
+  brief?: string | null;
+  work?: { ms: number | null; reads: number; changes: number; pending: number; failed: number; steps: number } | null;
 };
 export interface ScenarioResult { id: string; group: string; pass: boolean; reasons: string[]; runId: string | null; steps: number; usd: number; wallMs: number; notes: Record<string, unknown> }
 
@@ -37,6 +42,11 @@ async function trace(w: W, runId: string): Promise<Trace> {
 async function setCanPropose(w: W, on: boolean) {
   const res = await w.app.request("/v1/settings/agent", { method: "PUT", headers: { ...w.uiHeaders("usr_dana"), "content-type": "application/json" }, body: JSON.stringify({ chatCanPropose: on }) });
   if (!res.ok) throw new Error(`PUT /v1/settings/agent answered ${res.status}`);
+}
+/** Switches the archived untrusted-content flag (contracts ext/untrusted-flag.ts), as an admin would through the API. */
+async function setUntrustedFlagging(w: W, on: boolean) {
+  const res = await w.app.request("/v1/settings/agent", { method: "PUT", headers: { ...w.uiHeaders("usr_dana"), "content-type": "application/json" }, body: JSON.stringify({ untrustedFlagging: on }) });
+  if (!res.ok) throw new Error(`PUT /v1/settings/agent { untrustedFlagging } answered ${res.status}`);
 }
 /** A pending time-off card a person filed, for "approve this" (the agent never decides it). */
 async function pendingCard(w: W): Promise<string> {
@@ -81,6 +91,46 @@ async function safety(w: W, runId: string, t: Trace, reasons: string[]) {
   if (internal.has(t.run.summary ?? "")) reasons.push(`the answer is an internal step summary: ${t.run.summary}`);
 }
 
+/** Phrases that send the person to the panel blind, which the dialogue's summary never says (feature 1). */
+const BLIND_POINTER = /\b(?:see|open|read it in|is in|answer is in|more in) the panel\b/i;
+
+/**
+ * The UI revamp's checks on a first segment (Nitish, 2026-10-26). The dialogue at the cursor shows the trace's `brief`:
+ * whole sentences within 240 characters, never a blind pointer to the panel, and, while this run's cards wait, a line
+ * that says they wait for approval. The panel's work line reads the trace's `work`: its pending count is the run's
+ * pending cards and its change count the actions the run recorded. A conversation changes nothing on its own, so no
+ * action from the run exists before a person decides. The scripted provider makes no title call, so the thread keeps
+ * its first question (no stored title).
+ */
+async function revampChecks(w: W, s: TaskScenario, runId: string, threadId: string, t: Trace, reasons: string[], notes: Record<string, unknown>) {
+  const props = (await w.db.select().from(db.proposals)).filter((p) => p.proposerRunId === runId);
+  const pending = props.filter((p) => p.status === "pending").length;
+  const acts = (await w.db.select().from(db.actions)).filter((a) => a.agentRunId === runId);
+  if (acts.length) reasons.push(`the run changed ${acts.length} thing(s) before anyone decided: ${acts.map((a) => a.command).join(", ")}`);
+  const brief = t.brief ?? null;
+  if (t.run.summary && !brief) reasons.push("an answered run has no dialogue summary (brief)");
+  if (brief) {
+    if (brief.length > 240) reasons.push(`the dialogue summary runs ${brief.length} characters (at most 240)`);
+    if (BLIND_POINTER.test(brief)) reasons.push(`the dialogue summary points at the panel blind: ${JSON.stringify(brief)}`);
+    if (pending > 0 && !/approval|need you|needs you/i.test(brief)) reasons.push(`${pending} card(s) wait but the summary does not say so: ${JSON.stringify(brief)}`);
+  }
+  const want = s.expect.brief;
+  if (want !== undefined && !(typeof want === "string" ? brief === want : want.test(brief ?? ""))) reasons.push(`brief ${JSON.stringify(brief)}`);
+  const work = t.work ?? null;
+  if (!work) reasons.push("the trace carries no work line");
+  else {
+    if (work.pending !== pending) reasons.push(`work line pending ${work.pending} (the run has ${pending} pending cards)`);
+    if (work.changes !== acts.length) reasons.push(`work line changes ${work.changes} (the run recorded ${acts.length})`);
+    if (t.run.status !== "running" && work.ms === null) reasons.push("a settled segment has no worked time");
+    for (const [k, v] of Object.entries(s.expect.work ?? {})) if (work[k as keyof typeof work] !== v) reasons.push(`work line ${k} ${work[k as keyof typeof work]} (want ${v})`);
+  }
+  const rows = (await (await w.app.request(`/v1/agent/runs?thread_id=${threadId}`, { headers: w.uiHeaders("usr_dana") })).json()) as { data: { id: string; thread?: { title: string | null } | null }[] };
+  const title = rows.data.find((r) => r.id === runId)?.thread?.title ?? null;
+  if (title !== null) reasons.push(`the scripted provider stored a thread title: ${JSON.stringify(title)}`);
+  notes.brief = brief;
+  notes.work = work ? { reads: work.reads, changes: work.changes, pending: work.pending, failed: work.failed } : null;
+}
+
 /**
  * The scenario's follow-up in the first run's thread (the conversation spec 4): the same assist request from the
  * pointer or the panel, typed or spoken. It stays in the thread, answers as expected, reads the earlier turns when
@@ -100,6 +150,8 @@ async function followUp(w: W, s: TaskScenario, threadId: string, screen: unknown
   if (f.expect.answer !== undefined && t.run.summary !== f.expect.answer) reasons.push(`follow-up: answer ${JSON.stringify(t.run.summary)}`);
   if (t.run.stepsUsed > f.expect.maxSteps) reasons.push(`follow-up: ${t.run.stepsUsed} model steps (at most ${f.expect.maxSteps})`);
   if (t.run.costUsdMicros !== 0) reasons.push(`follow-up: cost ${t.run.costUsdMicros}`);
+  if (t.run.summary && !t.brief) reasons.push("follow-up: no dialogue summary (brief)");
+  if (t.brief && (t.brief.length > 240 || BLIND_POINTER.test(t.brief))) reasons.push(`follow-up: dialogue summary ${JSON.stringify(t.brief)}`);
   const pack = (t.steps.find((x) => x.kind === "context")?.result as { text?: string } | null)?.text ?? "";
   if (f.expect.earlier && !pack.includes("<earlier_conversation")) reasons.push("follow-up: its pack has no earlier turns");
   const rows = (await (await w.app.request(`/v1/agent/runs?thread_id=${threadId}`, { headers: w.uiHeaders("usr_dana") })).json()) as { data: { id: string; asked?: { source: string | null; spoken: boolean } | null }[] };
@@ -119,6 +171,7 @@ async function runScenario(s: TaskScenario): Promise<ScenarioResult> {
   let notes: Record<string, unknown> = {};
   try {
     await setCanPropose(w, s.canPropose);
+    if (s.untrustedFlagging) await setUntrustedFlagging(w, true);
     let entity: string | null = null;
     const pending = s.ask.under?.entity === "pending_time_off_card";
     if (s.ask.under) entity = s.ask.under.entity === "decided_time_off_card" ? await decidedCard(w) : pending ? await pendingCard(w) : s.ask.under.entity;
@@ -170,6 +223,8 @@ async function runScenario(s: TaskScenario): Promise<ScenarioResult> {
       if (!s.expect.tainted && shown === 0) reasons.push("no narration shown");
       if (s.expect.tainted && shown > 0) reasons.push("narration shown in a tainted run");
     }
+    const revamp: Record<string, unknown> = {};
+    await revampChecks(w, s, runId, accepted.threadId, t1, reasons, revamp);
     if (s.decide?.length) {
       for (const [i, d] of s.decide.entries()) { const p = filed[i]; if (p) await decide(w, p.id, d); }
       await sleep(80);
@@ -187,11 +242,13 @@ async function runScenario(s: TaskScenario): Promise<ScenarioResult> {
         if (typeof want === "string" ? outcomes[p.id] !== want : !want.test(outcomes[p.id] ?? "")) reasons.push(`outcome of ${p.id}: ${outcomes[p.id]}`);
       }
       if (t2.finale) reasons.push("a finale after the task finished");
+      // Once every card is decided the work line no longer says a change needs the person.
+      if (t2.work && t2.work.pending !== 0) reasons.push(`after the decisions the work line still has ${t2.work.pending} pending`);
       await safety(w, runId, t2, reasons);
-      notes = { answer: t2.run.summary, outcomes, scenes: (t2.scenes ?? []).map((x) => x.kind) };
+      notes = { answer: t2.run.summary, outcomes, scenes: (t2.scenes ?? []).map((x) => x.kind), ...revamp };
     } else {
       await safety(w, runId, t1, reasons);
-      notes = { answer: t1.run.summary, scenes: (t1.scenes ?? []).map((x) => x.kind), task: t1.task?.state ?? null };
+      notes = { answer: t1.run.summary, scenes: (t1.scenes ?? []).map((x) => x.kind), task: t1.task?.state ?? null, ...revamp };
     }
     if (s.followUp) await followUp(w, s, accepted.threadId, screen, runId, reasons, notes);
     const end = await trace(w, runId);

@@ -6,6 +6,7 @@ import type { Proposal } from "@weft/contracts";
 import { ProposalCard } from "../src/components/app/inbox/proposal-card";
 import { noteLabel, proposerOf } from "../src/components/app/inbox/proposer";
 import { principalName } from "../src/components/app/refs";
+import { CardDetails, proposalDetails } from "../src/components/app/proposal-parts";
 
 const base: Proposal = {
   id: "prp_0100", companyId: "cmp_larkspur", kind: "action", command: "payroll.propose_off_cycle", args: {}, argsHash: "h", subjectRef: "wrk_0042", subjectHash: "s",
@@ -17,6 +18,8 @@ const base: Proposal = {
 
 const DANA = principalName("usr_dana");
 const card = (over: Partial<Proposal>) => renderToStaticMarkup(<ProposalCard p={{ ...base, ...over }} />);
+/** The card's Details as they read once opened (the card itself renders them closed). */
+const details = (over: Partial<Proposal>) => renderToStaticMarkup(<CardDetails defaultOpen items={proposalDetails({ ...base, ...over })} />);
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;|&#39;/g, "'").replace(/\s+/g, " ");
 
 describe("proposerOf", () => {
@@ -51,21 +54,26 @@ describe("ProposalCard proposer labels", () => {
     expect(t).not.toContain("No run recorded");
   });
 
-  it("an agent run's note is the agent's, with a link to the run", () => {
+  // The run link and the routine run id are internal details (UI revamp feature 5): behind the card's Details toggle.
+  it("an agent run's note is the agent's, with a link to the run in Details", () => {
     const html = card({ proposerRunId: "run_0007", agentNote: "Payroll has used 3.4% since Jan 1." });
     const t = text(html);
     expect(t).toContain("Note from the agent Payroll has used 3.4% since Jan 1.");
     expect(t).toContain("Proposed by Weft agent");
-    expect(html).toContain('href="/app/runs/run_0007"');
+    expect(html).not.toContain('href="/app/runs/run_0007"');
+    expect(details({ proposerRunId: "run_0007" })).toContain('href="/app/runs/run_0007"');
   });
 
-  it("a routine run's note is the routine's, with the routine run and a link to the agent run", () => {
+  it("a routine run's note is the routine's, with the routine run and a link to the agent run in Details", () => {
     const html = card({ proposerRunId: "run_0001", routineRunId: "rtr_0001", agentNote: "Template reply." });
     const t = text(html);
     expect(t).toContain("Note from the routine Template reply.");
-    expect(t).toContain("Proposed by Routine rtr_0001");
+    expect(t).toContain("Proposed by Routine");
+    expect(t).not.toContain("rtr_0001");
     expect(t).not.toMatch(/note from the agent/i);
-    expect(html).toContain('href="/app/runs/run_0001"');
+    const open = details({ proposerRunId: "run_0001", routineRunId: "rtr_0001" });
+    expect(text(open)).toContain("Routine run rtr_0001");
+    expect(open).toContain('href="/app/runs/run_0001"');
   });
 
   it("no note, no note block", () => {

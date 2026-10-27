@@ -12,7 +12,7 @@ import { agentRuns as agentRunsTable, closeDb, migrate, openDb, runSteps as runS
 import { ASSIST_COPY, ASSIST_TIER_TOOLS, ASSIST_TOOLS, EMPTY_CURSOR, type AssistInput, type ScreenItem, type ShowTier } from "../../contracts/src/ext/assist";
 import { approxTokens, ASSIST_BUDGET_TOKENS, assistPack, assistUntrustedSource, createAgentRuntime, earlierConversationBlock, createSpendLedger, frozenPrompt, readsAsChange, resolveAssist as resolveAssistAt, scriptedProvider, type ChatContextSource, type Script, type WeftAgentRuntime } from "../src/index";
 import { check, runEvidence } from "@weft/grounding";
-import { presentationText, SAY_HELD, SAY_NOT_SHOWN } from "../src/loop";
+import { EMPTY_ANSWER_NOTICE, presentationText, SAY_HELD, SAY_NOT_SHOWN } from "../src/loop";
 import { createFakeExecutor, type FakeExecutor } from "./fake-executor";
 
 const clock: SimClock = { now: () => "2026-10-26T16:00:00.000Z", rate: () => 0, advance: async () => undefined, set: async () => undefined };
@@ -296,6 +296,17 @@ const SCRIPTS: Record<string, Script> = {
     { output: [fc("ui__point", { target: "@1", label: "$12,345.67 flagged" })] },
     { output: [fc("ui__point", { target: "@1", label: "Needs review" }), fc("ui__say", { text: "The flagged paychecks are in Needs review." })] },
   ] } },
+  // An empty turn (no words, no call) after a read: asked once for the answer, then it says it. Twice empty: the receipt.
+  assist_empty_once: { match: "^whose title is this", agents: { main: [
+    { output: [fc("records__get", { id: "wrk_0005" })] },
+    { output: [{ type: "text", text: "" }] },
+    { output: [fc("ui__say", { text: "Mateo Alvarez is a Senior Software Engineer." })] },
+  ] } },
+  assist_empty_twice: { match: "^whose desk is this", agents: { main: [
+    { output: [fc("records__get", { id: "wrk_0005" })] },
+    { output: [{ type: "text", text: "" }] },
+    { output: [{ type: "text", text: "" }] },
+  ] } },
   assist_paycheck: { match: "paycheck", agents: { main: [{ output: [fc("ui__show", { intent: "payroll.openPaycheck", params: [{ name: "payrollId", value: "pay_2026_10_30" }, { name: "workerId", value: "wrk_0026" }] }), fc("ui__say", { text: "Here is the paycheck." })] }] } },
   assist_approve: { match: "^approve", agents: { main: [
     { output: [fc("ui__show", { target: "@2", action: "open" })] },
@@ -373,6 +384,9 @@ describe("show only when asked: the resolver by tier (the conversation spec 3.4)
     // A page it names: in words, with the page as the place.
     expect(resolveAssistAt("How do I find the contractors page?", input())).toMatchObject({ via: "nav", calls: [{ name: "ui__say", args: { text: "Contractors is in the sidebar." } }], place: { route: "/app/contractors" } });
     expect(resolveAssistAt("Where is IT?", input(), { show: "none" })).toMatchObject({ via: "nav", calls: [{ name: "ui__say", args: { text: "IT is in the sidebar." } }], place: { route: "/app/it" } });
+    // How to do something on a page it names: where it starts, not an answer to a where question.
+    expect(resolveAssistAt("How do I add a contractor?", input(), { show: "none" })).toMatchObject({ via: "nav", calls: [{ name: "ui__say", args: { text: "Start on Contractors, in the sidebar." } }], place: { route: "/app/contractors" } });
+    expect(resolveAssistAt("How do I add a contractor?", input({ route: "/app/contractors" }), { show: "none" })).toMatchObject({ via: "nav", calls: [{ name: "ui__say", args: { text: "Start here, on Contractors." } }] });
   });
 
   it("locate: points at what is on this page, and names a place elsewhere in words with its chip", () => {
@@ -383,7 +397,8 @@ describe("show only when asked: the resolver by tier (the conversation spec 3.4)
     expect(here!.calls.map((c) => c.name)).toEqual(["ui__point", "ui__say"]);
     expect(here!.place).toBeUndefined();
     const label = resolveAssistAt("Where is run review now?", input({ route: "/app/payroll/pay_2026_10_30", items: [item(1, { label: "Run review now" })] }));
-    expect(label).toMatchObject({ via: "screen", calls: [{ name: "ui__point", args: { target: "@1" } }, { name: "ui__say" }] });
+    // The words name the thing, so they read right in the panel too, away from the pointer.
+    expect(label).toMatchObject({ via: "screen", calls: [{ name: "ui__point", args: { target: "@1" } }, { name: "ui__say", args: { text: "Run review now is on this page; I'm pointing at it." } }] });
     expect(resolveAssistAt("Where is IT?", input())).toMatchObject({ via: "nav", calls: [{ name: "ui__say", args: { text: "IT is in the sidebar." } }], place: { route: "/app/it", anchor: null } });
   });
 
@@ -593,6 +608,20 @@ describe("assist runs", () => {
     expect(setup.promptKind).toBe("assist");
     expect(setup.allowlist).toEqual([...ASSIST_TOOLS]);
     expect(steps.filter((s) => s.kind === "tool_call").map((s) => s.toolName)).toEqual(["ui__point", "ui__say"]);
+    await rt.idle();
+  });
+
+  it("a turn with no words and no call is asked once for the answer; a second empty turn ends on the receipt, never an empty answer", async () => {
+    const rt = runtime(executor(), SCRIPTS);
+    const once = await ask(rt, "whose title is this?");
+    expect(once.row).toMatchObject({ status: "done", summary: "Mateo Alvarez is a Senior Software Engineer." });
+    const codes = (steps: typeof once.steps) => steps.filter((x) => x.kind === "notice").map((x) => (x.result as { attrs: { code: string } }).attrs.code);
+    expect(codes(once.steps)).toEqual(["EMPTY_ANSWER"]);
+    expect(once.steps.find((x) => x.kind === "notice")!.result).toMatchObject({ text: EMPTY_ANSWER_NOTICE.assist });
+    const twice = await ask(rt, "whose desk is this?");
+    expect(twice.row.status).toBe("done");
+    expect(twice.row.summary?.trim()).toBeTruthy();
+    expect(codes(twice.steps)).toEqual(["EMPTY_ANSWER"]);
     await rt.idle();
   });
 

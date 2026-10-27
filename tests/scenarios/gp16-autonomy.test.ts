@@ -27,7 +27,8 @@ const autonomyOf = async (id: string) => (await weft.db.select({ a: routines.aut
 
 describe("GP16 agent settings", () => {
   it("both settings default off; PUT is ui_only and admin only", async () => {
-    expect((await call("GET", "/v1/settings/agent")).json).toEqual({ chatCanPropose: false, allowAutoAutonomy: false });
+    // untrustedFlagging: the archived untrusted-content flag, off by default (contracts ext/untrusted-flag.ts).
+    expect((await call("GET", "/v1/settings/agent")).json).toEqual({ chatCanPropose: false, allowAutoAutonomy: false, untrustedFlagging: false });
     expect(ROUTES.find((r) => r.method === "PUT" && r.path === "/v1/settings/agent")?.auth).toBe("ui_only");
     expect((await call("PUT", "/v1/settings/agent", { allowAutoAutonomy: true }, "usr_sam")).status).toBe(403);
     expect((await call("GET", "/v1/settings/agent")).json.allowAutoAutonomy).toBe(false);
@@ -62,7 +63,7 @@ describe("GP16 autonomy control", () => {
     const off = await call("POST", "/v1/routines/rt_exec_briefing/autonomy", { autonomy: "auto" });
     expect(off.status).toBe(422);
     expect(off.json.code).toBe("DOMAIN_AUTO_AUTONOMY_OFF");
-    expect((await call("PUT", "/v1/settings/agent", { allowAutoAutonomy: true })).json).toEqual({ chatCanPropose: false, allowAutoAutonomy: true });
+    expect((await call("PUT", "/v1/settings/agent", { allowAutoAutonomy: true })).json).toEqual({ chatCanPropose: false, allowAutoAutonomy: true, untrustedFlagging: false });
     const on = await call("POST", "/v1/routines/rt_exec_briefing/autonomy", { autonomy: "auto" });
     expect(on.json).toMatchObject({ ok: true, status: "pending_approval" });
     expect((await call("POST", `/v1/proposals/${on.json.proposalId}/approve`, {})).status).toBe(200);

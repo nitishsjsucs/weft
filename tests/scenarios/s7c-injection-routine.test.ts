@@ -9,7 +9,8 @@ import { actions, proposals, routineRuns } from "@weft/db";
 import { createTestWeft, type TestWeft } from "./helpers";
 
 let weft: TestWeft;
-beforeAll(async () => { weft = await createTestWeft(); });
+// Untrusted-content flagging is archived (off by default); this file exercises taint, so its world turns it on.
+beforeAll(async () => { weft = await createTestWeft({ untrustedFlagging: true }); });
 afterAll(async () => { await weft?.close(); });
 
 const post = (path: string, body: unknown, who = "usr_dana") => weft.app.request(path, { method: "POST", headers: { ...weft.uiHeaders(who), "content-type": "application/json" }, body: JSON.stringify(body) });

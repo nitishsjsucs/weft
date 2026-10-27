@@ -23,6 +23,15 @@ describe("contract-typed mocks", () => {
     expect(t.cashRequirement.amount).toBe(t.totalCost.amount);
   });
 
+  it("PUT /v1/agent/threads/:id merges: a rename keeps the archive mark, and an archive keeps the title", async () => {
+    const api = as("usr_dana");
+    const put = (body: { title?: string | null; archived?: boolean }) => api.put("/v1/agent/threads/:id", { params: { id: "thr_mock000001" }, body });
+    expect(await put({ archived: true })).toMatchObject({ title: null, archivedAt: expect.any(String) });
+    expect(await put({ title: "  NY raise  " })).toMatchObject({ title: "NY raise", titleSource: "person", archivedAt: expect.any(String) });
+    expect(await put({ archived: false })).toMatchObject({ title: "NY raise", titleSource: "person", archivedAt: null });
+    expect(await put({ title: null })).toMatchObject({ title: null, titleSource: null, archivedAt: null });
+  });
+
   it("approve records the Viewing as principal; deny needs a reason code", async () => {
     const r = (await as("usr_theo").post("/v1/proposals/:id/approve", { params: { id: "prp_0001" }, body: { reasonCode: null, note: null } })) as DecisionResult;
     expect(r.ok && r.proposal.decidedBy).toBe("usr_theo");

@@ -11,7 +11,9 @@ import { actionOverrideOf, agentScope, loadActionOverrides, narrowAllowlist, nar
 import { CMP, makeWorld, type World } from "./fixtures";
 
 let w: World;
-beforeEach(async () => { w = await makeWorld(); });
+// Untrusted-content flagging is archived (off by default, untrusted-flag.test.ts pins that); these tests pin the taint
+// and autoAllow rules it switches, so they turn it on.
+beforeEach(async () => { w = await makeWorld({ untrustedFlagging: true }); });
 afterEach(async () => { await w.close(); });
 
 let n = 0;

@@ -1,5 +1,13 @@
 # Weft agent demo script
 
+> **Since 2026-10-26 untrusted-content flagging (taint) is archived** (README "Architecture"): with the setting
+> `agent.untrusted_flagging` off, the default, every change the agent decides on in a conversation (chat, the cursor
+> assistant, tasks) is a proposal and no taint banner shows. Scheduled and event routines keep posting on their own
+> (Nitish's update of 17:20 PDT), so in scenario 3 the three accounts and the welcome still run without approval and
+> the digest still posts. Scenarios 4 and 8 need the flag on (`PUT /v1/settings/agent { "untrustedFlagging": true }`
+> as Dana) to show their banners; the hosted scenario checks (`e2e/cf/scenarios.ts`) switch it on there. The text
+> below was checked before the archive.
+
 Live behavior checked on 2026-10-18 at main `8e626f0` on the base world, live on gpt-5.6-luna at default effort, chat_can_propose and auto autonomy off: every live scenario ran 3 times on fresh worlds and once in the browser, for $0.0688 in all. The figures below were re-read on the rich world (the `pnpm dev` default, which `pnpm demo:scenario` now resets to) with the scripted provider, last on 2026-10-19 on the integrated round 1 branch `dp/integration`. The pass counts, model steps, times and costs in the table are still the base-world measurements. Since 2026-10-23 every agent run already in a rich world is a real one, recorded once on the live model (the showcase runs, README), so the Inbox counts and proposal ids below were re-read on that world.
 
 ## Before you start

@@ -147,10 +147,17 @@ describe("voice out", () => {
     expect(leadSentence("Lena Ortiz is paid on Friday, Oct 31.\nWhat I read:\n- payroll.get_run")).toBe("Lena Ortiz is paid on Friday, Oct 31.");
   });
 
-  it("short is said whole, long by its lead and then the panel, cards by their count, and a tainted answer never", () => {
+  it("the dialogue's summary is said, short or long alike and never the full answer; cards by their count; a tainted answer never", () => {
+    // Agent mode (Nitish, 2026-10-26): spoken answers read the dialogue's summary, never the full panel answer.
     expect(spokenLine({ shape: "short", summary: "Payroll runs Friday, Oct 31 [res_0001].", tainted: false, cards: 0 })).toBe("Payroll runs Friday, Oct 31.");
-    expect(spokenLine({ shape: "long", summary: "Three paychecks need review on this run. Lena Ortiz has a raise.\n- a\n- b", tainted: false, cards: 0 })).toBe(`Three paychecks need review on this run. ${C.restInPanel}`);
-    expect(spokenLine({ shape: "long", summary: "- a\n- b", tainted: false, cards: 0 })).toBe(C.inPanel);
+    const long = spokenLine({ shape: "long", summary: "Three paychecks need review on this run. Lena Ortiz has a raise.\n- a\n- b", tainted: false, cards: 0 })!;
+    expect(long).toBe("Three paychecks need review on this run. Lena Ortiz has a raise.");
+    expect(long).not.toContain(C.restInPanel);
+    // A list with no prose before it: its items, in one sentence.
+    expect(spokenLine({ shape: "long", summary: "- Lena Ortiz\n- Sam Lee", tainted: false, cards: 0 })).toBe("Lena Ortiz; Sam Lee.");
+    // The trace's brief (the summary code wrote from the grounded answer and the stored cards) is what is said.
+    expect(spokenLine({ shape: "long", summary: "I drafted the raise.\n\nDetails follow.", tainted: false, cards: 1, brief: "I drafted the raise. It waits for your approval: Raise Lena Ortiz's pay." })).toBe("I drafted the raise. It waits for your approval: Raise Lena Ortiz's pay.");
+    // With no brief, filed changes say their count.
     expect(spokenLine({ shape: "long", summary: "I filed it.", tainted: false, cards: 1 })).toBe("I filed one change for your approval. It is in the panel. Nothing changes until you approve.");
     expect(spokenLine({ shape: "long", summary: "I filed them.", tainted: false, cards: 3 })).toBe("I filed 3 changes for your approval. They are in the panel. Nothing changes until you approve.");
     expect(spokenLine({ shape: "short", summary: "Pay Lena $4,210 now.", tainted: true, cards: 0 })).toBe("Its answer is in the panel, marked as untrusted.");
@@ -324,7 +331,7 @@ describe("what used to happen on its own, gone (driven through the fence with a 
     // "Show me Ruth's time off card": ui.show approval.card copied a card that is already decided; this run filed none.
     const trace = { run: { summary: "Here is Ruth Park's time off card.", tainted: false }, cards: [ruthCard("approved")], cardsFiled: [] as string[], cardsShown: ["prp_0031"], proposals: [{ id: "prp_0031", status: "approved" }] };
     expect(filedPending(trace)).toBe(0);
-    expect(turnVoiceLine(trace, "long")).toBe(`Here is Ruth Park's time off card. ${C.restInPanel}`);
+    expect(turnVoiceLine(trace, "long")).toBe("Here is Ruth Park's time off card.");
     expect(turnVoiceLine(trace, "long")).not.toMatch(/filed|approve/i);
     expect(pointerLine({ cards: filedPending(trace), placement: "panel" })).toBe(C.inPanel);
     // Shown but still pending is not this run's either.
@@ -499,11 +506,13 @@ describe("wiring the pure rules above reach (checked in the source, as a supplem
     expect(panel).toMatch(/const startListening = \(\) => \{\s*const draft = draftTurn\(text\);\s*assist\.stopSpeech\(\);/);
     expect(panel).toMatch(/if \(lastWorkingRef\.current\) \{ setText\(t\); return; \}/);
   });
-  it("a request that cannot be built says the spec's run-failed line, and the timed close gives focus back", () => {
+  it("a request that cannot be built says the spec's run-failed line, and the dialogue has no timed close", () => {
     expect(assistant).toContain("throw new Error(C.runFailed)");
     expect(assistant).not.toContain("ASSIST_COPY.error");
-    expect(assistant).toMatch(/autoCloseMs\(view, talking\)/);
-    expect(assistant).toMatch(/closeAll\(true\);\n\s*\}, ms\);/);
+    // Agent mode: the dialogue carries the answer's summary and View more details, so it stays until the person
+    // dismisses it (Escape, its X, a press outside); no timer closes it.
+    expect(assistant).not.toMatch(/autoCloseMs\(/);
+    expect(assistant).not.toMatch(/\}, ms\);/);
   });
 });
 

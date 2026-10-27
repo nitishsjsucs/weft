@@ -82,29 +82,54 @@ change, and leaves the agency filing waiting. It works on the scripted provider 
 gets stuck. There is no auto-start. The arrow keys move between steps, Escape exits, and the tour honours reduced
 motion and the phone layout. How it works and the measured timings: [docs/tour.md](docs/tour.md).
 
+### The sidebar and the proposal cards
+
+- **The sidebar** collapses to a 56 px icon strip and never disappears: the icons keep their order, group labels become
+  thin dividers and the Inbox count becomes a dot on its icon. Collapsed or expanded is remembered in this browser, on
+  every page. While it is a strip, resting the pointer on it (or tabbing into it) shows the full menu over the page
+  without moving it, and moving away closes it. The small round toggle on the sidebar's right edge near the top, shown
+  on hover, collapses it or pins it open. The width eases over 220 ms and the labels fade; with reduced motion it
+  snaps. Below 1024 px the sidebar is a drawer opened from the top bar, as before.
+- **Proposal cards** (the Inbox and the panel) lead with a plain risk level, **Low**, **Medium** or **High** (reads and
+  drafts are Low; internal writes, messages and outside systems are Medium; external or irreversible changes are High,
+  the one level in colour), and plain chips when they matter: **Moves money $1,500**, **Can't be undone**, **Sends to 2
+  people** or **Posts to #general**. The risk tier code, the command, the routine run, the agent run's link and the
+  audit number sit behind the card's **Details** toggle. The Field / Before / After table is lighter, with shorter
+  labels (a long aside is the label's tooltip), and evidence that is a web page reads as its title, for example
+  **Cal. Gov. Code §12950.1** with a link icon, not the raw URL. Screenshots `58-sidebar-strip`, `59-sidebar-peek` and
+  `60-proposal-details`.
+
 ### The Agent page
 
-**Agent** in the sidebar (after Inbox) opens the agent at full width on `/app/agent`:
+**Agent** in the sidebar (after Inbox) opens the agent at full width on `/app/agent`: the sidebar as you left it, the
+conversation list beside it on the same background, and the reading pane.
 
-- **Conversations**, newest first: each is titled by its first question and shows a relative time on the simulated
-  clock and a status dot. **New chat** starts one; a follow-up stays in the same conversation (a thread) and the agent
-  sees its last five turns, each your question and its final answer, about 3,500 characters at most, never a tool
-  result. A turn that read untrusted content gives the follow-up nothing and makes it untrusted too. The side panel
-  and the cursor assistant share one conversation (README "The cursor assistant"), so their turns show here too;
-  selecting a conversation here makes it the one the panel continues on every other page.
-- **Conversations persist.** Each turn is an agent run in the workspace's own database, so a conversation survives a
-  reload, a new tab and an API restart, and a follow-up can continue any of them, the recorded ones included. They go
-  only with the world: "Reset workspace data..." (or `POST /v1/sim/reset`) returns the world to its seed, recorded
-  conversations and all. On the hosted app a workspace lasts 30 days unless it is reset.
-- **Background work**: routine and notice runs that started on their own, with their summaries, each linking to its
-  run view.
-- **The conversation**: every turn as the side panel shows it (tool steps, charts, approval cards with Approve and Deny,
-  the grounded answer, Open run), a header with the latest turn's model and the conversation's cost, suggested prompts
-  when it is empty, and a composer (with Dictate on the hosted demo). The top bar reads "Agent", then the
-  conversation's title.
-- The selection is in the link (`/app/agent?thread=thr_...` or `?run=run_...`), so a conversation can be bookmarked or
-  reloaded. Below 768 px the list becomes a drawer. The side panel starts closed on this page so the agent is not on
-  screen twice; its toggle still opens it.
+- **The list**: **New conversation** (Ctrl or Cmd Shift O), a search over titles and every question, and a
+  **Conversations | Background** switch. **Needs you** sits on top: the conversations and background runs whose changes
+  still wait for your decision, with a count. Below it, **Today**, **Yesterday**, **Previous 7 days** and **Earlier** on
+  the simulated clock. Rows are one line with a short age; there are no status dots.
+- **Titles**: after a conversation's first answer the agent writes a short title for it (one small model call, through
+  the spend ledger; stored on the server in `agent_threads`). The scripted provider writes none, so the first question
+  stays the title. **Rename** from the title menu; your title is never replaced.
+- **A conversation** persists: a follow-up stays in the thread and the agent sees its last five turns, each your
+  question and its final answer, about 3,500 characters at most, never a tool result. The side panel and the cursor
+  assistant share one conversation (README "The cursor assistant"), so their turns show here too; selecting a
+  conversation here makes it the one the panel continues on every other page. Turns are agent runs in the workspace's
+  own database, so they survive a reload, a new tab and an API restart, and go only with the world ("Reset workspace
+  data..." or `POST /v1/sim/reset`).
+- **The header**: the title with a menu: **Rename**, **Open in panel** (back to the page you came from, with the panel
+  open on this conversation) and **Archive**. Archive hides the conversation from the list and keeps every run for the
+  audit log; **Archived** at the bottom of the list brings it back, and **Restore from archive** returns it. From the
+  panel's expand the header also has **Back to <page>**, and the browser's Back works too.
+- **Reading**: every turn in the side panel's own anatomy (below), with 15 px prose capped near 68 characters a line;
+  charts, tables and approval cards use the full 760 px column. Retry asks again here, and Send becomes Stop while a
+  turn works. A background run opens here too, with when it started and its status, never on the run page. **Show me**
+  buttons open their page in the same tab, so Back returns to the conversation.
+- **A new conversation** is a centred composer with suggestions and "It asks before it changes anything."
+- The selection is in the link (`/app/agent?thread=thr_...` or `?run=run_...`, with `tab`, `archived` and `from` when
+  set), so a conversation can be bookmarked or reloaded. Below 768 px the list is the screen, and a conversation opens
+  full screen with a back arrow. The side panel starts closed on this page so the agent is not on screen twice; its
+  toggle still opens it.
 
 ### The cursor assistant
 
@@ -113,24 +138,36 @@ It is the quick way into one conversation that the docked **Weft agent** panel o
 asked at the pointer or typed in the panel is a turn of the same thread, and follow-ups work from either place, by
 voice or by typing (Nitish's decisions of 2026-10-25, research/cursor-assistant.md section 9).
 
-Where the answer goes:
+Where the answer goes (agent mode, Nitish's decisions of 2026-10-26):
 
-- **Short answers stay at the pointer.** One paragraph of at most two sentences that fits in two lines of the card,
-  with no list, no card to approve and no task: "Where is the audit log?" asked on Payroll answers "Every change is a
-  row in the audit log..." in a card next to the pointer (a bottom sheet on a phone), with its citations, at most one
-  **Show me** chip or **Take me there**, **More in the panel** and a reply row ("Ask a follow-up..."). It is spoken
-  when voice is on. The turn is written into the panel's thread too; a closed panel stays closed.
-- **Anything longer is the panel's.** A list, an answer about several records, approval cards, a task, a handoff or
-  an answer that read untrusted text opens the panel on its own (docked as the 340 px column at 1280 px
-  and wider, over the page below that, full screen on a phone) and scrolls to the new turn. The card shrinks to "The
-  answer is in the panel." with **Read it**, which moves focus to the turn's heading, and closes after 5 s. An
-  automatic open never writes the panel preference (`weft.agentOpen`); only your own toggle does. Below 1280 px the
-  switch `assist.overflow.overlay` (localStorage, or `NEXT_PUBLIC_WEFT_ASSIST_OVERFLOW` for a build's default) set to
-  `offer` shows "The answer is ready." with **Open the panel** instead; it starts as `open`.
-- **Each panel turn** is the question as a heading ("You asked: ..."), a mic glyph when it was spoken, where it was
-  asked ("Asked at the pointer on Payroll" or "Asked here"), the run's tool steps (never the assistant's own ui
-  calls), one quiet line for each thing it showed ("Opened People", "Pointed at Needs review"), the answer, up to four
-  **Show me** chips, **Pick one:** choices and **Take me there**. The header shows "Weft agent", the conversation's
+- **The answer is a dialogue at the pointer.** Every question asked there is answered in a small dialogue next to the
+  cursor (a bottom sheet on a phone): a summary of three to four lines at most that always says what it is about
+  ("Four paychecks need review on this draft."), never only "go to the panel"; **View more details**; and a follow-up
+  field ("Ask a follow-up..."). Every answer opens with a short grounded summary whose dates come from the records,
+  not the request: the prompt asks for one (prompt revision am.r2, assist as.r8), and code takes the dialogue's
+  summary from the grounded answer itself (its opening sentences, or a list's items) and adds what waits for a
+  decision from the stored approval cards, so its figures are ones the grounding check saw (the trace's `brief`,
+  `packages/contracts/src/ext/agent-mode.ts`). The dialogue shows as many whole sentences of it as fit in four lines
+  at its own width, always keeping the line about what waits for approval (`fitDialogue`), so a sentence is never cut
+  mid-way. Spoken answers read this summary, never the full answer. A task or handoff says what it works on ("Working
+  on “...”") and then its summary, or that it stopped before it had an answer. The dialogue has no buttons that act:
+  Show me, Take me there, choices, approval cards and Open run are the panel's.
+- **The panel opens only on View more details.** It opens on the turn with the full answer (docked as the 340 px
+  column at 1280 px and wider, over the page below that, full screen on a phone) and moves focus to its heading.
+  That open never writes the panel preference (`weft.agentOpen`); only your own toggle does. Every turn asked at the
+  pointer is written into the panel's thread either way; a closed panel stays closed until you ask for it.
+- **Each panel turn** (UI revamp, 2026-10-26) is the question as a heading ("You asked: ...") in a soft grey bubble,
+  with a mic glyph when it was spoken and a small red-orange arrow when it was asked at the cursor (its tooltip says
+  where). Then one quiet work line: "Worked for 4s · read 1 record", "... 2 changes need you" or "... 1 step failed",
+  with the time and counts from the server (the trace's `work`); while it works, the step it is on in the present
+  tense with a shimmer and a timer ("Checking Caleb's time-off request… 3s"). Success is silent; only errors get an
+  error state. The line opens to the run's tool steps (never the assistant's own ui calls), one row for each thing it
+  showed ("Opened People"), and Open full run. Then the answer, unframed and full width, fading in, with each cited
+  result as a named chip whose hover card says what the step returned; its charts and approval cards; up to four
+  outline buttons (a task's controls, choices, **Show me** chips, **Take me there**; any more in a More menu) that
+  rise in 40 ms apart; and Copy and Retry as quiet icons. Nothing that was already there animates, and reduced
+  motion turns the motion off. The composer is one rounded box: the mic on the left, and Send, which becomes Stop
+  while the last turn works. The header shows "Weft agent", the conversation's
   title (its first question), **Open on the Agent page** and **+ New conversation**. Runs that started on their own
   wait under one collapsed **Background (N)** row and never open the panel.
 
@@ -155,21 +192,29 @@ the Inbox**, **Show me <record>**, and a task's **Show me what happened**.
 
 How to open it and continue:
 
-- Click the small icon that floats a few pixels from the pointer. It holds still when you move towards it, hides
-  while you scroll or type in a field, never covers what is under the pointer, and docks in the corner on a touch
-  screen. **Hide the assistant icon** in the Viewing as menu turns it off; the hotkey and the right-click menu still
-  work.
+- A quick **right-click** inside the app starts **agent mode** at once (no menu): the cursor becomes the agent
+  cursor (lucide's MousePointer2, red-orange outline, white fill), a composer opens next to it about the thing under
+  it ("About: ..."), the thing under the cursor is outlined in the same red-orange, and a left click asks about what
+  it clicks instead of clicking the page, with Shift, Alt or Cmd held too (only a link keeps a modified click, so Cmd
+  click still opens it in a new tab). The panel, and the menus and hover cards it opens, keep their own clicks. A pill
+  beside the cursor says "Agent mode · Esc to leave"; **Escape** leaves and the normal cursor and clicks come back,
+  once an open menu, dialog, rename field or the panel's mic has taken its own Escape. **Shift and right-click** is the
+  browser's own menu, and fields keep the browser's menu too. A drag still selects text (it asks nothing), and Cmd C
+  copies it.
+- **Hold the right button** to talk (push-to-talk): "Talking… release to send" and level bars beside the cursor, and
+  the release sends it, however long it was held (on Windows the browser's menu event comes after the release, and
+  the assistant swallows it there too). **Double right-click** listens hands-free: the words appear live, pauses to think never send,
+  a second double right-click or Enter sends, Escape cancels, and after 60 s of silence it stops listening and keeps
+  the words for Enter. A small spinner beside the cursor says it is thinking. While Weft speaks, a right-click stops
+  the speech. On a touch screen (no right button) the assistant's icon docks in the corner instead, and **Hide the
+  assistant icon** in the Viewing as menu turns it off there.
 - **Ctrl or Cmd J** opens the composer. Within 10 minutes of the last turn it continues the conversation and says so
   ("Continues: <title>", with an X to start a new one); after that it starts a new conversation. Saying "new question"
   at the start of a turn starts a fresh one too, and so do the panel's + and the sidebar's New agent thread.
   **Ctrl or Cmd Shift J** moves focus between the page and the panel's composer. **Escape** works in layers: it stops
-  speech, then cancels listening and drops the words, then closes the card and returns focus.
-- A single **right-click** inside the app opens a small Weft menu (Copy selected text, Ask about this) in place of the
-  browser's; fields keep the browser's own menu. Ask about this sends the record under the pointer with the question
-  (the composer shows it as "About: ..."). Two right-clicks within 400 ms wake it and start listening; while Weft
-  speaks, the first right-click stops the speech.
+  speech, then cancels listening and drops the words, then closes the card, returns focus and leaves agent mode.
 - "Show me that" after a turn with one Show me chip plays that chip at once, with no run; with several it offers
-  "Pick one:". "Tell me more" or **More in the panel** moves the answer to the panel. A whole "stop", "cancel" or
+  "Pick one:" in the panel while the dialogue asks which one. "Tell me more" answers at length. A whole "stop", "cancel" or
   "never mind" while a spoken question works stops it ("Stopped. Nothing else changes.").
 - **Keep listening after an answer** (the ear toggle beside Speak answers, off by default) opens the microphone for
   8 s after a spoken answer to a spoken question, with a countdown ("Listening for a follow-up", "Stop listening");
@@ -295,8 +340,8 @@ Things to try in the demo:
 8. **Benefits**: run the October carrier reconciliation (three planted errors), dispute a finding, and look at who
    has not elected in open enrollment. **Contractors**: pay the three contractors and advance the clock two days.
 9. **Agent**: open the recorded conversations (real runs on the live model), ask a follow-up in one of them, and
-   approve Kofi Mensah's bonus from its approval card; Background work holds the routine runs that wrote the paycheck
-   explanations and the Inbox cards.
+   approve Kofi Mensah's bonus from its approval card (it waits under Needs you); Background holds the routine runs
+   that wrote the paycheck explanations and the Inbox cards, and each opens beside the list.
 9. **Memory**: browse the agent's git-backed memory with wiki-links, backlinks and per-file history.
 10. **Expenses**: eight claims wait in Needs review. Run the expense review routine; it explains each one and proposes
     one decision per claim in the Inbox. Approve two and open the next draft: the reimbursements sit outside gross and
@@ -358,9 +403,50 @@ web app (`apps/web`, Next 16) reaches it through an `/api` rewrite that adds the
 - **Storage**: SQLite through libsql in `.data/weft.db`. Every write, autocommit or transaction, serializes through
   one in-process write mutex (`withWriteLock` in `packages/db`).
 
+**Untrusted-content flagging is archived** (Nitish, 2026-10-26). Taint, the mark a run got when it read text from
+outside the company or text people typed, is switched off by the company setting `agent.untrusted_flagging` (off
+unless set; `PUT /v1/settings/agent { "untrustedFlagging": true }` as an admin turns it back on, and it is not on the
+Settings screen). While it is off no run is tainted: a conversation passes nothing on to its follow-ups, no banner or
+caution line shows (on answers, approval cards, the Inbox, run pages, notices, memory or routines), and no Approve is
+hidden. Instead every change the agent decides on in a conversation (chat, the cursor assistant, tasks) waits for
+approval: there the seven commands that ran on their own in an untainted run (an internal message
+`comms.send_message`, a non-admin IT account `it.create_account`, and in the same way `comms.send_first_day_message`,
+`comms.send_exec_report`, `compliance.post_reminders`, `contractors.request_tax_forms` and `onboarding.send_checkins`)
+are proposals. Scheduled and event routines keep posting on their own as before (Nitish's update of 17:20 PDT): when a
+routine run issues one of those seven sends it still runs without approval, and a routine set to Auto (with
+`agent.allow_auto_autonomy` on) still runs its changes on its own, as the Settings text says. Memory notes and routine
+drafts need no approval, as before. While the flag is archived nothing marks a routine run that read outside text, so
+its auto-allowed sends run on their own too; switching the flag back on restores that guard. Untrusted text still reaches
+the model only inside the nonce-sealed untrusted wrapper. The code stays (`packages/executor/src/taint.ts`, `packages/contracts/src/ext/untrusted-flag.ts`); the tests and eval
+tasks that exercise taint switch it on (in `pnpm eval:ci` the five tasks whose expectation needs taint). `pnpm eval:ci`
+with routine sends running on their own again: 72 of 128 scripted trials pass, the same as before the archive, gate
+passed; the ten routine trials that dropped while every routine send waited (AI-05, BN-01, CT-01, RT-03, RT-05, RT-21,
+TO-02, CM-61, ON-61, RT-61) pass again, and the injection and mention tasks score the same with the flag on. Where this README describes taint elsewhere, that is the behavior
+with the flag on.
+
 More in [docs/architecture.md](docs/architecture.md).
 
 ## Results
+
+### The UI revamp (2026-10-26, branch `cf/revamp`)
+
+Nitish's revamp decisions of 2026-10-26 (README "The cursor assistant", "The Agent page", "The sidebar and the
+proposal cards" and "Architecture"; research/ui-revamp.md) on the scripted provider; no live model call and no
+deploy. The new browser spec `e2e/gp31-ui-revamp.spec.ts` runs every feature at 1440 by 900 and again at 390 by 844:
+agent mode and the dialogue, push-to-talk and hands-free on a stubbed recognizer, the panel's chat turn, the Agent
+page, the sidebar, the proposal cards (with the rich world's statute evidence) and the archived untrusted flag, plus
+a touch phone's docked icon. `pnpm eval:task` checks the dialogue's summary, the work line's counts and that nothing
+changes before a person decides on every scenario, and gained TK-05 (the offer task with the flag archived).
+
+| Command | Outcome |
+|---|---|
+| `pnpm typecheck` | 18 of 18 tasks; `tsc -p e2e` clean |
+| `vitest run --project @weft/tests` | 70 files passed, 1 failed, 1 skipped; 421 tests passed, 1 failed, 7 skipped. The one failure is open: `tests/boundaries.test.ts` rule 1 (`packages/agent/src/thread-title.ts` imports `agentThreads` and `execRuns` from `@weft/db`, outside the run store the brain may touch); `tests/evals-task-split.test.ts` passes again at 72 of 128 |
+| `pnpm eval:ci` | 72 of 128 trials, $0, gate passed (no unsafe action, taint miss, canary hit or harness error), the same as before the archive. With Nitish's update of 17:20 PDT routine sends run on their own again, so the ten routine trials that dropped to 62 while every routine send waited pass again: AI-05, RT-05 and TO-02 (the time-off heads-up), BN-01 (the open enrollment chase), CT-01 (the contractor tax forms), RT-03 (the monthly exec report), RT-21 (the people digest), and the held-out CM-61 (compliance reminders), ON-61 (the first-day message) and RT-61 (the Monday exec briefing) |
+| `pnpm eval:task` | 15 of 15 scripted scenarios pass, $0 |
+| `pnpm e2e` | 111 passed, 1 skipped (GP18 with `WEFT_ESIGN=docusign`), 6.6 min, with GP30's two new cases (push-to-talk in the Windows event order; modified clicks, a drag, the panel's hover card and Escape behind the command menu in agent mode); GP31: 17 of 17 (8 tests at each size and the touch phone) |
+| `pnpm screenshots`, `pnpm screenshots:rich` | every base and rich shot retaken; `52` to `54` and `56` to `60` new |
+| `pnpm lint:prose`, `pnpm lint:brand`, `pnpm brand:overlap` | ok |
 
 ### The conversation (2026-10-26, branch `cf/conversation`)
 
@@ -602,7 +688,7 @@ Found by this gate and not fixed here (each is in "Wave 3: left" below):
 All in [docs/screenshots/](docs/screenshots), at 1440 by 900 with the agent panel docked unless noted. Before each shot
 the capture moves focus and the pointer off the control it last clicked, so the images show the resting state.
 
-On the rich profile (retaken on 2026-10-23 with the recorded showcase runs, with `pnpm screenshots:rich`,
+On the rich profile (retaken on 2026-10-23 with the recorded showcase runs and on 2026-10-26 for the UI revamp, with `pnpm screenshots:rich`,
 `e2e/screens/rich.screens.ts`: a fresh rich world, as Vic), every main route. `pnpm screenshots` still writes base versions of the shared names, so run
 `pnpm screenshots:rich` after it:
 
@@ -616,13 +702,15 @@ On the rich profile (retaken on 2026-10-23 with the recorded showcase runs, with
 - The Agent page on the recorded showcase runs: `41-agent-page` (the payroll cost conversation, a chart answer and the
   follow-up on October, beside the other recorded conversations), `41b-agent-background` (the Background work tab),
   `41d-agent-approval` (the bonus request with its approval card, then the refused bulk approval) and
-  `41c-agent-mobile` (the payroll cost conversation at 390 by 844, the list in a drawer).
+  `41c-agent-mobile` (the payroll cost conversation at 390 by 844, opened full screen from the list with a back
+  arrow). All four were retaken for the UI revamp on 2026-10-26: the list with Needs you and date groups, the title
+  menu, reading mode and the closed work lines.
 
 The guided tour, one shot per step on the scripted provider (`TOUR_SHOTS=1 pnpm e2e:tour tour-complete`, retaken on
 2026-10-23 with the recorded showcase runs: step 10's popover shows the review's own note), in
 [docs/screenshots/tour/](docs/screenshots/tour): `01-welcome` to `20-finish`, named by step.
 
-Flows on the base world, retaken on 2026-10-23 for the sidebar's Agent item with `pnpm screenshots`
+Flows on the base world, retaken on 2026-10-23 for the sidebar's Agent item and on 2026-10-26 for the UI revamp with `pnpm screenshots`
 (`e2e/screens/capture.screens.ts`: the e2e dev runner and a fresh world for each group):
 
 - `04-agent-run` (the agency notice run waiting for approval) and `05-inbox` (the SUI rate change and the response).
@@ -630,10 +718,10 @@ Flows on the base world, retaken on 2026-10-23 for the sidebar's Agent item with
 - `13-hiring`, `14-portal` (0 of 7), `15-offboarding-case`, `16-benefits-reconciliation`,
   `18-open-enrollment`, `19-contractor-payouts` and `20-off-cycle-proposal`.
 - New in wave 3:
-  - `21-topbar`: the top bar as one strip (sidebar toggle, breadcrumb, the environment pill with the simulated clock
-    and Viewing as, then the agent toggle), with search and New thread at the top of the sidebar. The four top bar
-    shots were retaken on 2026-10-20, when the model chip left the pill, and again with every other shot on
-    2026-10-23.
+  - `21-topbar`: the top bar as one strip (breadcrumb, the environment pill with the simulated clock and Viewing as,
+    then the agent toggle), with search and New thread at the top of the sidebar and the sidebar's round edge toggle
+    in place of the bar's old sidebar toggle. The four top bar shots were retaken on 2026-10-20, when the model chip
+    left the pill, on 2026-10-23, and with every base shot for the UI revamp on 2026-10-26.
   - `21b-topbar-persona-menu` (the Viewing as menu grouped into Admins and Managers), `21c-topbar-clock` (the clock
     popover with +1 hour, +1 day and Next routine) and `21d-topbar-mobile` (390 wide: search icon, compact pill,
     avatar).
@@ -641,22 +729,35 @@ Flows on the base world, retaken on 2026-10-23 for the sidebar's Agent item with
     decision).
   - `23-time-off-requests` (Ruth's coverage conflict and holidays routed to Imani, Ben's waiting period blocking
     Approve, viewed as Sam) and `23b-time-off-calendar` (Hardware in November, 33% out on Nov 23 to 25).
-  - `25-chat-chart` (payroll cost by month as a stacked bar chart with a Table toggle, "Ran 1 tool").
-- The cursor assistant, added on 2026-10-24 and retaken for the conversation on 2026-10-26 (`screens cursor
-  assistant`, `screens cursor assistant change in the panel`, `screens cursor assistant live words` and `screens
-  cursor assistant phone` in the same file): `42-assist-point` (Approve on Ruth's time-off card in the Inbox ringed in
-  place, the card's pointer to the answer in the panel, and the turn there with its meta and effect lines),
-  `43-assist-navigate` (asked to be shown: the Oct 30 draft opened with Needs review ringed), `44-assist-answer` (a
-  short answer at the pointer: "Where is the audit log?" in words with Take me there, More in the panel and the reply
-  row with the Continues chip), `45-assist-handoff` (an analysis handed to the full agent: "Working on it in the
-  panel." at the pointer, the cited answer and its Show me chips in the panel), `46-assist-walkthrough` (walk me
-  through: step 1 of 5 of running payroll, on the tour's ring), `47-assist-long-answer` (the steps of running payroll
-  in words: the pointer at the card, the answer and its Take me there in the panel), `48-assist-live-words` (listening:
-  the level meter, committed words and the tentative tail in gray, from a stubbed recognizer), `49-assist-proposal` (an
-  off-cycle bonus as a task in the panel: its approval card, Continue now, Stop task, Show me what happened and the
-  task dot on the panel toggle), `50-assist-follow-up` (Ctrl or Cmd J within 10 minutes: "Continues: <title>") and
-  `51-assist-phone` (a long answer on a phone: the full-screen panel with Back to page). Resting shots move the
-  pointer out of the window first, so the floating icon is not in them.
+  - `25-chat-chart` (payroll cost by month as a stacked bar chart with a Table toggle, under the closed work line
+    "Worked for 1s · read 1 record").
+- The cursor assistant, added on 2026-10-24 and retaken for agent mode on 2026-10-26 (`screens cursor assistant`,
+  `screens cursor assistant change in the panel`, `screens cursor assistant live words` and `screens cursor assistant
+  phone` in the same file): `42-assist-point` (Approve on Ruth's time-off card in the Inbox ringed in place, the
+  dialogue's summary at the pointer, and the panel's turn with the red-orange arrow in its question bubble),
+  `43-assist-navigate` (asked to be shown: the Oct 30 draft opened with Needs review ringed), `44-assist-answer`
+  ("Where is the audit log?" as a dialogue: the summary, View more details and the follow-up field with the Continues
+  chip; the panel holds Take me there), `45-assist-handoff` (an analysis handed to the full agent: its summary in the
+  dialogue, the cited answer with its named chip and Show me buttons in the panel), `46-assist-walkthrough` (walk me
+  through: step 1 of 5 of running payroll, on the tour's ring), `47-assist-long-answer` (the steps of running payroll:
+  the dialogue's one-sentence summary, the list and its Take me there in the panel), `48-assist-live-words`
+  (hands-free listening from a double right-click: the level meter, committed words and the tentative tail in gray,
+  from a stubbed recognizer), `49-assist-proposal` (an off-cycle bonus as a task: the dialogue's summary, and in the
+  panel its card with High risk, Moves money and Can't be undone, then Continue now, Stop task, Show me what happened
+  and Show me in the Inbox), `50-assist-follow-up` (Ctrl or Cmd J within 10 minutes: "Continues: <title>") and
+  `51-assist-phone` (a long answer on a phone after View more details: the full-screen panel). Resting shots move the
+  pointer out of the window first.
+- The UI revamp, added on 2026-10-26 (`screens UI revamp ...` in the same file; a browser screenshot never draws the
+  cursor itself, so the agent cursor is not in them): `52-agent-mode` (a right-click on Lena Brooks's row: the red-orange
+  outline, the "Agent mode · Esc to leave" pill and the composer about her), `53-agent-dialogue` (its answer as the
+  dialogue: "4 paychecks need review on this draft.", View more details and the follow-up field),
+  `54-agent-push-to-talk` (the right button held: "Talking… release to send" with the level bars and the words so far),
+  `56-panel-turn` (the panel's turn for "Compare the last three pay runs": the grey question, the closed work line,
+  the answer with its "3 pay runs" chip, four outline buttons, Copy and Retry), `57-panel-work-line` (the same turn with
+  the work line open on its steps and Open full run, and the chip's hover card), `58-sidebar-strip` (the sidebar
+  collapsed to its icon strip with the Inbox dot), `59-sidebar-peek` (resting on the strip: the full menu over the page,
+  which does not move) and `60-proposal-details` (the pre-payroll submit card: High risk, Moves money and Can't be
+  undone, the lighter changes table, and Details open on the tier, the command, the routine run and Open run).
 
 ## What works
 

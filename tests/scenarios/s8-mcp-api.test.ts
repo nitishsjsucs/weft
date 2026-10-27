@@ -15,7 +15,8 @@ let weft: TestWeft;
 let client: InstanceType<typeof Client>;
 let mcpKey: string;
 beforeEach(async () => {
-  weft = await fixtureWeft(await createTestWeft({ seed: false }));
+  // Untrusted-content flagging is archived (off by default); this pins MCP runs starting tainted with it on.
+  weft = await fixtureWeft(await createTestWeft({ seed: false, untrustedFlagging: true }));
   mcpKey = readFileSync(join(weft.dataDir, "demo-mcp-key.txt"), "utf8").trim();
   const server = createMcpServer({ apiUrl: "http://127.0.0.1:4070", apiKey: mcpKey }, (u, i) => Promise.resolve(weft.app.request(u, i)));
   const [ct, st] = InMemoryTransport.createLinkedPair();
@@ -90,7 +91,7 @@ describe("S8 MCP stdio and REST API with scoped keys", () => {
 const REAL = coreCommands.some((c) => (c.name as string) === "sim.deliver_notice") && coreCommands.some((c) => (c.name as string) === "tax.update_rate");
 describe.runIf(REAL)("S8 on the real T2 commands", () => {
   it("tax__update_rate over MCP is a proposal; Theo approves and rolls back in the UI; the rate is restored", async () => {
-    const real = await createTestWeft();
+    const real = await createTestWeft({ untrustedFlagging: true });
     let mcp: InstanceType<typeof Client> | null = null;
     try {
       const key = readFileSync(join(real.dataDir, "demo-mcp-key.txt"), "utf8").trim();

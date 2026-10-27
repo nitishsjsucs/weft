@@ -8,8 +8,10 @@ import { encodings, SqlRepo } from "../src/index";
 
 const worlds: World[] = [];
 afterEach(async () => { for (const w of worlds.splice(0)) await w.close(); });
+// Untrusted-content flagging is archived (off by default, untrusted-flag.test.ts pins that); these tests pin the taint
+// and autoAllow rules it switches, so they turn it on.
 async function world(): Promise<{ w: World; h: RunHandle }> {
-  const w = await makeWorld();
+  const w = await makeWorld({ untrustedFlagging: true });
   worlds.push(w);
   return { w, h: await w.executor.runs.openChatRun(w.ui("usr_dana"), { threadId: null, surface: "human_ui" }) };
 }

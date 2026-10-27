@@ -9,8 +9,10 @@ import { DUPLICATE_PROPOSAL_CODE, isExistingProposalOutcome } from "../../contra
 let w: World;
 let h1: RunHandle;
 let h2: RunHandle;
+// Untrusted-content flagging is archived (off by default, untrusted-flag.test.ts pins that); these tests pin the taint
+// and autoAllow rules it switches, so they turn it on.
 beforeEach(async () => {
-  w = await makeWorld();
+  w = await makeWorld({ untrustedFlagging: true });
   h1 = await w.executor.runs.openChatRun(w.ui("usr_dana"), { threadId: null, surface: "human_ui" });
   h2 = await w.executor.runs.openChatRun(w.ui("usr_dana"), { threadId: null, surface: "human_ui" });
 });

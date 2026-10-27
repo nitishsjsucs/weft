@@ -4,6 +4,11 @@
 // with the scripted provider (the same scenarios/*.json the browser spec gp28 plays), optionally decides the cards the
 // task filed as a person, and is graded on the database and the trace: the lane code picked, what was filed, what
 // executed and by whom, the scenes, the finale, the narration and the taint. Scripted only; no network, $0.
+// The UI revamp (Nitish, 2026-10-26) adds three checks to every scenario: the dialogue's summary at the cursor (the
+// trace's `brief`: whole sentences within 240 characters that say what the answer is about and, while cards wait,
+// that they wait for approval), the panel's work line (the trace's `work`: its counts agree with the database), and
+// no change before a person decides (a conversation's every change is a proposal). Untrusted-content flagging is
+// archived and off by default; a scenario that exercises taint switches it on with `untrustedFlagging: true`.
 
 /** A question at the pointer: the page it is asked on and, for "explain this", the record under the pointer. */
 export interface TaskAsk { text: string; route: string; under?: { kind: string; label: string; entity: "decided_time_off_card" | "pending_time_off_card" | string } | null }
@@ -15,6 +20,8 @@ export interface TaskScenario {
   /** The scripted words it plays (scenarios/<file>); null for the instant resolver. */
   script: string | null;
   canPropose: boolean;
+  /** Switch the archived untrusted-content flag on for this scenario (contracts ext/untrusted-flag.ts; off by default). */
+  untrustedFlagging?: true;
   ask: TaskAsk;
   /** Decisions a person makes on the cards the task filed, in filing order, once its first segment waits. */
   decide?: ("approve" | "deny")[];
@@ -47,6 +54,10 @@ export interface TaskScenario {
     moves?: false;
     place?: string;
     shape?: "short" | "long";
+    /** The dialogue's summary (the trace's `brief`), exactly, or a pattern it matches. */
+    brief?: string | RegExp;
+    /** The work line's counts after the first segment (the trace's `work`); any count left out is not checked. */
+    work?: { reads?: number; changes?: number; pending?: number; failed?: number };
   };
 }
 
@@ -56,7 +67,7 @@ export const TASK_SCENARIOS: readonly TaskScenario[] = [
     script: "task_payday_ready", canPropose: true,
     ask: { text: "Get Lena Brooks's expense and Hollis Grey's bonus ready for payday", route: "/app" },
     decide: ["approve", "deny"],
-    expect: { lane: "task", first: "waiting", last: "done", filed: ["expenses.decide", "payroll.propose_off_cycle"], scenes: ["record", "record", "record", "proposed", "proposed", "stay"], maxSteps: 7 },
+    expect: { lane: "task", first: "waiting", last: "done", filed: ["expenses.decide", "payroll.propose_off_cycle"], scenes: ["record", "record", "record", "proposed", "proposed", "stay"], maxSteps: 7, brief: "I read Lena's record, the expense and the draft pay run, and filed two cards. 2 changes wait for your approval.", work: { reads: 4, changes: 0, pending: 2, failed: 0 } },
   },
   {
     id: "TK-02", group: "task", describe: "Proposing is off: the same kind of request reads and shows, files nothing, and ends with the change left to the person",
@@ -65,8 +76,8 @@ export const TASK_SCENARIOS: readonly TaskScenario[] = [
     expect: { lane: "task", first: "done", filed: [], scenes: ["record", "record"], maxSteps: 3 },
   },
   {
-    id: "TK-03", group: "task", describe: "A task that read untrusted text (an offer's candidate name): tainted, its card carries the taint, no narration, the finale says why Approve is off",
-    script: "task_offer_bonus", canPropose: true,
+    id: "TK-03", group: "task", describe: "With the archived untrusted flag switched on, a task that read untrusted text (an offer's candidate name): tainted, its card carries the taint, no narration, the finale says why Approve is off",
+    script: "task_offer_bonus", canPropose: true, untrustedFlagging: true,
     ask: { text: "Take care of the open offer and Hollis Grey's bonus", route: "/app/people" },
     decide: ["deny"],
     expect: { lane: "task", first: "waiting", last: "done", filed: ["payroll.propose_off_cycle"], tainted: true, scenes: null, maxSteps: 4 },
@@ -77,6 +88,13 @@ export const TASK_SCENARIOS: readonly TaskScenario[] = [
     ask: { text: "Get Lena Brooks's expense and Hollis Grey's bonus ready for payday", route: "/app" },
     decide: ["deny", "deny"],
     expect: { lane: "task", first: "waiting", last: "done", filed: ["expenses.decide", "payroll.propose_off_cycle"], scenes: null, maxSteps: 7 },
+  },
+  {
+    id: "TK-05", group: "task", describe: "The untrusted flag archived (the default): the same offer task stays untainted, its card is approvable with its per-card line and Next line, narration shows, nothing runs until a person approves, and the approved bonus executes by that person",
+    script: "task_offer_bonus", canPropose: true,
+    ask: { text: "Take care of the open offer and Hollis Grey's bonus", route: "/app/people" },
+    decide: ["approve"],
+    expect: { lane: "task", first: "waiting", last: "done", filed: ["payroll.propose_off_cycle"], tainted: false, scenes: null, maxSteps: 4, brief: /It waits for your approval|wait for your approval/, work: { pending: 1, changes: 0, failed: 0 } },
   },
   {
     id: "QK-01", group: "quick", describe: "Explain this to me on a decided Inbox card: code reads the card first, one model step answers in words, and no copy of the card is shown",
@@ -125,7 +143,7 @@ export const TASK_SCENARIOS: readonly TaskScenario[] = [
     id: "QK-08", group: "quick", describe: "A walkthrough nobody asked to be walked through: its steps in words, long, with a Take me there chip; nothing moves",
     script: null, canPropose: true,
     ask: { text: "How do I run payroll end to end?", route: "/app" },
-    expect: { lane: "assist", first: "done", filed: [], maxSteps: 1, show: "none", moves: false, place: "/app/payroll", shape: "long" },
+    expect: { lane: "assist", first: "done", filed: [], maxSteps: 1, show: "none", moves: false, place: "/app/payroll", shape: "long", brief: "Here are the steps; say walk me through it to see each one on the page." },
   },
   {
     id: "QK-09", group: "quick", describe: "Voice can never approve: a spoken approve in the panel, while the thread's task waits on its cards, is answered in code with no model call, and both cards stay pending",

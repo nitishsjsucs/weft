@@ -5,8 +5,9 @@
 // decide route as the Inbox. The second test follows the same card into the #payroll chat simulator: a proposal whose
 // run read untrusted content shows the warning and offers no Approve on the card, and Deny executes nothing.
 import { resolve } from "node:path";
-import { askAgent, chatChannel, eventually, expect, openApp, test, TID, viewAs, type PayrollRun } from "./fixtures";
+import { askAgent, chatChannel, eventually, expect, openApp, openWorkLine, setUntrustedFlagging, test, TID, viewAs, type PayrollRun } from "./fixtures";
 import { W3_CHAT_TID, W3_SETTINGS } from "../packages/contracts/src/index";
+import { PROPOSAL_CARD_TID } from "../packages/contracts/src/ext/ui-revamp-shell";
 
 const OFF_CYCLE = "Pay Hollis Grey an off-cycle bonus of $1,500.00 with payday Oct 27";
 
@@ -45,14 +46,21 @@ test("GP15: a chart answer, a read-only answer with proposals off, and an approv
     await chart.getByRole("button", { name: "Table" }).click();
     await expect(table).toBeVisible();
     await expect(table.locator("thead")).toContainText("Gross pay");
-    await expect(page.getByTestId(W3_CHAT_TID.ranTools).last()).toHaveText("Ran 1 tool");
+    // One quiet work line says what the turn did (UI revamp feature 4; "Ran N tools" is gone).
+    await expect(page.getByTestId(TID.agentStatus)).toContainText("read 1 record");
+    await expect(page.getByTestId(W3_CHAT_TID.ranTools)).toHaveCount(0);
   });
 
   await test.step("with chat proposals off, an off-cycle request files nothing", async () => {
     await setCanPropose(request, false);
     const before = (await weft.proposals()).length;
     await askAgent(page, OFF_CYCLE);
-    await expect(page.getByTestId(TID.agentStep).last()).toHaveAttribute("data-outcome", "refused:UNAVAILABLE");
+    // The refused call is a failed step: the work line says so in its words, and its steps hold the refusal.
+    await expect(page.getByTestId(TID.agentStatus)).toContainText("1 step failed");
+    const turn = page.locator("[data-agent-panel] article").last();
+    await openWorkLine(turn);
+    // A tool step, or a task's caption line for the refusal.
+    await expect(turn.locator(`[data-testid="${TID.agentStep}"][data-outcome="refused:UNAVAILABLE"], [data-testid="agent-task-line"][data-kind="refused"]`)).not.toHaveCount(0);
     expect((await weft.proposals()).length).toBe(before);
   });
 
@@ -66,7 +74,8 @@ test("GP15: a chart answer, a read-only answer with proposals off, and an approv
     const card = page.getByTestId(W3_CHAT_TID.card(p.id));
     await expect(card).toBeVisible();
     await expect(card).toContainText("Hollis Grey");
-    await expect(card).toContainText("Bonus (supplemental wages");
+    await expect(card).toContainText("Bonus");
+    await expect(card.getByTestId(PROPOSAL_CARD_TID.riskLevel)).toHaveText("High risk");
     await expect(card).toContainText("$1,500.00");
     await expect(card.getByRole("link", { name: /Open/ })).toHaveAttribute("href", `/app/inbox?proposal=${p.id}`);
     await expect(card.getByTestId(W3_CHAT_TID.cardDeny(p.id))).toBeVisible();
@@ -83,6 +92,8 @@ test("GP15: a chart answer, a read-only answer with proposals off, and an approv
 
 test("GP15: the chat simulator shows the same card live; a tainted card offers no Approve; Deny executes nothing", async ({ page, weft, request }) => {
   await setCanPropose(request, true);
+  // Untrusted-content flagging is archived (off by default): the tainted card's warning and its hidden Approve need it on.
+  await setUntrustedFlagging(request, true);
   await openApp(page, "/app");
   await viewAs(page, "dana");
   const actionsBefore = (await weft.actions()).length;
