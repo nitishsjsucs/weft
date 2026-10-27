@@ -227,7 +227,7 @@ How to open it and continue:
   "never mind" while a spoken question works stops it ("Stopped. Nothing else changes.").
 - **Keep listening after an answer** (the ear toggle beside Speak answers, off by default) opens the microphone for
   8 s after a spoken answer to a spoken question, with a countdown ("Listening for a follow-up", "Stop listening");
-  silence closes it and stops the microphone.
+  silence closes it and stops the microphone, and once you speak the words wait for you to send them.
 
 Nothing it can call approves, submits, saves, deletes, sends or runs anything: there is no such intent in the
 manifest, the executor refuses any control whose label, test id or anchor reads as a change, and the browser checks
@@ -264,9 +264,9 @@ Voice:
 
 - **In.** Live captions in the browser, in every browser and on both apps: Moonshine and Silero VAD v5 run in a
   worker on the onnxruntime-web the app already ships, so audio stays on the device and nothing is spent. Words
-  appear while you speak (committed words in the text colour, a tentative tail in gray), and the turn ends after
-  900 ms of silence (1.5 s after a trailing "and" or "so"), 30 s at most; clicking or typing in the words stops the
-  send so you can edit. The models download once, on the first voice use and never on page load, from Hugging Face at
+  appear while you speak (committed words in the text colour, a tentative tail in gray). A pause never ends the turn
+  (Nitish, 2026-10-27): you send with Send, Enter or the mic again, a minute of quiet stops listening and keeps the
+  words for Enter, and clicking or typing in the words stops listening so you can edit. The models download once, on the first voice use and never on page load, from Hugging Face at
   pinned revisions with each file's size and sha256 checked, then stay in Cache Storage: moonshine-tiny (encoder fp32,
   merged decoder int8, on WASM; 57.2 MB with the tokenizer and VAD) first, then moonshine-base in the background
   (decoder q4 on WebGPU, or int8 on WASM), swapped in between turns when a 3 s speed probe passes (base 250 ms or
@@ -274,7 +274,8 @@ Voice:
   ready (N%)." while the first download lasts. Hosted, the export's capture worklet turns on the `asr` CSP flag (the
   Hugging Face hosts in `connect-src`, `'wasm-unsafe-eval'`). `NEXT_PUBLIC_WEFT_LIVE_CAPTIONS=0` turns live captions
   off in a build. Until the model is cached, the browser's live speech recognition is the stopgap where it exists and
-  works (Chrome, Edge, Safari; continuous, with Weft's own silence end of turn). Where it does not (no speech
+  works (Chrome, Edge, Safari; continuous, and started again with the words kept when the browser ends its session
+  on its own). Where it does not (no speech
   recognition at all, or a Chromium build without Google's speech service, such as Helium, whose recognition fails
   with `network`; also `service-not-allowed` and `language-not-supported`), and whenever live captions cannot load or
   are too slow, a clip of at most 15 s locally (30 s hosted) is recorded as 16 kHz mono WAV and sent to the dictation
