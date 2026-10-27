@@ -29,6 +29,7 @@
 
   /* app shell */
   --app-sidebar-bg: #fafafa; --app-sidebar-w: 244px; --app-header-h: 48px; --app-agent-w: 340px;
+  --app-sidebar-strip-w: 56px; /* the sidebar collapsed to its icon strip (UI revamp feature 3) */
   --app-border: #e5e5e5; --app-item-active: #efefef;
   /* app top bar (wave 3, research/wave3/topbar-design.md 5.2) */
   --tb-h: 48px; --tb-pad-x: 12px; --tb-gap: 8px;
@@ -39,6 +40,10 @@
   --status-live: var(--green-9); --status-local: var(--blue-9); --status-off: var(--red-9);
   --demo-bg: var(--amber-3); --demo-fg: var(--amber-11);
   --page-w-default: 1100px; --page-w-wide: 1280px; --page-w-narrow: 760px;
+
+  /* agent (UI revamp, Nitish 2026-10-26): the red-orange of agent mode. The agent cursor's stroke, the outline on the
+     thing under it and the agent-mode cues use it, and nothing else does (never a status or risk colour). */
+  --agent: #e54d2e; --agent-fg: #ffffff; --agent-ring: 0 0 0 2px var(--agent);
 
   /* type */
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
@@ -72,6 +77,34 @@
   --ease-menu: cubic-bezier(.22,1,.36,1);
   --ease-default: cubic-bezier(.4,0,.2,1);
   --dur-press: 100ms; --dur-fast: 150ms; --dur-menu: 350ms; --dur-pop: 250ms;
+
+  /* motion for the chat, the panel and the sidebar (UI revamp 2026-10-26; values from Emil Kowalski's guidance in
+     .scratch/design/chat-research.json). Mirrored in motion.ts. Rules: never ease-in on UI; UI motion stays under
+     300ms; name the properties in a transition (never `all`); animate transform and opacity only, the collapsible's
+     height being the one exception; history never animates. Reduced motion zeroes every value below. */
+  --ease-out: cubic-bezier(.23,1,.32,1);     /* anything entering or leaving */
+  --ease-in-out: cubic-bezier(.77,0,.175,1); /* something that moves or morphs while on screen */
+  --ease-drawer: cubic-bezier(.32,.72,0,1);  /* sheets and drawers */
+  --dur-tooltip: 125ms;                      /* tooltip in (only after the first delay; neighbours open instantly) */
+  --dur-popover: 160ms; --dur-popover-out: 110ms; /* popovers, menus and hover cards: exit faster than enter */
+  --dur-answer: 150ms;                       /* an answer fades in */
+  --dur-swap: 150ms;                         /* a label crossfade (the work line's step title) */
+  --dur-enter: 200ms;                        /* a new message, a card, the action buttons under an answer */
+  --dur-collapse-open: 200ms; --dur-collapse-close: 150ms; /* the work line opening to its steps */
+  --dur-sidebar: 220ms;                      /* the main sidebar's width */
+  --dur-drawer: 320ms; --dur-drawer-out: 200ms;
+  --stagger: 40ms;                           /* between action buttons */
+  --rise: 4px; --rise-message: 6px;          /* how far an action button or a new message rises as it fades in */
+  --press-scale: .97;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* 0.01ms rather than 0 so animationend still fires (Radix waits for it before unmounting a closed popover). */
+  :root {
+    --dur-tooltip: .01ms; --dur-popover: .01ms; --dur-popover-out: .01ms; --dur-answer: .01ms; --dur-swap: .01ms;
+    --dur-enter: .01ms; --dur-collapse-open: .01ms; --dur-collapse-close: .01ms; --dur-sidebar: .01ms;
+    --dur-drawer: .01ms; --dur-drawer-out: .01ms; --stagger: 0ms; --rise: 0px; --rise-message: 0px; --press-scale: 1;
+  }
 }
 
 /* Dark scope: apply .dark to a section (islands, CTA band) or to <html> for app dark mode */
@@ -91,7 +124,7 @@
 .weft-hatch { -webkit-text-fill-color: transparent; background: repeating-linear-gradient(0deg, currentColor 0 50%, transparent 50% 100%) 0 0 / 100% .05em; -webkit-background-clip: text; background-clip: text; }
 .weft-hatch-strong { -webkit-text-fill-color: transparent; background: repeating-linear-gradient(0deg, currentColor 0 68%, transparent 68% 100%) 0 0 / 100% .05em; -webkit-background-clip: text; background-clip: text; }
 .weft-rule { border-left: 1px solid; border-image: repeating-linear-gradient(to bottom, var(--accent-9) 0 1px, transparent 1px 2px) 1; }
-.weft-shimmer { -webkit-text-fill-color: transparent; background-image: linear-gradient(90deg, #0a111180 0% 30%, #dcdcdcb3 50%, #0a111180 70% 100%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; animation: weft-shimmer 2.5s linear infinite; }
+.weft-shimmer, [data-slot="trace-line"][data-status="running"] > [data-slot="trace-title"] { -webkit-text-fill-color: transparent; background-image: linear-gradient(90deg, #0a111180 0% 30%, #dcdcdcb3 50%, #0a111180 70% 100%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; animation: weft-shimmer 2.5s linear infinite; }
 .weft-press { transition: background-color var(--dur-press) var(--ease-standard), box-shadow var(--dur-press) var(--ease-standard), color var(--dur-press) var(--ease-standard), transform var(--dur-press) var(--ease-standard); }
 .weft-press:not(:disabled):active { scale: .99; }
 .weft-caret { display: inline-block; width: 1.5px; height: 1em; margin-left: 1px; background: currentColor; transform: translateY(2px); animation: weft-caret 1.05s step-end infinite; }
@@ -101,8 +134,16 @@
 @keyframes weft-slide-up { 0% { opacity: 0; transform: translateY(12px) scale(.98) } to { opacity: 1; transform: none } }
 @keyframes weft-letter-in { 0% { opacity: 0; filter: blur(2px); transform: translateY(3px) } to { opacity: 1; filter: none; transform: none } }
 @keyframes weft-row-flash { from { transform: translateX(-100%) } to { transform: translateX(100%) } }
+@keyframes weft-fade-in { from { opacity: 0 } }
+@keyframes weft-rise-in { from { opacity: 0; translate: 0 var(--rise) } }
+@keyframes weft-message-in { from { opacity: 0; translate: 0 var(--rise-message) } }
+@keyframes weft-pop-in { from { opacity: 0; scale: .95 } }
+@keyframes weft-pop-out { to { opacity: 0; scale: .95 } }
+@keyframes weft-tooltip-in { from { opacity: 0; scale: var(--press-scale) } }
+@keyframes weft-collapsible-down { from { height: 0 } to { height: var(--radix-collapsible-content-height) } }
+@keyframes weft-collapsible-up { from { height: var(--radix-collapsible-content-height) } to { height: 0 } }
 @keyframes weft-grid-chase { 0% { background-color: #1d1c1d } 12.5% { background-color: #4a4a4a } 25% { background-color: #8a8a8a } 37.5% { background-color: #b5b5b5 } 50%, to { background-color: #d9d9d9 } }
 @media (prefers-reduced-motion: reduce) {
-  .weft-shimmer, .weft-caret { animation: none; -webkit-text-fill-color: currentColor; background-image: none; }
+  .weft-shimmer, .weft-caret, [data-slot="trace-line"][data-status="running"] > [data-slot="trace-title"] { animation: none; -webkit-text-fill-color: currentColor; background-image: none; }
   .weft-press { transition: none; }
 }

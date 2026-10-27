@@ -41,6 +41,8 @@
   --color-amber-3: var(--amber-3); --color-amber-9: var(--amber-9); --color-amber-11: var(--amber-11);
   --color-red-3: var(--red-3); --color-red-9: var(--red-9); --color-red-11: var(--red-11);
   --color-violet-9: var(--violet-9);
+  --color-agent: var(--agent);
+  --color-agent-fg: var(--agent-fg);
 
   --radius-xs: 2px; --radius-sm: 4px; --radius-md: 6px; --radius-btn: 7px; --radius-lg: 8px;
   --radius-xl: 12px; --radius-2xl: 16px; --radius-3xl: 24px;
@@ -56,6 +58,10 @@
   --ease-standard: cubic-bezier(.2,0,0,1);
   --ease-out-expo: cubic-bezier(.16,1,.3,1);
   --ease-menu: cubic-bezier(.22,1,.36,1);
+  /* the revamp's motion (tokens.css): ease-out and ease-in-out replace Tailwind's defaults on purpose */
+  --ease-out: cubic-bezier(.23,1,.32,1);
+  --ease-in-out: cubic-bezier(.77,0,.175,1);
+  --ease-drawer: cubic-bezier(.32,.72,0,1);
 
   /* named type scale (size / line-height / tracking) */
   --text-0: 11px;  --text-0--line-height: 16px; --text-0--letter-spacing: .003em;
@@ -74,6 +80,15 @@
   --animate-pop: weft-pop .25s var(--ease-standard) both;
   --animate-slide-up: weft-slide-up .2s ease-out both;
   --animate-grid-chase: weft-grid-chase 1s linear infinite;
+  /* The revamp's enter and exit animations. Durations are tokens, so reduced motion (tokens.css) zeroes them. */
+  --animate-fade-in: weft-fade-in var(--dur-answer) var(--ease-out) both;
+  --animate-rise-in: weft-rise-in var(--dur-enter) var(--ease-out) both;
+  --animate-message-in: weft-message-in var(--dur-enter) var(--ease-out) both;
+  --animate-pop-in: weft-pop-in var(--dur-popover) var(--ease-out);
+  --animate-pop-out: weft-pop-out var(--dur-popover-out) var(--ease-out) forwards;
+  --animate-tooltip-in: weft-tooltip-in var(--dur-tooltip) var(--ease-out);
+  --animate-collapsible-down: weft-collapsible-down var(--dur-collapse-open) var(--ease-out);
+  --animate-collapsible-up: weft-collapsible-up var(--dur-collapse-close) var(--ease-out);
 }
 
 @layer base {

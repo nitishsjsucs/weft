@@ -1,0 +1,21 @@
+{
+  "$schema": "https://ui.shadcn.com/schema.json",
+  "style": "radix-nova",
+  "rsc": true,
+  "tsx": true,
+  "tailwind": {
+    "config": "",
+    "css": "src/theme.css",
+    "baseColor": "neutral",
+    "cssVariables": true,
+    "prefix": ""
+  },
+  "iconLibrary": "lucide",
+  "aliases": {
+    "components": "@weft/ui/components",
+    "ui": "@weft/ui/components",
+    "utils": "@weft/ui/cn",
+    "lib": "@weft/ui",
+    "hooks": "@weft/ui/components"
+  }
+}

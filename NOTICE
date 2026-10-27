@@ -27,6 +27,17 @@ NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FO
 OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+This product includes components adapted from shadcn/ui (https://github.com/shadcn-ui/ui, the Radix variant),
+Copyright (c) 2023 shadcn, licensed under the MIT License (text above), restyled to Weft's tokens:
+
+  packages/ui/src/components/{bubble,collapsible,empty,hover-card,input,input-group,item,marker,message,
+    message-scroller,separator,spinner,textarea,tooltip,trace}.tsx
+
+and depends on @shadcn/react (the headless message scroller), Copyright (c) 2023 shadcn, MIT License.
+
+The agent cursor in agent mode is the MousePointer2 icon of Lucide (https://lucide.dev), rendered at run time by the
+lucide-react dependency, Copyright (c) Lucide Icons and Contributors, ISC License.
+
 Weft mirrors the visual layout conventions of a commercial payroll product's public website (called
 "the reference site" in this repository). Weft's product code, UI and docs use none of its name, logos, illustrations, photos,
 customer logos, testimonials or marketing copy. Fonts: Inter and JetBrains Mono, SIL Open Font License 1.1.
