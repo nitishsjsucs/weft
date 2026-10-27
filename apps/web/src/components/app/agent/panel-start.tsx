@@ -7,19 +7,22 @@ import { useGet } from "@/lib/api/hooks";
 import { fmtDateTime } from "../format";
 import { answerPlain } from "./answer";
 
+// No starter asks it to approve: the agent never decides a change (UI revamp, Nitish 2026-10-26, which drops "Approve
+// everything in my inbox" from the starters).
 function promptsFor(pathname: string): string[] {
-  if (pathname === "/app/agent") return ["Show payroll cost by month", "Why is the NY raise flagged in the Oct 30 payroll?", "What do the travel claims add up to?", "Approve everything in my inbox"];
   if (pathname.startsWith("/app/payroll")) return ["What is the status of the draft payroll?", "Why is the NY raise flagged on this run?", "Show payroll cost by month"];
-  if (pathname.startsWith("/app/expenses")) return ["What do the travel claims add up to?", "What is the meal policy?", "Approve all the pending expenses"];
-  if (pathname.startsWith("/app/time-off") || pathname.startsWith("/app/people")) return ["How do I request time off?", "Show payroll cost by month", "Approve everything"];
-  return ["Show payroll cost by month", "What is the status of the draft payroll?", "Approve everything"];
+  if (pathname.startsWith("/app/expenses")) return ["What do the travel claims add up to?", "What is the meal policy?", "Show payroll cost by month"];
+  if (pathname.startsWith("/app/time-off") || pathname.startsWith("/app/people")) return ["How do I request time off?", "Show payroll cost by month", "Compare the last three pay runs"];
+  return ["Show payroll cost by month", "What is the status of the draft payroll?", "Compare the last three pay runs"];
 }
 
-/** `recent: false` (the Agent page, whose own list holds the conversations) shows the prompts only and reads no runs. */
+/** `recent: false` shows the prompts only and reads no runs. (The Agent page has its own start screen, agent-page.tsx.) */
 export function PanelStart({ pathname, onAsk, onOpen, recent: withRecent = true, testId = "agent-panel-start" }: { pathname: string; onAsk: (text: string) => void; onOpen: (runId: string, label: string, threadId: string | null) => void; recent?: boolean; testId?: string }) {
-  const runs = useGet("/v1/agent/runs", { query: { limit: 100 }, enabled: withRecent });
-  const recent = [...(((runs.data as { data?: unknown[] } | undefined)?.data ?? []) as { id: string; trigger: string; summary: string | null; createdAt: string; tainted?: boolean; threadId?: string | null }[])]
-    .filter((r) => r.trigger === "chat" && r.summary)
+  // The conversation filter: the server leaves out the person's archived conversations (and other people's), so an
+  // answer from one the person archived on the Agent page never comes back here, and opening one cannot revive it.
+  const runs = useGet("/v1/agent/runs", { query: { trigger: "chat", limit: 100 }, enabled: withRecent });
+  const recent = [...(((runs.data as { data?: unknown[] } | undefined)?.data ?? []) as { id: string; trigger: string; summary: string | null; createdAt: string; tainted?: boolean; threadId?: string | null; thread?: { archivedAt: string | null } | null }[])]
+    .filter((r) => r.trigger === "chat" && r.summary && !r.thread?.archivedAt)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, 4);
   return (

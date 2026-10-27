@@ -1,48 +1,66 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronRight, CircleAlert, CircleSlash, Clock, ExternalLink, MapPin, ShieldAlert, ShieldCheck } from "lucide-react";
-import { ShimmerText } from "@weft/ui/components";
+import { CircleAlert, ExternalLink, MapPin, ShieldAlert, ShieldCheck } from "lucide-react";
+import { Trace, TraceDescription, TraceLine, TraceTitle } from "@weft/ui/components";
 import { cn } from "@weft/ui";
-import { TID, W3_CHAT_TID, type ApprovalCardW3, type Proposal, type ProposalStatus } from "@weft/contracts";
-import { watchRun, type RunWatch } from "@/lib/api/sse";
+import { TID, type ApprovalCardW3, type Proposal, type ProposalStatus } from "@weft/contracts";
+import { knownRunStatus, watchRun, type RunWatch } from "@/lib/api/sse";
 import { client, invalidate } from "@/lib/api/hooks";
 import { useAppPathname } from "@/lib/pathname";
 import { FINALE_COPY, lastRound } from "../../../../../../packages/contracts/src/ext/present";
 import { ASSIST_TID, choiceText, CONVERSATION_TID } from "../../../../../../packages/contracts/src/ext/assist";
-import { narrationFor, PILL_WORDS, roundLabel, taskOver } from "../../assist/presenter-core";
+import { CHAT_TURN_TID, isPresentationTool, turnWork, type ChatTurnTraceExtras } from "../../../../../../packages/contracts/src/ext/chat-turn";
+import { narrationFor, roundLabel, taskOver } from "../../assist/presenter-core";
 import { ASSIST_COPY, CONVERSATION_COPY, TASK_COPY } from "../../assist/copy";
 import { chipLabel, effectsToPlay, type AssistTrace } from "../../assist/run-core";
-import { chipsFor, chipText, effectLine, endedRow, leadSentence, taskStateLine } from "../../assist/conversation-core";
+import { chipsFor, chipText, effectLine, endedRow, leadSentence } from "../../assist/conversation-core";
 import { useAssistAsk, useAssistNotes } from "../../assist/bridge";
 import { isChipStep, reportOf, stepState, stepSummary, toolLabel, type ReportRef } from "./run-steps";
 import { StepReport } from "./chart";
 import { ApprovalCard } from "./approval-card";
 import { AnswerView } from "./answer-view";
+import { parseAnswer } from "./answer";
 import { routineIdOf } from "./follow";
 import { taintText } from "./untrusted";
+import { AnswerFooter, TurnActions, TurnNote, WorkLine, type TurnAction } from "./turn";
+import { answerCopyText, citeInfo, elapsedWords, liveTitle, roundStartMs, WORK_COPY, workSummary } from "./work-line";
+import { shownTaint, useUntrustedFlagging } from "@/lib/untrusted-flag";
 import { routineSummaryText } from "../copy";
 
 /** What a finished turn tells the panel: its status, and the lead line a screen reader hears ("Weft agent: ..."). */
 export interface TurnReport { runId: string; status: string | undefined; working: boolean; lead: string | null }
 
+const WORKING = new Set(["queued", "running"]);
+/** A caption as the live title: no closing period (the line adds its own ellipsis). */
+const liveWords = (c: string) => c.replace(/[.;]\s*$/, "").split(":")[0]!.trim();
+
 /**
- * One run in the agent panel: its tool steps (the assistant's own ui__* calls left out), a quiet line for each effect
- * that played, a shimmer status while it works, then the answer, its approval cards, its "Show me" chips, its choices
- * and its "Take me there" place. Nothing here moves the page on its own: every chip is the person's to press.
+ * One run in the agent panel or on the Agent page, as one turn reads (UI revamp features 2 and 4): one quiet work line
+ * (closed; it opens to the tool steps, the effects that played and Open full run), the answer unframed with named
+ * citation chips, its charts and approval cards, up to four outline action buttons (the choices, "Show me" chips,
+ * "Take me there", a task's controls), then Copy and Retry. Nothing here moves the page on its own: every button is the
+ * person's to press. Nothing animates that was already there when the turn mounted (history never animates).
+ *
+ * `background`: a routine run the panel followed on its own; its answer keeps a separate test id so a scripted check
+ * that waits for "the next answer" after a question never takes a routine summary for it. `ownTask`: the person's own
+ * narrated task the panel follows. `woken`: a task a decision woke ("Your decision is in. The task continued.").
+ * `question`: the turn's question, which Retry sends again in the panel's conversation; `onRetry` replaces that (the
+ * Agent page sends it on its own lane). `reading`: the Agent page's larger prose. `quietFooter`: an older turn, whose
+ * Copy and Retry show on hover or focus.
  */
-/** `background`: a routine run the panel followed on its own; its answer keeps a separate test id so a scripted check
- * that waits for "the next answer" after a question never takes a routine summary for it. `ownTask`: the person's
- * own narrated task the panel follows (not one that started on its own). */
-/** `woken`: a task a decision woke, which joined the conversation on its own ("Your decision is in. The task continued."). */
-/** `question`: the turn's question, which Retry sends again in the same conversation when the run failed. */
-export function RunFeed({ runId, label, latest = true, background = false, ownTask = false, woken = false, onReport, question }: { runId: string; label?: string; latest?: boolean; background?: boolean; ownTask?: boolean; woken?: boolean; onReport?: (r: TurnReport) => void; question?: string }) {
+export function RunFeed({ runId, label, latest = true, background = false, ownTask = false, woken = false, onReport, question, onRetry, reading = false, quietFooter = false }: {
+  runId: string; label?: string; latest?: boolean; background?: boolean; ownTask?: boolean; woken?: boolean; onReport?: (r: TurnReport) => void; question?: string;
+  onRetry?: (() => void) | null; reading?: boolean; quietFooter?: boolean;
+}) {
   const [w, setW] = useState<RunWatch>({ run: null, steps: [], trace: null, mode: "idle" });
   // Decisions made on this feed's own cards, so the step line changes at once (the trace re-read follows).
   const [decided, setDecided] = useState<Record<string, ProposalStatus>>({});
   const assist = useAssistAsk();
   const notes = useAssistNotes(runId);
   const pathname = useAppPathname();
+  // Untrusted-content flagging is archived (lib/untrusted-flag.tsx): its banner and the notice line show only while on.
+  const flag = useUntrustedFlagging();
   useEffect(() => {
     let last = "";
     return watchRun(runId, (next) => {
@@ -50,27 +68,32 @@ export function RunFeed({ runId, label, latest = true, background = false, ownTa
       if (next.run && next.run.status !== last) { last = next.run.status; if (next.run.status !== "running" && next.run.status !== "queued") invalidate(); }
     });
   }, [runId]);
-  const status = w.run?.status;
-  const working = !status || status === "queued" || status === "running";
-  // The assistant's own presentation calls are not tool work: they show as effect lines below, never as chips.
-  const chips = w.steps.filter((s) => isChipStep(s) && !(s.toolName ?? "").startsWith("ui__"));
+  // Before its watch reads the run row, the status this tab last knew for it (lib/api/sse.ts knownRunStatus): "queued"
+  // for a turn just sent, so Send is Stop at once; nothing for history this tab never saw, which is then not working
+  // (history opened in the panel must never flash the live line, the shimmer or a Stop button) and reads as a neutral
+  // line until a real status comes.
+  const status = w.run?.status ?? knownRunStatus(runId);
+  const known = !!status;
+  const working = !!status && WORKING.has(status);
+  // History never animates: only a turn this feed first saw working fades its answer in and raises its buttons.
+  const firstSeen = useRef<"working" | "settled" | null>(null);
+  if (status && firstSeen.current === null) firstSeen.current = working ? "working" : "settled";
+  const fresh = firstSeen.current === "working";
+  // The assistant's own presentation calls are not tool work: they show as effect rows, never as tool steps.
+  const chips = w.steps.filter((s) => isChipStep(s) && !isPresentationTool(s.toolName));
   const reports = w.steps.map(reportOf).filter((r): r is ReportRef => r !== null);
   // Wave 3: one card per proposal this run filed, built by the API from the stored preview (trace.cards).
-  const trace = w.trace as AssistTrace | null;
+  const trace = w.trace as (AssistTrace & ChatTurnTraceExtras) | null;
   const cards: ApprovalCardW3[] = trace?.cards ?? [];
   const proposalOf = (id: string): Proposal | undefined => trace?.proposals?.find((p) => p.id === id);
   const statusOf = (id: string): ProposalStatus | undefined => decided[id] ?? proposalOf(id)?.status;
-  const ran = working || !chips.length ? null : `Ran ${chips.length} ${chips.length === 1 ? "tool" : "tools"}`;
-  /** The cards on this run still waiting for a decision (a task's "Waiting for your decision on N cards"). */
-  const pendingCards = cards.filter((c) => (statusOf(c.proposalId) ?? "pending") === "pending").length;
   // The effects that played (or would): grounded ui__* calls of settled steps, fenced by the run's show tier.
   const effects = useMemo(() => {
     const tier = trace?.show ?? null;
     return effectsToPlay(w.steps, !working, tier).map((p) => ({ n: p.n, line: effectLine(p.effect, !!w.run?.tainted) })).filter((x): x is { n: number; line: string } => !!x.line);
   }, [w.steps, working, trace?.show, w.run?.tainted]);
   // A narrated task (contracts ext/present.ts) reads as its scenes' code captions, each with the grounded line the
-  // agent wrote beside its batch, and its state: the round, a pause or a stop in code words, the queue it waits in.
-  // A task the conversation knows is one (ownTask) reads as a task from its first frame, before its run row arrives.
+  // agent wrote beside its batch. A task the conversation knows is one (ownTask) reads as a task from its first frame.
   const task = w.run?.mode === "task" || !!w.task || ownTask;
   const lines = useMemo(() => {
     if (!task) return [];
@@ -96,122 +119,143 @@ export function RunFeed({ runId, label, latest = true, background = false, ownTa
     onReport({ runId, status, working, lead });
   }, [onReport, runId, status, working, w.run?.summary, w.run?.tainted, w.run?.routineRunId]);
   const scenes = w.scenes ?? trace?.scenes ?? [];
+
+  // ---- the work line: the server's time and counts once settled; the live step and a timer while it works --------
+  // The counts are the server's (trace.work); a server before the revamp (or the static mocks) gets the same count
+  // from the steps here, with the proposals' live status.
+  // A decision made on a card here counts at once (the trace re-read follows).
+  const filedIds = trace?.cardsFiled ?? cards.map((c) => c.proposalId);
+  const livePending = cards.filter((c) => filedIds.includes(c.proposalId) && (statusOf(c.proposalId) ?? "pending") === "pending").length;
+  const work = trace?.work ?? turnWork(w.steps);
+  const settledWork = { ...work, pending: trace?.work ? Math.min(work.pending, livePending) : livePending };
+  const [now, setNow] = useState(() => Date.now());
+  const mountedAt = useRef(Date.now());
+  useEffect(() => {
+    if (!working) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(t);
+  }, [working]);
+  const settled = workSummary(settledWork, { status, taskState: w.task?.state ?? null });
+  const liveCaption = task && lines.length ? liveWords(lines[lines.length - 1]!.caption) : liveTitle(w.steps, woken);
+  const title = !known ? WORK_COPY.loading : working ? liveCaption : settled.title;
+  const timer = working ? elapsedWords(roundStartMs(w.steps, trace?.work) ?? mountedAt.current, now) : null;
+
   // A conversation run (not a routine's, not one that started on its own) that ended without an answer reads in the
   // cursor card's words: "Something went wrong. Try again." with Retry, or "Stopped. Nothing else changes."
   const ended = !working && !background && !w.run?.routineRunId ? endedRow(status) : null;
+  const retry = onRetry !== undefined ? onRetry : question ? () => void assist.ask(question, { source: "panel" }) : null;
+  const answer = w.run?.summary && !working ? w.run.summary : null;
+  const odd = !working && status && !["done", "waiting", "cancelled"].includes(status) ? `${status}${w.run?.terminalReason ? `: ${w.run.terminalReason}` : ""}` : null;
+
+  // ---- the action buttons: a task's controls, the choices, the "Show me" chips, "Take me there" ------------------
+  const actions: TurnAction[] = [];
+  if (task && !background) {
+    // On the last round Continue now has no round to start: the cards are the person's to finish.
+    if (status === "waiting" && !lastRound(w.task)) {
+      actions.push({ key: "continue", label: act === "sending" ? TASK_COPY.continuing : TASK_COPY.continueNow, disabled: act === "sending", testId: CONVERSATION_TID.taskContinue,
+        onClick: () => { setAct("sending"); void client.post("/v1/agent/runs/:id/continue", { params: { id: runId } }).then(() => { setAct("idle"); invalidate(); }, () => setAct("failed")); } });
+    }
+    if (status && !taskOver(status)) {
+      actions.push({ key: "stop", label: TASK_COPY.stopTask, testId: CONVERSATION_TID.taskStop,
+        onClick: () => void client.post("/v1/agent/runs/:id/cancel", { params: { id: runId } }).then(() => invalidate(), () => setAct("stopFailed")) });
+    }
+    // Nothing plays on its own: the scenes play again only when the person asks for them.
+    if (scenes.length && !working) actions.push({ key: "replay", label: TASK_COPY.replay, testId: ASSIST_TID.taskReplay, onClick: () => assist.replay(runId) });
+  }
+  for (const o of closing?.choose?.options ?? []) {
+    actions.push({ key: `choice:${o.id}`, label: o.label, testId: ASSIST_TID.choice, attrs: { "data-entity": o.id }, onClick: () => void assist.ask(choiceText(o), { source: "panel" }) });
+  }
+  for (const c of shownChips) {
+    actions.push({ key: `chip:${c.id}`, label: chipText(c, pathname, chipLabel), testId: ASSIST_TID.chip, attrs: { "data-entity": c.id }, onClick: () => assist.playChip(c, runId) });
+  }
+  if (place) actions.push({ key: "place", label: CONVERSATION_COPY.takeMeThere, icon: <MapPin aria-hidden />, testId: ASSIST_TID.place, attrs: { "data-route": place.route }, onClick: () => assist.playPlace(place, runId) });
+  const taskInfo = task ? [roundLabel(w.task), w.task?.note ?? null, queued && queued > 0 ? FINALE_COPY.queuedBehind(queued) : null].filter((x): x is string => !!x) : [];
+
   return (
-    <div className="flex flex-col gap-1.5" data-tour="agent-run" data-run-id={runId} data-status={status ?? "starting"} data-terminal-reason={w.run?.terminalReason ?? undefined} data-stream-mode={w.mode}>
-      {label ? <div className="text-1 text-gray-10">{task && !background ? CONVERSATION_COPY.taskRow(label) : label}{background && !ownTask ? <span className="text-gray-9"> (started on its own)</span> : null}</div> : null}
+    <div className="group/turn flex min-w-0 flex-col gap-2" data-tour="agent-run" data-run-id={runId} data-status={status ?? "starting"} data-terminal-reason={w.run?.terminalReason ?? undefined} data-stream-mode={w.mode}>
+      {/* A run with no question of its own above it (one that started on its own, a watched run) says what it is. */}
+      {label && (background || !question) ? <div className="text-1 text-gray-10">{task && !background ? CONVERSATION_COPY.taskRow(label) : label}{background && !ownTask ? <span className="text-gray-9"> (started on its own)</span> : null}</div> : null}
       {woken && !background ? <div data-testid={CONVERSATION_TID.woken} className="text-1 text-gray-10">{CONVERSATION_COPY.taskWoken}</div> : null}
-      {w.run?.tainted ? (
+      <WorkLine title={title} timer={timer} running={working} error={!working && settled.error} status={status ?? "starting"} statusTestId={latest ? TID.agentStatus : undefined}>
+        <Trace>
+          {label && question && !background ? <TraceLine><TraceTitle>{task ? CONVERSATION_COPY.taskRow(label) : label}</TraceTitle></TraceLine> : null}
+          {task ? (
+            <ul className="flex flex-col gap-1" data-testid={CONVERSATION_TID.taskLines}>
+              {lines.map((l) => (
+                <li key={l.key} data-testid={CONVERSATION_TID.taskLine} data-kind={l.kind} className="flex min-w-0 flex-col">
+                  <span className="min-w-0 break-words text-gray-11">{l.caption}</span>
+                  {l.narration ? <span className="min-w-0 text-1 break-words text-gray-10">{l.narration}</span> : null}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <ul className="flex flex-col gap-1">
+              {chips.map((s) => {
+                const { tone, note, proposalId } = stepState(s.outcome, statusOf);
+                const wire = toolLabel(s.toolName);
+                const summary = stepSummary(s);
+                const bad = tone === "refused" || tone === "error";
+                return (
+                  <li key={s.n} data-testid={TID.agentStep} data-outcome={s.outcome ?? ""} data-state={tone} data-tool={wire ?? undefined}>
+                    <TraceLine status={bad ? "error" : undefined} className="w-full items-start" title={!reading && wire && wire !== summary ? wire : undefined}>
+                      {bad ? <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden /> : null}
+                      <span className="min-w-0 break-words">{summary}{reading && wire && wire !== summary ? <span className="ml-1.5 font-mono text-0 text-gray-9">{wire}</span> : null}</span>
+                      {proposalId && note ? <TraceDescription>{note}</TraceDescription> : null}
+                    </TraceLine>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {effects.length ? (
+            <ul className="flex flex-col gap-1" data-testid={CONVERSATION_TID.effectLines}>
+              {effects.map((e) => <li key={e.n} data-testid={CONVERSATION_TID.effectLine} className="min-w-0 break-words text-gray-11">{e.line}</li>)}
+            </ul>
+          ) : null}
+          {known && !working && !chips.length && !effects.length && !lines.length ? <TraceLine><TraceTitle className="whitespace-normal">{WORK_COPY.noSteps}</TraceTitle></TraceLine> : null}
+          {odd ? <TraceLine status="error"><TraceTitle>{odd}</TraceTitle></TraceLine> : null}
+          <Link href={`/app/runs/${runId}`} data-testid={CHAT_TURN_TID.workRun} className="inline-flex w-fit items-center gap-1 text-1 text-gray-10 hover:text-foreground">{WORK_COPY.openRun} <ExternalLink className="size-3" aria-hidden /></Link>
+        </Trace>
+      </WorkLine>
+      {/* Only while untrusted-content flagging is on (archived, off by default): the old banner, unchanged. */}
+      {w.run && shownTaint(flag, w.run.taintedBy, w.run.tainted) ? (
         <div className="flex items-start gap-1.5 rounded-lg bg-amber-3 px-2 py-1.5 text-1 text-amber-11"><ShieldAlert className="mt-px size-3.5 shrink-0" /><span title={w.run.taintedBy ?? undefined}>This run read untrusted content: {taintText(w.run.taintedBy)}. Every write it asked for became a proposal.</span></div>
       ) : null}
-      {task ? (
-        <ul className="flex flex-col gap-1" data-testid={CONVERSATION_TID.taskLines}>
-          {lines.map((l) => (
-            <li key={l.key} data-testid={CONVERSATION_TID.taskLine} data-kind={l.kind} className="flex min-w-0 flex-col text-[13px] leading-5 text-gray-11 animate-[weft-pop_.25s_ease-out] motion-reduce:animate-none">
-              <span className="min-w-0 break-words">{l.caption}</span>
-              {l.narration ? <span className="min-w-0 text-1 break-words text-gray-10">{l.narration}</span> : null}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      <ul className={cn("flex flex-col gap-1", task && "hidden")} data-tour="agent-tool-lines">
-        {chips.map((s) => {
-          const { tone, note, proposalId } = stepState(s.outcome, statusOf);
-          return (
-            <li key={s.n} data-testid={TID.agentStep} data-outcome={s.outcome ?? ""} data-state={tone} className="flex min-w-0 items-start gap-1.5 text-[13px] leading-5 text-gray-11 animate-[weft-pop_.25s_ease-out] motion-reduce:animate-none">
-              {tone === "pending" ? <Clock className="mt-0.5 size-3.5 shrink-0 text-amber-11" /> : tone === "refused" || tone === "error" ? <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-red-11" /> : tone === "declined" ? <CircleSlash className="mt-0.5 size-3.5 shrink-0 text-gray-9" /> : <Check className="mt-0.5 size-3.5 shrink-0 text-gray-9" />}
-              <span className="min-w-0 break-words">{stepSummary(s)}{s.toolName && stepSummary(s) !== toolLabel(s.toolName) ? <span className="ml-1.5 font-mono text-0 text-gray-9">{toolLabel(s.toolName)}</span> : null}{proposalId && note ? <span className={tone === "pending" ? "text-amber-11" : "text-gray-10"}> ({note})</span> : null}</span>
-            </li>
-          );
-        })}
-      </ul>
-      {effects.length ? (
-        <ul className="flex flex-col gap-1" data-testid={CONVERSATION_TID.effectLines}>
-          {effects.map((e) => <li key={e.n} data-testid={CONVERSATION_TID.effectLine} className="flex min-w-0 items-start gap-1 text-1 leading-5 text-gray-10"><ChevronRight className="mt-0.5 size-3.5 shrink-0" aria-hidden /><span className="min-w-0 break-words">{e.line}</span></li>)}
-        </ul>
-      ) : null}
-      {notes.length ? <ul role="status" className="flex flex-col gap-1">{notes.map((n) => <li key={n} data-testid={ASSIST_TID.note} className="text-1 text-amber-11">{n}</li>)}</ul> : null}
-      {/* An agency notice's text is untrusted; a run that stayed untainted never read it, which is worth saying when
-          the notice carried an injected line (scenario 4), and true for every notice run. */}
-      {w.run && !working && !w.run.tainted && routineIdOf(w.run) === "rt_agency_notice" ? (
+      {/* An agency notice's text is untrusted; a run that stayed untainted never read it. Only while flagging is on:
+          with it off no run is marked, so "never shown" would not be known to be true. */}
+      {w.run && !working && flag === true && !w.run.tainted && routineIdOf(w.run) === "rt_agency_notice" ? (
         <div data-testid="agent-notice-untrusted" className="flex items-start gap-1.5 text-[13px] leading-5 text-gray-11"><ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-green-11" />Worked from the notice&apos;s parsed fields; its text is untrusted and was never shown to the agent.</div>
       ) : null}
+      {/* A routine's summary is its tool outcomes joined and reads as a short list in run order; a chat answer is the
+          model's own words, shown as a safe Markdown subset with its cited results as named chips. The stored text
+          keeps the ids for the graders. */}
+      {answer ? (
+        w.run!.routineRunId
+          ? <p data-testid={background ? "agent-background-answer" : TID.agentAnswer} data-assist-untrusted={w.run!.tainted ? "" : undefined} className={cn("leading-[22px] whitespace-pre-wrap text-gray-12", reading ? "max-w-[68ch] text-[15px] leading-6" : "text-2", fresh && "animate-fade-in")}>{routineSummaryText(answer)}</p>
+          : <AnswerView testId={TID.agentAnswer} text={answer} runId={runId} untrusted={!!w.run!.tainted} citeOf={(id) => citeInfo(w.steps, id)} reading={reading} animate={fresh} />
+      ) : ended ? <EndedRow ended={ended} reason={w.run?.terminalReason ?? null} onRetry={retry} /> : null}
       {reports.map((r) => <StepReport key={r.stepN} runId={runId} item={r} />)}
-      {cards.map((c) => <ApprovalCard key={c.proposalId} card={c} status={proposalOf(c.proposalId)?.status} taintedBy={proposalOf(c.proposalId)?.taintedBy ?? null} onDecided={(r) => { if (r.ok) setDecided((d) => ({ ...d, [c.proposalId]: r.proposal.status })); invalidate(); }} />)}
-      {ran ? <div data-testid={W3_CHAT_TID.ranTools} className="text-1 text-gray-10">{ran}</div> : null}
-      {task ? (
+      {cards.map((c) => <ApprovalCard key={c.proposalId} card={c} status={proposalOf(c.proposalId)?.status} taintedBy={proposalOf(c.proposalId)?.taintedBy ?? null} proposal={proposalOf(c.proposalId)} onDecided={(r) => { if (r.ok) setDecided((d) => ({ ...d, [c.proposalId]: r.proposal.status })); invalidate(); }} />)}
+      {task && !background && (taskInfo.length || act === "failed" || act === "stopFailed") ? (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-1 text-gray-10" data-testid={CONVERSATION_TID.taskState} data-state={w.task?.state ?? ""}>
-          {roundLabel(w.task) ? <span>{roundLabel(w.task)}</span> : null}
-          {w.task?.note ? <span className="text-amber-11">{w.task.note}</span> : null}
-          {queued && queued > 0 ? <span>{FINALE_COPY.queuedBehind(queued)}</span> : null}
-          {/* On the last round Continue now has no round to start: the cards are the person's to finish. */}
-          {status === "waiting" && !lastRound(w.task) ? (
-            <button type="button" data-testid={CONVERSATION_TID.taskContinue} disabled={act === "sending"} onClick={() => { setAct("sending"); void client.post("/v1/agent/runs/:id/continue", { params: { id: runId } }).then(() => { setAct("idle"); invalidate(); }, () => setAct("failed")); }}
-              className="inline-flex h-7 items-center rounded-md bg-gray-12 px-2 font-medium text-white disabled:opacity-50">{act === "sending" ? TASK_COPY.continuing : TASK_COPY.continueNow}</button>
-          ) : null}
-          {status && !taskOver(status) ? (
-            <button type="button" data-testid={CONVERSATION_TID.taskStop} onClick={() => void client.post("/v1/agent/runs/:id/cancel", { params: { id: runId } }).then(() => invalidate(), () => setAct("stopFailed"))}
-              className="inline-flex h-7 items-center rounded-md px-2 text-gray-11 shadow-[var(--shadow-border)] hover:bg-gray-2">{TASK_COPY.stopTask}</button>
-          ) : null}
-          {/* Nothing plays on its own: the scenes play again only when the person asks for them. */}
-          {scenes.length && !working ? (
-            <button type="button" data-testid={ASSIST_TID.taskReplay} onClick={() => assist.replay(runId)}
-              className="inline-flex h-7 items-center rounded-md px-2 text-gray-11 shadow-[var(--shadow-border)] hover:bg-gray-2">{TASK_COPY.replay}</button>
-          ) : null}
+          {taskInfo.map((t) => <span key={t}>{t}</span>)}
           {act === "failed" ? <span role="alert" className="text-red-11">{TASK_COPY.continueFailed}</span> : act === "stopFailed" ? <span role="alert" className="text-red-11">{TASK_COPY.stopFailed}</span> : null}
         </div>
       ) : null}
-      <div data-testid={latest ? TID.agentStatus : undefined} data-status={status ?? "starting"} className="text-[13px]">
-        {task && !background ? (
-          // A task's state in the spec's words: Working, Waiting for your decision on N cards, Continuing..., Finished.
-          working ? <ShimmerText>{taskStateLine({ status, state: w.task?.state, pending: pendingCards, woken })}</ShimmerText>
-            : <span className={status === "waiting" ? "text-amber-11" : status === "done" ? "text-gray-10" : "text-red-11"}>{taskStateLine({ status, state: w.task?.state, pending: pendingCards, woken })}</span>
-        ) : working ? <ShimmerText>{task && w.task?.state ? PILL_WORDS[w.task.state] : "Working..."}</ShimmerText>
-          : status === "waiting" ? <span className="text-amber-11">{CONVERSATION_COPY.waiting}</span>
-          : status === "done" ? <span className="text-gray-10">Done</span>
-          : ended ? <EndedRow ended={ended} reason={w.run?.terminalReason ?? null} onRetry={question ? () => void assist.ask(question, { source: "panel" }) : null} />
-          : <span className="text-red-11">{status}{w.run?.terminalReason ? `: ${w.run.terminalReason}` : ""}</span>}
-      </div>
-      {/* A routine's summary is its tool outcomes joined (ids and action numbers) and reads as a short list in run
-          order; a chat answer is the model's own words, shown as a safe Markdown subset with its cited results as
-          source chips. The stored text keeps the ids for the graders. */}
-      {w.run?.summary && !working ? (
-        w.run.routineRunId
-          ? <p data-testid={background ? "agent-background-answer" : TID.agentAnswer} data-assist-untrusted={w.run.tainted ? "" : undefined} className="text-2 leading-[22px] whitespace-pre-wrap text-gray-12">{routineSummaryText(w.run.summary)}</p>
-          : <AnswerView testId={TID.agentAnswer} text={w.run.summary} runId={runId} untrusted={!!w.run.tainted} />
-      ) : null}
-      {closing?.choose ? (
-        <div className="flex flex-col gap-1.5" role="group" aria-label={ASSIST_COPY.choose}>
-          <span className="text-1 text-gray-10">{ASSIST_COPY.choose}</span>
-          <div className="flex flex-wrap gap-1.5">
-            {closing.choose.options.map((o) => <button key={o.id} type="button" data-testid={ASSIST_TID.choice} data-entity={o.id} onClick={() => void assist.ask(choiceText(o), { source: "panel" })} className="rounded-full px-2.5 py-1 text-1 text-gray-12 shadow-[var(--shadow-border)] hover:bg-gray-2">{o.label}</button>)}
-          </div>
-        </div>
-      ) : null}
-      {shownChips.length || place ? (
-        <div className="flex flex-wrap gap-1.5">
-          {shownChips.map((c) => <button key={c.id} type="button" data-testid={ASSIST_TID.chip} data-entity={c.id} onClick={() => assist.playChip(c, runId)} className="rounded-full bg-gray-3 px-2.5 py-1 text-1 text-gray-12 hover:bg-gray-4">{chipText(c, pathname, chipLabel)}</button>)}
-          {place ? <button type="button" data-testid={ASSIST_TID.place} data-route={place.route} onClick={() => assist.playPlace(place, runId)} className="inline-flex items-center gap-1 rounded-full bg-gray-3 px-2.5 py-1 text-1 text-gray-12 hover:bg-gray-4"><MapPin className="size-3" aria-hidden />{CONVERSATION_COPY.takeMeThere}</button> : null}
-        </div>
-      ) : null}
-      <Link href={`/app/runs/${runId}`} className={cn("inline-flex w-fit items-center gap-1 text-1 text-gray-10 hover:text-foreground")}>Open run <ExternalLink className="size-3" /></Link>
+      <TurnActions actions={actions} animate={fresh} label={closing?.choose ? ASSIST_COPY.choose : undefined} />
+      {notes.length ? <ul role="status" className="flex flex-col gap-1">{notes.map((n) => <li key={n} data-testid={ASSIST_TID.note} className="text-1 text-gray-11">{n}</li>)}</ul> : null}
+      {answer && !background ? <AnswerFooter text={w.run!.routineRunId ? routineSummaryText(answer) : answerCopyText(parseAnswer(answer).blocks)} onRetry={question || onRetry ? retry : null} quiet={quietFooter} /> : null}
     </div>
   );
 }
 
 /**
- * A conversation run that ended without an answer, in the cursor card's words: a red row "Something went wrong. Try
- * again." with Retry (which sends the turn's question again in the same conversation), or "Stopped. Nothing else
- * changes." The run's own reason stays in the tooltip.
+ * A conversation run that ended without an answer, in the cursor card's words, as a quiet note in the answer's place:
+ * "Something went wrong. Try again." with Retry (which sends the turn's question again in the same conversation), or
+ * "Stopped. Nothing else changes." The run's own reason stays in the tooltip and in the work line's steps.
  */
 export function EndedRow({ ended, reason, onRetry }: { ended: "failed" | "stopped"; reason: string | null; onRetry: (() => void) | null }) {
-  if (ended === "stopped") return <span data-testid={CONVERSATION_TID.stopped} className="text-gray-11">{CONVERSATION_COPY.stopped}</span>;
-  return (
-    <div role="alert" data-testid={CONVERSATION_TID.runFailed} className="flex items-center gap-2 rounded-lg bg-red-3 px-3 py-2 text-1 text-red-11">
-      <span className="min-w-0 flex-1" title={reason ?? undefined}>{CONVERSATION_COPY.runFailed}</span>
-      {onRetry ? <button type="button" data-testid={CONVERSATION_TID.retry} onClick={onRetry} className="font-medium underline">{CONVERSATION_COPY.retry}</button> : null}
-    </div>
-  );
+  if (ended === "stopped") return <TurnNote kind="note" testId={CONVERSATION_TID.stopped} text={CONVERSATION_COPY.stopped} />;
+  return <TurnNote kind="error" testId={CONVERSATION_TID.runFailed} text={CONVERSATION_COPY.runFailed} title={reason ?? undefined} icon={<CircleAlert />} onRetry={onRetry} retryTestId={CONVERSATION_TID.retry} />;
 }

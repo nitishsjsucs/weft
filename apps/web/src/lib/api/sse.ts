@@ -110,6 +110,20 @@ export function needsRefresh(w: Pick<RunWatch, "run" | "trace">): boolean {
 }
 
 /**
+ * The last status this tab knows for a run: the latest any watch of it read, or "queued" for a run this tab just
+ * started (the API accepted it). A view that mounts before its own watch has read the run row uses it, so a turn just
+ * sent reads as working at once (Send is Stop) while history this tab never saw working stays neutral until its row
+ * arrives, never a live line. Lost on a reload, which is the point: only what this tab saw.
+ */
+const KNOWN_STATUS = new Map<string, RunStatus>();
+export function noteRunStatus(runId: string, status: RunStatus): void {
+  KNOWN_STATUS.delete(runId);
+  KNOWN_STATUS.set(runId, status);
+  if (KNOWN_STATUS.size > 500) KNOWN_STATUS.delete(KNOWN_STATUS.keys().next().value!);
+}
+export const knownRunStatus = (runId: string): RunStatus | undefined => KNOWN_STATUS.get(runId);
+
+/**
  * Watches a run until it reaches a terminal or waiting state. Returns a stop function.
  * `forcePolling` (or `?sse=off` in the page URL, or mocks) skips SSE to exercise the fallback.
  */
@@ -119,7 +133,7 @@ export function watchRun(runId: string, onUpdate: (w: RunWatch) => void, opts: {
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let pollReg: Registration | null = null;
   const ctrl = new AbortController();
-  const emit = (patch: Partial<RunWatch>) => { state = { ...state, ...patch }; if (!stopped) onUpdate(state); };
+  const emit = (patch: Partial<RunWatch>) => { state = { ...state, ...patch }; if (state.run) noteRunStatus(runId, state.run.status); if (!stopped) onUpdate(state); };
   // A narrated task's scenes: each live frame's, and the trace's once read (it covers the steps it holds).
   const liveScenes = new Map<number, Scene>();
   let traceScenes: Scene[] | undefined;

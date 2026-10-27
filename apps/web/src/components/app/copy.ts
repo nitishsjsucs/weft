@@ -124,6 +124,8 @@ function humanLineBody(text: string): string {
     .replace(/\bDelivered (\S+\.txt) from ([a-z_]+) as [a-z]{2,5}_\w+/g, (_m, f: string, a: string) => deliveredLine(f, a))
     .replace(new RegExp(`\\s*\\((?:${ID}|#\\d+)(?:,\\s*(?:${ID}|#\\d+))*\\)`, "g"), "")
     .replace(/\b(?:(?:the|pay|payroll) )?(?:run )?pay_(\d{4})_(\d{2})_(\d{2})\b/g, (_m, y: string, mo: string, d: string) => `the ${fmtDate(`${y}-${mo}-${d}`)} run`)
+    // An id right before the name it stands for ("exp_0005, Kenji Watanabe: ...") goes: the name already says who.
+    .replace(new RegExp(`\\b(?:the )?(?:${KNOWN})_[A-Za-z0-9_]*\\d[A-Za-z0-9_]*,\\s+(?=[A-Z][a-z]+ [A-Z])`, "g"), "")
     .replace(new RegExp(`\\b(${NAMED}) (?:${KNOWN})_[A-Za-z0-9_]*\\d[A-Za-z0-9_]*\\b`, "g"), "$1")
     .replace(new RegExp(`\\b(?:the )?(${KNOWN})_[A-Za-z0-9_]*\\d[A-Za-z0-9_]*\\b`, "g"), (_m, k: string) => ID_NOUN[k]!)
     .replace(/\bresponse \d+ (?:for|to) (?:the )?/g, "the reply to the ").replace(/\bresponse \d+\b/g, "the reply")

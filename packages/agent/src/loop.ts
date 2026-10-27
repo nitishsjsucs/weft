@@ -85,6 +85,11 @@ export function chatAnswerBy(env: Record<string, string | undefined> = process.e
 
 export const MAX_OUTPUT_TOKENS = 8_000;
 export const RETRY_OUTPUT_TOKENS = 16_000;
+/** The one notice a chat or assist turn that ended with no words and no call gets (code EMPTY_ANSWER). */
+export const EMPTY_ANSWER_NOTICE = {
+  assist: "Your last turn had no answer. Answer the request now with ui__say, from the results above.",
+  chat: "Your last turn had no answer. Answer the request now, from the tool results above.",
+} as const;
 /** Harness 5.3: no agent kind or routine sees more than 16 tools. */
 export const MAX_TOOLS = 16;
 
@@ -913,6 +918,20 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
     // ---- the model ended its turn with no function calls (rule 6)
     const text = result.text.trim();
     if (chat) {
+      // A turn with no words and no call is not an answer (measured on the live model after a read, 2026-10-26): the
+      // model is asked once to answer from what it read, with no repair spent; a second empty turn, or one at the last
+      // step, ends on the grounded receipt rather than an empty answer.
+      if (!text) {
+        const askedEmpty = history.some((h) => h.kind === "notice" && h.attrs.code === "EMPTY_ANSWER");
+        if (!askedEmpty && run.stepsUsed < stepBudget) {
+          const notice = { notice: "repair" as const, attrs: { n: setup.nonce, code: "EMPTY_ANSWER" }, text: assist ? EMPTY_ANSWER_NOTICE.assist : EMPTY_ANSWER_NOTICE.chat };
+          await append({ stage: "post", kind: "notice", result: notice });
+          history = [...history, { kind: "notice", ...notice }];
+          continue;
+        }
+        const summary = await groundedFallback(null, evidence);
+        return task ? taskEnd(summary, true) : finish({ status: "done", reason: "DONE", summary, fallback: true });
+      }
       const settled = await answerOrRepair(text);
       if (settled) return settled;
       continue;

@@ -1,14 +1,16 @@
 "use client";
 // The docked Weft agent panel (every app page): the conversation the cursor shares (the conversation spec 2.3 and
-// screens 1, 5 to 8 and 11). Each turn is an article with its question as the heading ("You asked: ..."), how it was
-// asked, and its run; turns asked at the pointer join it too. Runs that started on their own wait under one collapsed
+// screens 1, 5 to 8 and 11). Each turn is an article in the revamp's turn anatomy (turn.tsx, run-feed.tsx): its
+// question as the heading ("You asked: ...") in a soft grey bubble, with the red-orange arrow when it was asked at the
+// cursor, then its run; turns asked at the pointer join it too. The composer is one rounded box with the mic on the
+// left and a Send that becomes Stop (composer.tsx). Runs that started on their own wait under one collapsed
 // "Background (N)" row. Every message is an assist turn about the page beside it, sent through the cursor assistant's
 // one ask path (useAssistAsk), so a "Show me" pressed here plays exactly as it would at the pointer. A screen reader
 // hears finished answers only ("Weft agent: <first sentence>").
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUp, Maximize2, Mic, Plus, Square, X } from "lucide-react";
-import { Button } from "@weft/ui/components";
+import { CircleAlert, Maximize2, Mic, Plus, Square, X } from "lucide-react";
+import { Button, InputGroupButton, InputGroupTextarea, Marker, MarkerContent } from "@weft/ui/components";
 import { cn } from "@weft/ui";
 import { TID } from "@weft/contracts";
 import { ASSIST_TID, CONVERSATION_TID } from "../../../../../../packages/contracts/src/ext/assist";
@@ -17,6 +19,8 @@ import { useAppPathname } from "@/lib/pathname";
 import { useAgent, type ThreadItem } from "../agent-context";
 import { PanelStart } from "./panel-start";
 import { RunFeed, type TurnReport } from "./run-feed";
+import { QuestionBubble, TurnActions, TurnNote } from "./turn";
+import { ComposerShell, SendStopButton } from "./composer";
 import { ASSIST_COPY, CONVERSATION_COPY as C } from "../../assist/copy";
 import { askedMeta, chipText, draftTurn, focusToPlay, listenCopy, logLine, spokenStopPlan } from "../../assist/conversation-core";
 import { chipLabel } from "../../assist/run-core";
@@ -25,12 +29,13 @@ import { useAssistAsk, useAssistNotes } from "../../assist/bridge";
 import { listen, useVoiceInMode, type Listening } from "../../assist/voice-in";
 import { CaptionsLine, LevelMeter, LiveWords, liveFieldClass, useMicTitle } from "../../assist/live-words";
 import { selectionHref } from "../agent-page/threads";
+import { AGENT_PAGE_FROM } from "../../../../../../packages/contracts/src/ext/agent-threads";
 
 /** The key a "Pick one:" row's notes are kept under (a chip whose record is not on the page leaves one there). */
 const pickNotes = (id: string) => `pick:${id}`;
 function TurnNotes({ noteKey }: { noteKey: string }) {
   const notes = useAssistNotes(noteKey);
-  return notes.length ? <ul role="status" className="flex flex-col gap-1">{notes.map((n) => <li key={n} data-testid={ASSIST_TID.note} className="text-1 text-amber-11">{n}</li>)}</ul> : null;
+  return notes.length ? <ul role="status" className="flex flex-col gap-1">{notes.map((n) => <li key={n} data-testid={ASSIST_TID.note} className="text-1 text-gray-11">{n}</li>)}</ul> : null;
 }
 
 /** Runs whose finished answer the panel's log read out, kept across the panel's remounts for this page's life. */
@@ -63,7 +68,7 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
   const turns = turnsOf(agent.thread);
   const runs = agent.thread.filter((m) => m.kind === "run" && !m.background);
   const lastRun = runs.at(-1)?.runId;
-  const lastWorking = !!lastRun && (reports[lastRun]?.working ?? true);
+  const lastWorking = !!lastRun && (reports[lastRun]?.working ?? false);
   // Read at the end of a spoken turn, which may come after the turn that was working when the mic opened has finished.
   const lastWorkingRef = useRef(lastWorking);
   lastWorkingRef.current = lastWorking;
@@ -230,10 +235,19 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
   const editLive = () => { if (!listening.current || typed.current) return; typed.current = true; setEdited(true); setTail(""); listening.current.stop(); };
 
   const newConversation = () => { listening.current?.cancel(); listening.current = null; setText(""); setTail(""); setReports({}); agent.newConversation(); requestAnimationFrame(() => field.current?.focus()); };
-  const pageHref = agent.activeThreadId ? selectionHref("/app/agent", { kind: "thread", threadId: agent.activeThreadId }) : null;
+  const stoppable = lastWorking && !!lastRun && !lastItem?.task && voice !== "listening";
+  // Expand opens the same conversation on the Agent page, which offers Back to this page (?from=; browser Back works too).
+  // The expand opens the page on the conversation when it has turns of its own; a panel that shows only a watched run
+  // (no thread: a background run, a run started from a page) opens that run, since its fresh thread has no runs yet
+  // and would read "Conversation not found".
+  const threaded = agent.thread.some((m) => (m.kind === "user" || m.kind === "run") && !!m.threadId);
+  const watchedRun = [...agent.thread].reverse().find((m) => m.kind === "run" && !m.threadId && !!m.runId)?.runId ?? null;
+  const pageHref = threaded && agent.activeThreadId ? selectionHref("/app/agent", { kind: "thread", threadId: agent.activeThreadId }, { [AGENT_PAGE_FROM]: pathname })
+    : watchedRun ? selectionHref("/app/agent", { kind: "run", runId: watchedRun }, { [AGENT_PAGE_FROM]: pathname })
+    : null;
 
   return (
-    <aside id={id} aria-label="Agent" data-agent-panel="" data-tour="agent-panel" onKeyDown={onListeningKey} className={cn("flex h-full min-h-0 flex-col border-l border-[var(--app-border)] bg-[var(--app-sidebar-bg)]", className)}>
+    <aside id={id} aria-label="Agent" data-agent-panel="" data-listening={voice !== "idle" ? "" : undefined} data-tour="agent-panel" onKeyDown={onListeningKey} className={cn("flex h-full min-h-0 flex-col border-l border-[var(--app-border)] bg-[var(--app-sidebar-bg)]", className)}>
       {/* The top bar is --tb-h tall with its 1 px rule below it (header.tsx), so this header is --tb-h plus that rule:
           the two bottom rules then sit on the same line. */}
       <div data-agent-panel-header="" className="flex h-[calc(var(--tb-h)+1px)] shrink-0 items-center gap-2 border-b border-[var(--app-border)] px-4">
@@ -267,41 +281,28 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
         </div>
       ) : null}
       <div ref={scroller} className="relative min-h-0 flex-1 overflow-y-auto px-4 py-4">
-        {agent.note ? <p role="status" className="mb-3 rounded-lg bg-amber-3 px-3 py-2 text-1 text-amber-11">{agent.note}</p> : null}
+        {agent.note ? <Marker role="status" className="mb-3"><MarkerContent>{agent.note}</MarkerContent></Marker> : null}
         {!hasTurns ? (
           <div className="flex flex-col gap-2 text-2 text-gray-11">
             <p>{C.emptyBody}</p>
             <PanelStart pathname={pathname} onAsk={(p) => send(p)} onOpen={(runId, label, threadId) => (threadId ? agent.adoptThread(threadId) : agent.watch(runId, label))} />
           </div>
         ) : null}
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-6">
           {turns.map((t) => (
-            <article key={t.key} data-turn={t.key} data-turn-run={t.items.map((i) => i.runId).filter(Boolean).join(" ")} className="flex scroll-mt-4 flex-col gap-2">
-              {t.user ? (
-                <>
-                  <h3 data-turn-heading="" tabIndex={-1} className="ml-auto flex max-w-[85%] items-start gap-1.5 rounded-[16px_16px_6px_16px] bg-gray-3 px-3 py-2 text-2 font-normal break-words whitespace-pre-wrap outline-none focus-visible:ring-2 focus-visible:ring-[var(--blue-9)]">
-                    <span className="sr-only">{C.youAsked("")}</span>
-                    {t.user.spoken ? <Mic className="mt-1 size-3.5 shrink-0 text-gray-10" role="img" aria-label={C.spokenQuestion} /> : null}
-                    <span className="min-w-0">{t.user.text}</span>
-                  </h3>
-                  {askedMeta(t.user.source, t.user.page) ? <span data-testid={CONVERSATION_TID.turnMeta} className="-mt-1 ml-auto text-0 text-gray-10">{askedMeta(t.user.source, t.user.page)}</span> : null}
-                </>
-              ) : null}
+            <article key={t.key} data-turn={t.key} data-turn-run={t.items.map((i) => i.runId).filter(Boolean).join(" ")} className="flex scroll-mt-4 flex-col gap-2.5">
+              {t.user ? <QuestionBubble text={t.user.text ?? ""} spoken={t.user.spoken} pointer={t.user.source === "cursor" ? askedMeta(t.user.source, t.user.page) : null} /> : null}
               {t.items.map((m) =>
                 m.kind === "error" ? (
-                  <div key={m.id} role="alert" className="flex items-center gap-2 rounded-lg bg-red-3 px-3 py-2 text-1 text-red-11">
-                    <span className="min-w-0 flex-1" title={m.detail}>{m.text}</span>
-                    {m.retry ? <button type="button" data-testid={CONVERSATION_TID.retry} onClick={() => void assist.ask(m.retry!, { source: "panel" })} className="font-medium underline">{C.retry}</button> : null}
-                  </div>
+                  <TurnNote key={m.id} kind="error" text={m.text ?? ""} title={m.detail} icon={<CircleAlert />} retryTestId={CONVERSATION_TID.retry} onRetry={m.retry ? () => void assist.ask(m.retry!, { source: "panel" }) : null} />
                 ) : m.kind === "run" && m.runId ? (
-                  <RunFeed key={m.id} runId={m.runId} label={m.label} background={m.background} ownTask={m.task} woken={m.woken} latest={m.runId === lastRun} onReport={onReport} question={t.user?.text} />
+                  <RunFeed key={m.id} runId={m.runId} label={m.label} background={m.background} ownTask={m.task} woken={m.woken} latest={m.runId === lastRun} onReport={onReport} question={t.user?.text}
+                    onRetry={lastWorking && m.runId !== lastRun ? null : undefined} quietFooter={m.runId !== lastRun} />
                 ) : m.kind === "pick" && m.chips?.length ? (
-                  <div key={m.id} data-testid={CONVERSATION_TID.pick} className="flex flex-col gap-1.5" role="group" aria-label={ASSIST_COPY.choose}>
+                  <div key={m.id} data-testid={CONVERSATION_TID.pick} className="flex flex-col gap-1.5">
                     <span className="text-1 text-gray-10">{ASSIST_COPY.choose}</span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {/* A note the chip leaves (its record is not on the page) is written under this row. */}
-                      {m.chips.map((c) => <button key={c.id} type="button" data-testid={ASSIST_TID.chip} data-entity={c.id} onClick={() => assist.playChip(c, pickNotes(m.id))} className="rounded-full bg-gray-3 px-2.5 py-1 text-1 text-gray-12 hover:bg-gray-4">{chipText(c, pathname, chipLabel)}</button>)}
-                    </div>
+                    {/* A note the chip leaves (its record is not on the page) is written under this row. */}
+                    <TurnActions label={ASSIST_COPY.choose} actions={m.chips.map((c) => ({ key: c.id, label: chipText(c, pathname, chipLabel), testId: ASSIST_TID.chip, attrs: { "data-entity": c.id }, onClick: () => assist.playChip(c, pickNotes(m.id)) }))} />
                     <TurnNotes noteKey={pickNotes(m.id)} />
                   </div>
                 ) : null,
@@ -313,63 +314,62 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
       {/* Finished answers only, once each: the panel's log a screen reader follows. */}
       <div role="log" aria-live="polite" className="sr-only" data-testid={CONVERSATION_TID.log}>{said.map((l, i) => <p key={`${i}:${l}`}>{l}</p>)}</div>
       <div className="shrink-0 p-3">
-        <div data-tour="agent-composer" className="rounded-xl border border-[var(--app-border)] bg-card px-3 py-2.5 shadow-xs">
-          {voice === "listening" ? (
-            <div className="mb-1 flex items-center gap-1.5 text-1 text-gray-11">
+        <ComposerShell
+          tour="agent-composer"
+          top={voice === "listening" ? (
+            <span className="flex items-center gap-1.5 text-1 text-gray-11">
               <span className="size-2 rounded-full bg-red-9 motion-safe:animate-pulse" aria-hidden />
               <LevelMeter level={level} />
               <span>{edited ? C.editHint : listenCopy(micMode).hint}</span>
-            </div>
+            </span>
           ) : null}
-          <div className="relative">
-          <textarea
-            ref={field}
-            data-testid={TID.agentComposer}
-            value={text}
-            aria-live="off"
-            onPointerDown={editLive}
-            onChange={(e) => { if (listening.current) editLive(); setVoiceNote(null); setText(e.target.value); }}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
-              // Escape while listening is the aside's (onListeningKey): it cancels listening from the mic and Send too.
-              if (e.key !== "Enter" || e.shiftKey) return;
-              e.preventDefault();
-              // Enter while listening sends now (the words so far end the turn).
-              if (listening.current) { typed.current = false; listening.current.stop(); return; }
-              send();
-            }}
-            rows={2}
-            placeholder={voice === "listening" ? listenCopy(micMode).placeholder : hasTurns ? C.followUp : C.placeholder}
-            aria-label={C.message}
-            className={cn("block w-full resize-none bg-transparent text-2 outline-none placeholder:text-gray-9", liveFieldClass(voice === "listening" && !edited, text))}
-          />
-          <LiveWords live={voice === "listening" && !edited} text={text} tail={tail} field={field} className="text-2" />
-          </div>
-          {edited && voice !== "listening" && text ? <p className="text-1 text-gray-10">{C.editHint}</p> : null}
-          {voice !== "idle" ? <CaptionsLine mode={micMode} /> : null}
-          {voiceNote ? <p role="status" data-testid={CONVERSATION_TID.voiceNote} className="text-1 text-amber-11">{voiceNote}</p> : null}
-          {stopFailed ? <p role="alert" data-testid={ASSIST_TID.stopFailed} className="text-1 text-red-11">{ASSIST_COPY.stopFailed}</p> : null}
-          <div className="mt-1 flex items-center gap-2">
-            {micMode !== "none" ? (
-              <button type="button" data-testid={CONVERSATION_TID.mic} data-mode={micMode} aria-label={C.panelMic} aria-pressed={voice === "listening"} title={micTitle}
-                onClick={() => (listening.current ? listening.current.stop() : startListening())}
-                className={cn("grid size-7 place-items-center rounded-full text-gray-11 hover:bg-gray-3", voice === "listening" && "bg-red-3 text-red-11")}>
-                {voice === "listening" ? <Square className="size-3" /> : <Mic className="size-3.5" />}
-              </button>
-            ) : null}
-            <span className="flex-1" />
-            {/* The last turn works: its Stop (a task has its own Stop task in its row). */}
-            {lastWorking && lastRun && !lastItem?.task ? (
-              <button type="button" data-testid={CONVERSATION_TID.stopTurn} onClick={() => stopLast(lastRun)}
-                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-1 text-gray-11 shadow-[var(--shadow-border)] hover:bg-gray-2"><Square className="size-3" aria-hidden /> {ASSIST_COPY.stop}</button>
-            ) : null}
-            {/* While the mic listens, Send ends the turn now (a recorded clip has no pause to end it). */}
-            <Button data-testid={TID.agentSend} data-tour="agent-send" variant="primary" size="icon-sm" className="rounded-full" onClick={() => { if (listening.current) { typed.current = false; listening.current.stop(); return; } send(); }}
-              disabled={!lastWorking && !text.trim() && voice !== "listening"} aria-disabled={lastWorking ? true : undefined} title={lastWorking ? C.sendWait : C.send} aria-label={C.send}>
-              <ArrowUp />
-            </Button>
-          </div>
-        </div>
+          field={(
+            <>
+              <InputGroupTextarea
+                ref={field}
+                data-testid={TID.agentComposer}
+                value={text}
+                aria-live="off"
+                onPointerDown={editLive}
+                onChange={(e) => { if (listening.current) editLive(); setVoiceNote(null); setText(e.target.value); }}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  // Escape while listening is the aside's (onListeningKey): it cancels listening from the mic and Send too.
+                  if (e.key !== "Enter" || e.shiftKey) return;
+                  e.preventDefault();
+                  // Enter while listening sends now (the words so far end the turn).
+                  if (listening.current) { typed.current = false; listening.current.stop(); return; }
+                  send();
+                }}
+                rows={2}
+                placeholder={voice === "listening" ? listenCopy(micMode).placeholder : hasTurns ? C.followUp : C.placeholder}
+                aria-label={C.message}
+                className={cn("block max-h-48 min-h-14 w-full overflow-y-auto px-3 pt-2.5 pb-1 text-2 leading-5 placeholder:text-gray-9", liveFieldClass(voice === "listening" && !edited, text))}
+              />
+              <LiveWords live={voice === "listening" && !edited} text={text} tail={tail} field={field} className="px-3 pt-2.5 pb-1 text-2 leading-5" />
+            </>
+          )}
+          start={micMode !== "none" ? (
+            <InputGroupButton data-testid={CONVERSATION_TID.mic} data-mode={micMode} aria-label={C.panelMic} aria-pressed={voice === "listening"} title={micTitle} size="icon-sm"
+              onClick={() => (listening.current ? listening.current.stop() : startListening())}
+              className={cn("rounded-full text-gray-11", voice === "listening" && "bg-red-3 text-red-11 hover:bg-red-3")}>
+              {voice === "listening" ? <Square className="size-3" /> : <Mic className="size-3.5" />}
+            </InputGroupButton>
+          ) : null}
+          /* Send becomes Stop while the last turn works (a task has its own Stop task in its row). While the mic
+             listens, Send ends the turn now (a recorded clip has no pause to end it). */
+          end={<SendStopButton stop={stoppable} onStop={() => stopLast(lastRun!)} sendTestId={TID.agentSend} stopTestId={CONVERSATION_TID.stopTurn} sendLabel={C.send}
+            onSend={() => { if (listening.current) { typed.current = false; listening.current.stop(); return; } send(); }}
+            disabled={!text.trim() && voice !== "listening"} waiting={lastWorking && voice !== "listening"} waitTitle={C.sendWait} />}
+          notes={(
+            <>
+              {edited && voice !== "listening" && text ? <p className="px-1 text-1 text-gray-10">{C.editHint}</p> : null}
+              {voice !== "idle" ? <CaptionsLine mode={micMode} /> : null}
+              {voiceNote ? <p role="status" data-testid={CONVERSATION_TID.voiceNote} className="px-1 text-1 text-gray-11">{voiceNote}</p> : null}
+              {stopFailed ? <p role="alert" data-testid={ASSIST_TID.stopFailed} className="text-1 text-red-11">{ASSIST_COPY.stopFailed}</p> : null}
+            </>
+          )}
+        />
       </div>
     </aside>
   );
