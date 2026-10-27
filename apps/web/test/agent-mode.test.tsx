@@ -19,6 +19,7 @@ import {
   AGENT_CLICK_SLOP, AGENT_CURSOR_HOTSPOT, agentClickWasDrag, agentCue, agentCursorValue, agentModeTakesClick, createControlClickGuard, createMenuGuard, createRightButton, escapeLeavesAgentMode,
   HANDS_FREE_LISTEN, HANDS_FREE_QUIET_MS, HOLD_LISTEN, HOLD_TO_TALK_MS, isControlClick, isMacPlatform, isRightPress, MENU_AFTER_PRESS_MS, PANEL_SURFACES, rightPressIsOurs, type RightPressInfo,
 } from "../src/components/assist/agent-mode-core";
+import { cardTitleFor, conversationTitleOf } from "../src/components/assist/conversation-core";
 import { AGENT_CURSOR_CSS, AgentCueView } from "../src/components/assist/agent-mode";
 import { FloatingCard } from "../src/components/assist/visuals";
 import { DURATION as DURATION_MS } from "@weft/ui/motion";
@@ -381,8 +382,14 @@ describe("the answer card (option B, Nitish 2026-10-27)", () => {
     expect(html.indexOf(AGENT_MODE_TID.details)).toBeLessThan(html.indexOf(ASSIST_TID.close));
     // With no turn to open (Working, an error), Open in panel is not there.
     expect(renderToStaticMarkup(<CardHeader title={title} onOpen={null} onClose={() => undefined} />)).not.toContain(`data-testid="${AGENT_MODE_TID.details}"`);
-    // The card picks its title: the conversation's while it shows a turn of it, else the question.
-    expect(srcOf("assist/assistant.tsx")).toContain("const cardTitle = (exchange?.threadId && exchange.threadId === agent.activeThreadId ? agent.conversationTitle : \"\") || exchange?.question || C.label;");
+    // The card picks its title: the conversation's while it shows a turn of it, and "Weft agent" while that would only
+    // repeat the question in the bubble (the first question stands in for a title until the agent writes one).
+    expect(srcOf("assist/assistant.tsx")).toContain("const cardTitle = cardTitleFor(exchange?.threadId && exchange.threadId === agent.activeThreadId ? agent.conversationTitle : \"\", exchange?.question);");
+    expect(cardTitleFor("Ruth Okoro vacation balance", "How many vacation hours will Ruth Okoro have left?")).toBe("Ruth Okoro vacation balance");
+    expect(cardTitleFor("How many paychecks need review?", "How many paychecks need review?")).toBe("Weft agent");
+    expect(cardTitleFor(conversationTitleOf("How many paychecks need review on the October 30 draft and why are they flagged?"), "How many paychecks need review on the October 30 draft and why are they flagged?")).toBe("Weft agent");
+    expect(cardTitleFor("How many paychecks need review?", "Where is the audit log?")).toBe("How many paychecks need review?");
+    expect(cardTitleFor("", "Where is the audit log?")).toBe("Weft agent");
   });
 
   it("the question is one line in the panel's gray bubble, right aligned, cut with an ellipsis, the whole of it in its title", () => {

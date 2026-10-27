@@ -694,11 +694,12 @@ test.describe("GP30 agent mode at the cursor", () => {
       await page.getByTestId(A.input).press("Enter");
       await expect(card.getByTestId(AM.summary)).toHaveText(`${SEED.needsReview} paychecks need review on this draft.`);
       const title = card.getByTestId(AM.cardTitle);
-      await expect(title).toHaveText(question);
-      await expect(title).toHaveAttribute("title", question);
+      // The conversation has no name of its own yet (its first question stands in for one): the header says "Weft
+      // agent" rather than repeat the question in the bubble below (Nitish, 2026-10-27).
+      await expect(title).toHaveText("Weft agent");
+      await expect(title).toHaveAttribute("title", "Weft agent");
       expect(await title.evaluate((el) => getComputedStyle(el).fontSize)).toBe("12px");
       expect((await title.boundingBox())!.height, "one line").toBeLessThanOrEqual(17);
-      expect(await title.evaluate((el) => el.scrollWidth > el.clientWidth), "cut with an ellipsis").toBe(true);
       const open = card.getByTestId(AM.details);
       await expect(open).toHaveAttribute("aria-label", "Open in panel");
       await expect(open).toHaveAttribute("title", "Open in panel");
@@ -781,7 +782,10 @@ test.describe("GP30 agent mode at the cursor", () => {
       await reply.fill("Where is the audit log?");
       await reply.press("Enter");
       await expect(card.getByTestId(AM.summary)).toContainText("Every change is a row in the audit log");
-      await expect(card.getByTestId(AM.cardTitle)).toHaveText(question);
+      // Now the header names the conversation (by its first question), one line cut with an ellipsis; the bubble has the new question.
+      const title = card.getByTestId(AM.cardTitle);
+      await expect(title).toHaveText(question);
+      expect(await title.evaluate((el) => el.scrollWidth > el.clientWidth), "cut with an ellipsis").toBe(true);
       await expect(card.getByTestId(AM.question)).toHaveText("Where is the audit log?");
       const row = card.getByTestId(AM.actions);
       await expect(row.getByTestId(A.chip)).toHaveCount(0);

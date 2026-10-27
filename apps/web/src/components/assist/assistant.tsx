@@ -78,7 +78,7 @@ import { IDLE_VIEW, TaskPresenter, type PresenterView } from "./presenter";
 import { cardHeld, holdOn, isTakeOver, lastSegment, NO_HOLD, spokenCaption, watching, type CardHold } from "./presenter-core";
 import { TaskCard } from "./task-card";
 import { useAddAssistNote, useRegisterAssistOwner, useRequestFollowWindow, type AskOptions } from "./bridge";
-import {
+import { cardTitleFor,
   answerHome, chipsFor, chipText, continuesConversation, cursorShape, deicticChips, deicticPlan, dialogueLine, DOCK_MIN_PX, draftTurn, escapeLayer, filedNotice, filedPending, FOLLOW_WINDOW_LISTEN, followWindowListens, heldEnd, heldLine,
   KEEP_LISTENING_MS, keepTalkingLine, listenCopy, liveFieldHeight, pageOfRoute, panelOverlays, readsDeictic, readsNewQuestion, readsStopWord, runErrorLine, turnVoiceLine, type HeldEnd, type TurnChips,
 } from "./conversation-core";
@@ -1678,7 +1678,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     closeAll(false);
   };
   /** The card's header: the conversation's title while the card shows a turn of it, else the question. */
-  const cardTitle = (exchange?.threadId && exchange.threadId === agent.activeThreadId ? agent.conversationTitle : "") || exchange?.question || C.label;
+  const cardTitle = cardTitleFor(exchange?.threadId && exchange.threadId === agent.activeThreadId ? agent.conversationTitle : "", exchange?.question);
   /** Its action row's one button: the answer's first Show me chip (chipsFor gives the cursor one), else Take me there. */
   const cardChip = view === "answer" && finalT ? chipsFor(finalT.closing?.chips, "cursor")[0] ?? null : null;
   const cardPlace = view === "answer" && finalT && !cardChip ? finalT.closing?.place ?? null : null;

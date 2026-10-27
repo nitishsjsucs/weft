@@ -25,6 +25,19 @@ export const DOCK_MIN_PX = 1280;
 /** The session storage key of the active conversation. */
 export const CONVERSATION_KEY = "weft.agent.thread.v1";
 
+/**
+ * The card's header names the conversation. Until it has a name of its own (its first question, cut by
+ * conversationTitleOf, stands in until the agent writes a title), a header that would only repeat the question in the
+ * bubble below says "Weft agent" instead (Nitish, 2026-10-27: the question is never shown twice).
+ */
+export function cardTitleFor(conversation: string | null | undefined, question: string | null | undefined): string {
+  const words = (s: string | null | undefined) => (s ?? "").replace(/(?:…|\.\.\.)$/, "").replace(/\s+/g, " ").trim().replace(/[?.!]+$/, "").toLowerCase();
+  const t = (conversation ?? "").trim();
+  const q = words(question);
+  const repeats = !!q && (words(t) === q || (/(?:…|\.\.\.)$/.test(t) && q.startsWith(words(t))));
+  return t && !repeats ? t : C.panelTitle;
+}
+
 export function conversationTitleOf(question: string): string {
   const t = String(question ?? "").replace(/\s+/g, " ").trim();
   if (t.length <= TITLE_CHARS) return t;
