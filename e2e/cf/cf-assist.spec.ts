@@ -54,9 +54,9 @@ test("the cursor assistant on a leased hosted world: resolver, go there, show, v
 
   await test.step("a where question takes the instant path: no model, words and Take me there in the panel, which opens the audit log", async () => {
     const card = await ask(page, "Where is the audit log?");
-    // The dialogue at the pointer gives the summary; its follow-up actions are the panel's (UI revamp feature 1).
+    // The card at the pointer gives the summary and its one action row offers Take me there (option B card).
     await expect(card.getByTestId(AM.summary)).toContainText("audit log");
-    await expect(card.getByTestId(A.place)).toHaveCount(0);
+    await expect(card.getByTestId(A.place)).toHaveText("Take me there");
     // The audit log is on another page and the question did not ask to be shown: nothing moves until the button is pressed.
     await expect(page).toHaveURL(/\/app\/?$/);
     await card.getByTestId(AM.details).click();

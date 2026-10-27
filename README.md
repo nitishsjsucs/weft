@@ -146,22 +146,42 @@ voice or by typing (Nitish's decisions of 2026-10-25, research/cursor-assistant.
 
 Where the answer goes (agent mode, Nitish's decisions of 2026-10-26):
 
-- **The answer is a dialogue at the pointer.** Every question asked there is answered in a small dialogue next to the
-  cursor (a bottom sheet on a phone): a summary of three to four lines at most that always says what it is about
-  ("Four paychecks need review on this draft."), never only "go to the panel"; **View more details**; and a follow-up
-  field ("Ask a follow-up..."). Every answer opens with a short grounded summary whose dates come from the records,
-  not the request: the prompt asks for one (prompt revision am.r2, assist as.r8), and code takes the dialogue's
-  summary from the grounded answer itself (its opening sentences, or a list's items) and adds what waits for a
-  decision from the stored approval cards, so its figures are ones the grounding check saw (the trace's `brief`,
-  `packages/contracts/src/ext/agent-mode.ts`). The dialogue shows as many whole sentences of it as fit in four lines
-  at its own width, always keeping the line about what waits for approval (`fitDialogue`), so a sentence is never cut
-  mid-way. Spoken answers read this summary, never the full answer. A task or handoff says what it works on ("Working
-  on “...”") and then its summary, or that it stopped before it had an answer. The dialogue has no buttons that act:
-  Show me, Take me there, choices, approval cards and Open run are the panel's.
-- **The panel opens only on View more details.** It opens on the turn with the full answer (docked as the 340 px
-  column at 1280 px and wider, over the page below that, full screen on a phone) and moves focus to its heading.
-  That open never writes the panel preference (`weft.agentOpen`); only your own toggle does. Every turn asked at the
-  pointer is written into the panel's thread either way; a closed panel stays closed until you ask for it.
+- **A short answer is a card at the pointer.** A short lookup asked there is answered in a small card next to the
+  cursor (a bottom sheet on a phone), the panel's own turn made small (option B, Nitish 2026-10-27): a header with the
+  conversation's title on one gray line, **Open in panel** (**Show below** on the Agent page, which has no panel: the
+  turn is in its feed) and Close; the question on one line in the grey bubble; a summary of three lines at most that
+  always says what it is about ("Four paychecks need review on this draft."), never only "go to the panel"; one
+  action row with at most one **Show me** chip or **Take me there**, then **Copy** (the whole answer) and **Read
+  aloud** (its spoken line; a Stop square while it speaks); and a follow-up field ("Ask a follow-up...") that
+  continues the same conversation. Every answer opens with a short grounded summary whose dates come from the
+  records, not the request: the prompt asks for one (prompt revision am.r2, assist as.r8), and code takes the card's
+  summary from the grounded answer itself (its opening sentences, or a list's items) and adds what
+  waits for a decision from the stored approval cards, so its figures are ones the grounding check saw (the trace's
+  `brief`, `packages/contracts/src/ext/agent-mode.ts`). The card shows as many whole sentences of it as fit in three
+  lines at its own width, always keeping the line about what waits for approval (`fitDialogue`), so a sentence is
+  never cut mid-way. Spoken answers read this summary, never the full answer. Choices, approval cards and Open run
+  are the panel's. **Speak answers** and, while it is on, **Keep listening after a spoken answer** are switches in
+  the Viewing as menu, each saying On or Off.
+- **While a question works the cursor shows a status pill** (hand-off variant 1, Nitish 2026-10-27, at 1280 px and
+  wider): one line with a small spinner in the agent red-orange, the step it is on in the panel's work line words
+  ("Working...", "Checking Caleb's time-off request…") and a Stop icon; Esc and a spoken "stop" work as before,
+  except that a menu, a dialog or a field you went to while it works (in the panel or on the Agent page) takes its own
+  Escape first, as the panel's mic does. A short lookup then grows into the card where you were looking. The card shrinking to the pill and growing back move
+  over 220 ms on the ease-out curve; with reduced motion they just change.
+- **The panel opens on its own when the answer cannot live in the card**, and the answer lands there, never in the
+  card first: a handoff or a task (the full agent: changes that need approval, comparisons, reports) as soon as it is
+  known, showing the turn's live work line; and an answer that turns out long (more than one paragraph, more than two
+  sentences, a list or steps, a table or chart, approval cards, more than one Show me chip) when it is in. The pill
+  then reads **Ready in the panel**, or **Needs your decision in the panel** when the turn filed changes that wait
+  for approval; pressing it moves focus to that turn, and it closes on the next click elsewhere or Esc. The panel
+  keeps the turn in view as its answer comes in, unless you scroll it, and if you started a new conversation or
+  picked another one meanwhile, pressing the pill brings the turn's conversation back. That
+  conversation's follow-ups are then the panel's (the pill has no follow-up field). A short answer never opens the
+  panel: its **Open in panel** opens it on the turn with the full answer and moves focus to its heading. The panel
+  docks as the 340 px column at 1280 px and wider; on the Agent page, which has no panel, the page's own feed takes
+  the turn. An automatic open never writes the panel preference (`weft.agentOpen`); only your own toggle does. Every
+  turn asked at the pointer is written into the panel's thread either way. Below 1280 px the card works as before: it
+  shows a task's "Working on “...”" and a long answer's summary, and the panel opens only from Open in panel.
 - **Each panel turn** (UI revamp, 2026-10-26) is the question as a heading ("You asked: ...") in a soft grey bubble,
   with a mic glyph when it was spoken and a small red-orange arrow when it was asked at the cursor (its tooltip says
   where). Then one quiet work line: "Worked for 4s · read 1 record", "... 2 changes need you" or "... 1 step failed",
@@ -225,9 +245,12 @@ How to open it and continue:
 - "Show me that" after a turn with one Show me chip plays that chip at once, with no run; with several it offers
   "Pick one:" in the panel while the dialogue asks which one. "Tell me more" answers at length. A whole "stop", "cancel" or
   "never mind" while a spoken question works stops it ("Stopped. Nothing else changes.").
-- **Keep listening after an answer** (the ear toggle beside Speak answers, off by default) opens the microphone for
-  8 s after a spoken answer to a spoken question, with a countdown ("Listening for a follow-up", "Stop listening");
-  silence closes it and stops the microphone, and once you speak the words wait for you to send them.
+- **Keep listening after a spoken answer** (a switch in the Viewing as menu, shown while Speak answers is on, off by
+  default) opens the microphone for 8 s after a spoken answer to a spoken question, with a countdown ("Listening for a
+  follow-up", "Stop listening"); silence closes it and stops the microphone, and once you speak the words wait for you
+  to send them. When the answer is the panel's (the pill says it is ready there), the window opens on the panel's mic
+  instead, where that conversation's follow-ups are ("Listening for a follow-up" in the composer), and on the Agent
+  page on its composer's mic.
 
 Nothing it can call approves, submits, saves, deletes, sends or runs anything: there is no such intent in the
 manifest, the executor refuses any control whose label, test id or anchor reads as a change, and the browser checks
@@ -240,8 +263,11 @@ already on the page.
 Bigger requests become a task held in the panel ([SPEC 9.13](SPEC.md)). A job in your words ("Get Lena Brooks's
 expense and Hollis Grey's bonus ready for payday", "Sort out...", "Take care of...") or a change ("Pay Hollis Grey an
 off-cycle bonus...") opens a task with the chat agent's own tools; an analysis ("Compare the last three pay runs") is
-handed to one too. The card says "Working on it in the panel." and the panel opens on the task's row: a quiet caption
-line for each record it reads (People, the expense, the pay run), each with the agent's one-line reason when that line
+handed to one too. At 1280 px and wider the panel opens on the task at once (on the Agent page, its feed takes it), and
+the cursor shows the status pill with the task's live line and Stop, then **Ready in the panel** or **Needs your
+decision in the panel** (on the Agent page, "below"), and voice out says "Working on it in the panel." Below that
+width the card says "Working on “...”" and its Open in panel opens it. The task's row in the panel has a quiet caption line
+for each record it reads (People, the expense, the pay run), each with the agent's one-line reason when that line
 checks out against what it read, the round, Continue now and Stop task. Every change is a proposal whose card waits in
 the panel with Approve and Deny ("Waiting for your decision. Approve or Deny on each card."), with **Show me in the
 Inbox** to see it there. Decide in the panel or the Inbox; the task picks up from your decisions in the same row and
@@ -290,7 +316,10 @@ Voice:
   straight to a clip. Every stop says why and what to do: no speech service here, no microphone found, the
   microphone busy in another app, the microphone not allowed, no speech heard, the transcription service unavailable
   or out of budget. Sending local audio to OpenAI is new (Nitish, 2026-10-25) and approved for this purpose only.
-- **Out.** Off by default; the speaker toggle in the card turns it on. A short answer is said whole. A long one says
+- **Out.** Off by default; the Speak answers switch in the Viewing as menu turns it on, and the card's Read aloud says
+  one answer when pressed (a Stop square while it speaks). Its progress line, and "Spoken answers are not available
+  in this browser." where nothing can speak, show under the card's answer, or under the status pill when the panel
+  holds the answer. A short answer is said whole. A long one says
   one grounded lead sentence, the first sentence of the answer of 20 characters or more (cut at 140), then "The rest is
   in the panel."; code picks the sentence and never rewrites it. Filed cards say their count ("I filed one change for
   your approval. It is in the panel. Nothing changes until you approve."), a task says "Working on it in the panel.",
@@ -328,12 +357,16 @@ the show tier table of 95 phrasings and the 40-case answer shape table), `apps/a
 `assist-conversation.test.ts`, the client cores in `apps/web/test/assist-*.test.ts` (the conversation rules, live
 captions' turn tracker and LocalAgreement, the pinned model files), the browser golden paths
 `e2e/gp27-cursor-assistant.spec.ts` (1440 by 900 and 390 by 844, speech recognition faked with a fixed transcript),
-`e2e/gp28-task-presenter.spec.ts` (a task held in the panel) and `e2e/gp29-conversation.spec.ts` (one conversation:
+`e2e/gp28-task-presenter.spec.ts` (a task held in the panel), `e2e/gp29-conversation.spec.ts` (one conversation:
 short at the pointer, long in the panel, follow-ups from both, nothing moved without a show request, a proposal and a
-spoken approve refused, live words from a stubbed recognizer), the task scenarios `pnpm eval:task` and the capped live
-gate `evals/live/l7-assist-task.ts`, and the hosted check `e2e/cf/cf-assist.spec.ts`. Screenshots: `42-assist-point`,
-`43-assist-navigate`, `44-assist-answer`, `45-assist-handoff`, `46-assist-walkthrough`, `47-assist-long-answer`,
-`48-assist-live-words`, `49-assist-proposal`, `50-assist-follow-up` and `51-assist-phone`.
+spoken approve refused, live words from a stubbed recognizer) and `e2e/gp30-agent-mode.spec.ts` (agent mode, the
+answer card with its one Show me chip, Copy and Read aloud, the status pill and its Stop, the panel opening on its
+own, the morph between them, keep listening into the panel, and the Viewing as switches), the task scenarios
+`pnpm eval:task` and the capped live gate `evals/live/l7-assist-task.ts`, and the hosted check
+`e2e/cf/cf-assist.spec.ts`.
+Screenshots: `42-assist-point`, `43-assist-navigate`, `44-assist-answer`, `45-assist-handoff`, `46-assist-walkthrough`,
+`47-assist-long-answer`, `48-assist-live-words`, `49-assist-proposal`, `50-assist-follow-up`, `51-assist-phone`,
+`61-assist-pill-working` and `62-assist-voice-switches`.
 
 Things to try in the demo:
 
@@ -741,27 +774,34 @@ Flows on the base world, retaken on 2026-10-23 for the sidebar's Agent item and 
     Approve, viewed as Sam) and `23b-time-off-calendar` (Hardware in November, 33% out on Nov 23 to 25).
   - `25-chat-chart` (payroll cost by month as a stacked bar chart with a Table toggle, under the closed work line
     "Worked for 1s · read 1 record").
-- The cursor assistant, added on 2026-10-24 and retaken for agent mode on 2026-10-26 (`screens cursor assistant`,
-  `screens cursor assistant change in the panel`, `screens cursor assistant live words` and `screens cursor assistant
-  phone` in the same file): `42-assist-point` (Approve on Ruth's time-off card in the Inbox ringed in place, the
-  dialogue's summary at the pointer, and the panel's turn with the red-orange arrow in its question bubble),
-  `43-assist-navigate` (asked to be shown: the Oct 30 draft opened with Needs review ringed), `44-assist-answer`
-  ("Where is the audit log?" as a dialogue: the summary, View more details and the follow-up field with the Continues
-  chip; the panel holds Take me there), `45-assist-handoff` (an analysis handed to the full agent: its summary in the
-  dialogue, the cited answer with its named chip and Show me buttons in the panel), `46-assist-walkthrough` (walk me
+- The cursor assistant, added on 2026-10-24, retaken for agent mode on 2026-10-26 and for the option B card and the
+  status pill on 2026-10-27 (`screens cursor assistant`, `screens cursor assistant change in the panel`, `screens
+  cursor assistant status pill`, `screens cursor assistant voice switches`, `screens cursor assistant live words` and
+  `screens cursor assistant phone` in the same file): `42-assist-point` (Approve on Ruth's time-off card in the Inbox
+  ringed in place; the answer runs past a card, so the pill at the pointer says "Ready in the panel" and the panel is
+  open on the answer, its question bubble with the red-orange arrow), `43-assist-navigate` (asked to be shown: the Oct
+  30 draft opened with Needs review ringed, and the short answer as the card at the pointer), `44-assist-answer`
+  ("Where is the audit log?" as the option B card: the conversation's title with Open in panel and Close, the question
+  on one line, the summary, the action row with Take me there, Copy and Read aloud, and the follow-up field with no
+  Continues chip), `45-assist-handoff` (an analysis handed to the full agent: the pill says "Ready in the panel", and
+  the panel is open on the cited answer with its named chip and Show me buttons), `46-assist-walkthrough` (walk me
   through: step 1 of 5 of running payroll, on the tour's ring), `47-assist-long-answer` (the steps of running payroll:
-  the dialogue's one-sentence summary, the list and its Take me there in the panel), `48-assist-live-words`
-  (hands-free listening from a double right-click: the caption of committed words with the tentative tail in gray,
-  over the pill with Cancel, the level bars, the time listened and Send,
-  from a stubbed recognizer), `49-assist-proposal` (an off-cycle bonus as a task: the dialogue's summary, and in the
-  panel its card with High risk, Moves money and Can't be undone, then Continue now, Stop task, Show me what happened
-  and Show me in the Inbox), `50-assist-follow-up` (Ctrl or Cmd J within 10 minutes: "Continues: <title>") and
-  `51-assist-phone` (a long answer on a phone after View more details: the full-screen panel). Resting shots move the
-  pointer out of the window first.
+  the pill says "Ready in the panel", and the panel is open on the list and its Take me there),
+  `48-assist-live-words` (hands-free listening from a double right-click: the caption of committed words with the
+  tentative tail in gray, over the pill with Cancel, the level bars, the time listened and Send, from a stubbed
+  recognizer), `49-assist-proposal` (an off-cycle bonus as a task: the pill says "Needs your decision in the panel",
+  and in the panel its card with High risk, Moves money and Can't be undone, then Continue now, Stop task, Show me what
+  happened and Show me in the Inbox), `50-assist-follow-up` (Ctrl or Cmd J within 10 minutes: the composer's
+  "Continues: <title>"), `51-assist-phone` (a long answer on a phone after Open in panel: the full-screen panel),
+  `61-assist-pill-working` (a hand-off while it works: the pill at the pointer with the red-orange spinner, the live
+  line the panel's work line says, "Thinking...", and Stop, and the panel opened on its own on that turn) and `62-assist-voice-switches` (the
+  Viewing as menu with Speak answers on and Keep listening after a spoken answer under it, each saying On or Off).
+  Resting shots move the pointer out of the window first.
 - The UI revamp, added on 2026-10-26 (`screens UI revamp ...` in the same file; a browser screenshot never draws the
   cursor itself, so the agent cursor is not in them): `52-agent-mode` (a right-click on Lena Brooks's row: the red-orange
   outline, the "Agent mode · Esc to leave" pill and the composer about her), `53-agent-dialogue` (its answer as the
-  dialogue: "4 paychecks need review on this draft.", View more details and the follow-up field),
+  option B card: the title with Open in panel and Close, the question on one line, "4 paychecks need review on this
+  draft.", the action row with Copy and Read aloud, and the follow-up field),
   `54-agent-push-to-talk` (the right button held: "Talking… release to send" with the level bars and the words so far),
   `56-panel-turn` (the panel's turn for "Compare the last three pay runs": the grey question, the closed work line,
   the answer with its "3 pay runs" chip, four outline buttons, Copy and Retry), `57-panel-work-line` (the same turn with

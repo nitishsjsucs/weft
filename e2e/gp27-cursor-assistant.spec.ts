@@ -3,9 +3,11 @@
 // mode with the composer about the thing under the pointer, and a double right-click listens hands-free until a second
 // one sends (speech recognition is replaced here by a fake that hears a fixed transcript; gp30 covers agent mode
 // itself); Ctrl or Cmd J opens the composer. Each question is an assist run on the scripted provider, or the instant
-// resolver with no model at all. The answer is a dialogue at the pointer with its summary, View more details and a
-// follow-up field; the full answer and every button that acts are the panel's. Nothing moves the page unless the
-// request asked to be shown ("show me", "open", "walk me through") or the person presses a button in the panel:
+// resolver with no model at all. A short answer is a card at the pointer (option B): the conversation's title with
+// Open in panel, the question, its summary, one action row (at most one Show me or Take me there, Copy, Read aloud) and
+// a follow-up field; the full answer and every other button are the panel's. A long answer, a hand-off or a task opens
+// the panel on its own while the pointer's status pill says it is ready there (hand-off variant 1, Nitish 2026-10-27). Nothing moves the page unless the
+// request asked to be shown ("show me", "open", "walk me through") or the person presses a button:
 // "where" rings what is on this page and otherwise answers in words with "Take me there". The spec checks pointing in place, show through typed
 // intents and through a row, the refusal to approve, the deep link a show lands on, a handoff and a change held in
 // the panel (its cards, Show me in the Inbox, the task dot, Stop task), a choice, a walkthrough asked for (and the
@@ -107,22 +109,39 @@ const lastTurn = (page: Page): Locator => panel(page).locator("article").last();
 /** The run feed of one run in the panel. */
 const feedOf = (page: Page, runId: string): Locator => panel(page).locator(`[data-tour="agent-run"][data-run-id="${runId}"]`);
 
-/** The answer at the pointer: a dialogue with its summary, View more details and a follow-up field, and nothing that acts. */
+/**
+ * The answer at the pointer (option B): the header's title with Open in panel, its summary, one action row (at most one
+ * Show me chip or Take me there, then Copy and Read aloud) and a follow-up field; no choices, approval cards or voice
+ * switches.
+ */
 async function dialogue(page: Page): Promise<Locator> {
   const card = page.getByTestId(A.popover);
   await expect(card.getByTestId(AM.summary)).toBeVisible();
-  await expect(card.getByTestId(AM.details)).toHaveText("View more details");
+  await expect(card.getByTestId(AM.cardTitle)).not.toBeEmpty();
+  await expect(card.getByTestId(AM.details)).toHaveAttribute("aria-label", "Open in panel");
   await expect(card.getByTestId(A.reply)).toHaveAttribute("placeholder", "Ask a follow-up...");
-  for (const id of [A.chip, A.choice, A.place, A.toPanel, A.card]) await expect(card.getByTestId(id)).toHaveCount(0);
+  const row = card.getByTestId(AM.actions);
+  await expect(row.getByTestId(AM.copy)).toHaveAttribute("aria-label", "Copy");
+  await expect(row.getByTestId(AM.readAloud)).toHaveAttribute("aria-label", "Read aloud");
+  expect((await row.getByTestId(A.chip).count()) + (await row.getByTestId(A.place).count()), "one Show me or Take me there at most").toBeLessThanOrEqual(1);
+  for (const id of [A.choice, A.toPanel, A.card, A.voiceOut, A.keepListening, A.continues]) await expect(card.getByTestId(id)).toHaveCount(0);
   return card;
 }
 
-/** The full answer is the panel's: the dialogue shows its summary, and View more details opens the panel on it. */
-async function answerInPanel(page: Page): Promise<Locator> {
-  const card = await dialogue(page);
-  await card.getByTestId(AM.details).click();
-  await expect(page.getByTestId(A.popover)).toHaveCount(0);
+/**
+ * An answer that cannot live in the card (a long one, a tainted one, a hand-off's) is the panel's (hand-off variant 1,
+ * Nitish 2026-10-27): the panel opens on it by itself, the pointer shows only the pill that says it is ready there
+ * (`state`: or that a decision waits there), never the card, and pressing the pill closes it on the turn.
+ */
+async function answerInPanel(page: Page, state: "ready" | "decision" = "ready"): Promise<Locator> {
+  const card = page.getByTestId(A.popover);
+  const pill = card.getByTestId(AM.pill);
+  await expect(pill).toHaveAttribute("data-state", state, { timeout: 20_000 });
+  await expect(card.getByTestId(AM.summary), "the answer is not in the card").toHaveCount(0);
+  await expect(card.getByTestId(A.reply), "the pill has no follow-up field").toHaveCount(0);
   await expect(panel(page)).toBeVisible();
+  await pill.click();
+  await expect(page.getByTestId(A.popover)).toHaveCount(0);
   return lastTurn(page).getByTestId(TID.agentAnswer);
 }
 
@@ -201,11 +220,13 @@ test.describe("GP27 the cursor assistant", () => {
       await expect(page.getByTestId(A.bubble)).toHaveText("Approve it here");
       await ringed(page, card.getByTestId("inbox-approve"));
       await expect(page).toHaveURL(/\/app\/inbox$/);
-      // The dialogue gives the summary; the panel has the whole answer, and the turn says how and where it was asked.
-      await expect(page.getByTestId(AM.summary)).toContainText("Time-off decisions wait in the Inbox");
+      // The answer runs past what a card holds: the panel opens on it by itself, and the turn says how and where it
+      // was asked.
       const answer = await answerInPanel(page);
       await expect(answer).toContainText("Time-off decisions wait in the Inbox");
       const turn = lastTurn(page);
+      // The pill took focus to the turn's heading.
+      await expect(turn.getByRole("heading")).toBeFocused();
       await expect(turn.getByRole("heading")).toContainText("Where do I approve Ruth's time off?");
       await expect(turn.getByRole("img", { name: "Spoken question" })).toBeVisible();
       // Asked at the cursor: the red-orange arrow in the bubble names where (UI revamp feature 4; no meta line).
@@ -224,7 +245,7 @@ test.describe("GP27 the cursor assistant", () => {
 
     await test.step("a name no card on the page holds is said plainly: another person's Approve is never ringed", async () => {
       await ask(page, "Where do I approve Zed's time off?");
-      await expect(page.getByTestId(A.popover).getByTestId(A.note)).toHaveText("Nothing on this page names Zed, so I did not point at anyone else's.");
+      // The answer is the panel's: the note the pointing left is on its turn there.
       await answerInPanel(page);
       await expect(lastTurn(page).getByTestId(A.note)).toHaveText("Nothing on this page names Zed, so I did not point at anyone else's.");
       await expect(page.getByTestId(A.bubble)).toHaveCount(0);
@@ -279,7 +300,6 @@ test.describe("GP27 the cursor assistant", () => {
       const run = await accepted;
       expect(run.lane).toBe("assist");
       expect(run.show).toBe("none");
-      await expect(popover.getByTestId(AM.summary)).toBeVisible();
       await expect(popover.getByTestId(A.task)).toHaveCount(0);
       // The card is on the page under the pointer: no copy of it at the pointer or in the panel.
       await expect(popover.getByTestId(A.card)).toHaveCount(0);
@@ -293,7 +313,7 @@ test.describe("GP27 the cursor assistant", () => {
     });
   });
 
-  test("goes there when asked, answers in a dialogue at the pointer with the rest in the panel, and the deep link reopens the view", async ({ page, weft }) => {
+  test("goes there when asked, answers in a card at the pointer, or in the panel when it is long, and the deep link reopens the view", async ({ page, weft }) => {
     await openApp(page, "/app/inbox");
 
     await test.step("go there: asked to be shown, the Oct 30 draft opens with its Needs review section ringed", async () => {
@@ -309,7 +329,7 @@ test.describe("GP27 the cursor assistant", () => {
       await expect(lastTurn(page).getByTestId(CT.effectLine).first()).toBeVisible();
     });
 
-    await test.step("the answer is a dialogue at the pointer: its summary, View more details and a reply row; Take me there is the panel's", async () => {
+    await test.step("the answer is a card at the pointer: its summary, one action row with Take me there, and a reply row; the voice switches are in Viewing as", async () => {
       const accepted = acceptedRun(page);
       const popover = await ask(page, "Where is the audit log?");
       expect((await accepted).show).toBe("locate");
@@ -319,12 +339,13 @@ test.describe("GP27 the cursor assistant", () => {
       await expect(popover).toHaveAttribute("aria-label", "Weft assistant");
       await dialogue(page);
       await expect(popover.getByTestId(AM.summary)).toContainText("Every change is a row in the audit log");
-      // The audit log is on another page: words, and a button that goes there only when pressed, in the panel.
+      // The audit log is on another page: words, and a button that goes there only when pressed, on the card and in
+      // the panel.
       await expect(page).toHaveURL(new RegExp(`/app/payroll/${SEED.draftRun}$`));
       await expect(page.getByTestId(A.bubble)).toHaveCount(0);
-      // The voice toggle keeps its name; aria-pressed says whether it is on.
-      await expect(popover.getByTestId(A.voiceOut)).toHaveAttribute("aria-label", "Speak answers");
-      await expect(popover.getByTestId(A.voiceOut)).toHaveAttribute("aria-pressed", "false");
+      await expect(popover.getByTestId(AM.actions).getByTestId(A.place)).toHaveAttribute("data-route", "/app/audit");
+      // The card has no voice switches: Speak answers lives in the Viewing as menu (gp30 covers it).
+      await expect(popover.getByTestId(A.voiceOut)).toHaveCount(0);
       // Shift and right-click is the browser's own menu: the assistant leaves it alone, and the answer stays.
       await page.evaluate(() => { const w = window as unknown as { __menu?: boolean | null }; w.__menu = null; document.addEventListener("contextmenu", (e) => { setTimeout(() => { w.__menu = e.defaultPrevented; }, 0); }, { once: true }); });
       const h1 = (await page.locator("main h1").first().boundingBox())!;
@@ -342,7 +363,7 @@ test.describe("GP27 the cursor assistant", () => {
       await page.goto(`/app/payroll/${SEED.draftRun}`);
     });
 
-    await test.step("a grounded count is one fact: the dialogue says it, and View more details opens it in the panel with its citation", async () => {
+    await test.step("a grounded count is one fact: the card says it, and Open in panel opens it in the panel with its citation", async () => {
       await expect(page.getByTestId(TID.simClock)).toBeVisible();
       const popover = await ask(page, "How many paychecks need review on this draft?");
       await expect(popover.getByTestId(AM.summary)).toHaveText(`${SEED.needsReview} paychecks need review on this draft.`);
@@ -436,13 +457,11 @@ test.describe("GP27 the cursor assistant", () => {
     await openApp(page, "/app");
     let filed = "";
 
-    await test.step("analysis: handed off, its summary in the dialogue, and Show me buttons in the panel; the page moves only on a press", async () => {
+    await test.step("analysis: handed off, the panel holds it with its Show me buttons and the pointer's pill says it is ready there; the page moves only on a press", async () => {
       await ask(page, "Compare the last three pay runs and show me the outliers");
-      // The handoff works in the conversation: the dialogue says on what (never only where), then its summary once the
-      // full agent answers (the scripted one answers at once; the Stop task step below sees the working line).
-      const summary = page.getByTestId(AM.summary);
-      await expect(summary).toContainText("the open draft stands out", { timeout: 20_000 });
-      await dialogue(page);
+      // The handoff is the panel's from the moment it is known; the pointer's pill says where it is once the full agent
+      // answers (the scripted one answers at once; the Stop task step below sees the working line).
+      await expect(await answerInPanel(page)).toContainText("the open draft stands out");
       const feed = panel(page).locator('[data-tour="agent-run"]').last();
       await expect(feed).toHaveAttribute("data-status", "done");
       await expect(feed.getByTestId(TID.agentAnswer)).toContainText("the open draft stands out");
@@ -463,12 +482,13 @@ test.describe("GP27 the cursor assistant", () => {
         await ask(page, "Pay Hollis Grey an off-cycle bonus of $1,500.00 with payday Oct 27");
         const { runId, lane } = await accepted;
         expect(lane, "code read a change: the task lane, with no assist step").toBe("task");
-        await expect(page.getByTestId(AM.summary)).toContainText("Working on “Pay Hollis Grey an off-cycle bonus");
         const p = await eventually(() => weft.proposals("pending"), (ps) => ps.find((x) => x.command === "payroll.propose_off_cycle"), "the task files the off-cycle proposal");
         expect(p.proposerRunId).toBe(runId);
-        // Settled waiting: the dialogue says what waits for a decision, with no button to decide it there.
-        await expect(page.getByTestId(AM.summary)).toContainText(/approv/i);
-        await dialogue(page);
+        // Settled waiting: the pointer's pill says a decision waits in the panel, with no button to decide it there.
+        const pill = page.getByTestId(A.popover).getByTestId(AM.pill);
+        await expect(pill).toHaveAttribute("data-state", "decision");
+        await expect(pill).toHaveText("Needs your decision in the panel");
+        await expect(page.getByTestId(A.popover).getByRole("button", { name: /Approve|Deny/ })).toHaveCount(0);
         await page.keyboard.press("Escape");
         const feed = feedOf(page, runId);
         await expect(feed.getByTestId(W3_CHAT_TID.card(p.id))).toBeVisible();
@@ -928,10 +948,9 @@ test.describe("GP27 the cursor assistant", () => {
       const accepted = acceptedRun(page);
       await ask(page, "Give Felix Wainwright a raise of 2 percent from November 16");
       const chatId = await handedTo((await accepted).runId);
-      // The dialogue says what the task works on; the panel holds it, its first model step held (scenarios/chat_held_raise.json).
-      await expect(page.getByTestId(AM.summary)).toContainText("Working on “Give Felix Wainwright a raise of 2 percent from November 16”");
-      await expect(page.getByTestId(AM.details)).toBeVisible();
-      // The dialogue stays until dismissed (it may sit over the panel); closing it leaves the task working.
+      // The panel holds the task, its first model step held (scenarios/chat_held_raise.json); the pointer's pill works.
+      await expect(page.getByTestId(A.popover).getByTestId(AM.pill)).toHaveAttribute("data-state", "working");
+      // The pill stays until dismissed; closing it leaves the task working.
       await page.keyboard.press("Escape");
       await expect(page.getByTestId(A.popover)).toHaveCount(0);
       const feed = feedOf(page, chatId);
@@ -1146,7 +1165,7 @@ test.describe("GP27 the cursor assistant", () => {
     });
   });
 
-  test("on a phone (390 by 844) the answer is a bottom sheet and View more details the full-screen panel, with no sideways scroll", async ({ page }) => {
+  test("on a phone (390 by 844) the answer is a bottom sheet and Open in panel the full-screen panel, with no sideways scroll", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openApp(page, "/app");
     await test.step("the answer's summary is in the sheet, 16 px from each side and from the bottom", async () => {
@@ -1172,10 +1191,10 @@ test.describe("GP27 the cursor assistant", () => {
       expect(b.y).toBeGreaterThanOrEqual(0);
       await dismiss(page);
     });
-    await test.step("a long answer stays a summary in the sheet; View more details opens the panel over the whole screen, with Back to page", async () => {
+    await test.step("a long answer stays a summary in the sheet; Open in panel opens the panel over the whole screen, with Back to page", async () => {
       const sheet = await ask(page, "How do I run payroll end to end?");
       await expect(sheet.getByTestId(AM.summary)).toBeVisible();
-      // The panel opens only on View more details.
+      // The panel opens only on Open in panel.
       await page.waitForTimeout(500);
       await expect(panel(page)).toHaveCount(0);
       await sheet.getByTestId(AM.details).click();

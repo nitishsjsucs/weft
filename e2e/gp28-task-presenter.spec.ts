@@ -69,9 +69,13 @@ test.describe("GP28 a task held in the panel", () => {
       expect(lane, "code read a task: the task lane").toBe("task");
       const feed = feedOf(page, runId);
 
-      await test.step("the dialogue says what the task works on; the panel holds its reads as caption lines with the grounded why line", async () => {
-        await expect(popover.getByTestId(AM.summary)).toContainText("Working on “");
-        await expect(popover.getByTestId(AM.details)).toBeVisible();
+      await test.step("the panel holds the task from the start, the pointer shows only its pill, and the panel's reads are caption lines with the grounded why line", async () => {
+        // Hand-off variant 1 (Nitish 2026-10-27): the task is the panel's as soon as it is known; the pointer never
+        // shows a card for it.
+        await expect(feed).toBeVisible();
+        await expect(popover).toHaveAttribute("data-form", "pill");
+        await expect(popover.getByTestId(AM.pill)).toBeVisible();
+        await expect(popover.getByTestId(AM.summary)).toHaveCount(0);
         await page.keyboard.press("Escape");
         await expect(page.getByTestId(A.popover)).toHaveCount(0);
         // The caption lines wait inside the task's closed work line (UI revamp feature 4).
@@ -190,13 +194,14 @@ test.describe("GP28 a task held in the panel", () => {
     expect(await page.evaluate(() => window.localStorage.getItem("weft.assist.task.quiet.v1"))).toBeNull();
   });
 
-  test("on a phone (375 px) View more details opens the task's panel over the whole screen, with no sideways scroll, and its cards in reach", async ({ page }) => {
+  test("on a phone (375 px) Open in panel opens the task's panel over the whole screen, with no sideways scroll, and its cards in reach", async ({ page }) => {
     await setCanPropose(page, true);
     try {
       await page.setViewportSize({ width: 375, height: 812 });
       await openApp(page, "/app");
       const { runId, popover } = await ask(page, PAYDAY);
-      // The panel never opens on its own: the dialogue's View more details opens it.
+      // On a phone the panel does not open on its own (the status pill and the panel's own open are the desk's): the
+      // card's Open in panel opens it.
       await expect(popover.getByTestId(AM.summary)).toContainText("Working on “");
       await expect(panel(page)).toHaveCount(0);
       await popover.getByTestId(AM.details).click();
@@ -219,7 +224,7 @@ test.describe("GP28 a task held in the panel", () => {
       await overlay.getByRole("button", { name: "Back to page" }).click();
       await expect(panel(page)).toHaveCount(0);
       await expect(page).toHaveURL(/\/app$/);
-      expect(await page.evaluate(() => window.localStorage.getItem("weft.agentOpen")), "the open View more details made is not the person's preference").toBeNull();
+      expect(await page.evaluate(() => window.localStorage.getItem("weft.agentOpen")), "the open Open in panel made is not the person's preference").toBeNull();
     } finally {
       await setCanPropose(page, false);
     }

@@ -214,10 +214,11 @@ test("screens wave 3 integrations and chart", async ({ page }) => {
 });
 
 // The cursor assistant (README "The cursor assistant"), the quick way into the conversation the docked Weft agent panel
-// holds: a ring in place, a show asked for, a short answer at the pointer, a long one in the panel with the card's
-// pointer to it, a handoff and a change held in the panel, a walkthrough asked for, live words while listening (a
-// stubbed recognizer, no model downloaded), a follow-up that continues the conversation, and the phone's full-screen
-// panel. The assistant's own card stays open in the shot; rest() only moves focus and the pointer away.
+// holds: a ring in place, a show asked for, a short answer at the pointer, a long one in the panel with the pointer's
+// status pill saying it is ready there (hand-off variant 1), a handoff and a change held in the panel, a walkthrough
+// asked for, live words while listening (a stubbed recognizer, no model downloaded), a follow-up that continues the
+// conversation, and the phone's full-screen panel. The assistant's own card or pill stays open in the shot; rest()
+// only moves focus and the pointer away.
 test("screens cursor assistant", async ({ page, weft }) => {
   await weft.post("/v1/routines/rt_time_off_requests/trigger", {});
   const prp = await eventually(() => weft.proposals("pending"), (ps) => ps.find((p: Proposal) => p.command === "time_off.decide"), "Ruth's time-off decision in the Inbox");
@@ -231,20 +232,23 @@ test("screens cursor assistant", async ({ page, weft }) => {
   await openApp(page, "/app/inbox");
   await viewAs(page, "dana");
   await expect(page.getByTestId(tid.inboxCard(prp.id))).toBeVisible();
-  // Where: the Approve control on this page is ringed; the dialogue at the pointer gives the summary.
+  // Where: the Approve control on this page is ringed; the answer runs past a card, so the panel holds it and the
+  // pointer's pill says it is ready there.
   await ask("Where do I approve Ruth's time off?", { x: 760, y: 140 });
   await expect(page.getByTestId(A.bubble)).toHaveText("Approve it here");
-  await expect(page.getByTestId(AM.summary)).toBeVisible();
+  await expect(page.getByTestId(AM.pill)).toHaveAttribute("data-state", "ready");
   await shot(page, "42-assist-point");
   await page.keyboard.press("Escape");
-  // Asked to be shown: the draft opens with Needs review ringed.
+  // Asked to be shown: the draft opens with Needs review ringed, and the answer is two sentences that name no record
+  // (answerHome: short), so it is the card at the pointer, never the pill.
   await ask("Show me the Oct 30 payroll flags", { x: 760, y: 140 });
   await expect(page).toHaveURL(/\/app\/payroll\/pay_2026_10_30/);
   await expect(page.getByTestId(A.bubble)).toHaveText("Needs review");
-  await expect(page.getByTestId(AM.summary)).toBeVisible();
+  await expect(page.getByTestId(AM.summary)).toContainText("These paychecks need review");
+  await expect(page.getByTestId(AM.pill)).toHaveCount(0);
   await shot(page, "43-assist-navigate");
   await page.keyboard.press("Escape");
-  // The answer at the pointer: its summary, View more details and the reply row.
+  // The answer at the pointer: the conversation's title with Open in panel, the question, its summary, one action row and the reply row.
   await openApp(page, "/app/payroll");
   await ask("Where is the audit log?", { x: 700, y: 160 });
   await expect(page.getByTestId(AM.summary)).toContainText("Every change is a row in the audit log");
@@ -260,17 +264,18 @@ test("screens cursor assistant", async ({ page, weft }) => {
   await page.evaluate(() => document.documentElement.dispatchEvent(new PointerEvent("pointerleave")));
   await page.screenshot({ path: `${OUT}/50-assist-follow-up.png` });
   await page.keyboard.press("Escape");
-  // A long answer: the steps of a how-to are a list; the dialogue gives its summary, and View more details the panel.
+  // A long answer: the steps of a how-to are a list; the panel opens on it by itself and the pill says it is ready there.
   await openApp(page, "/app/payroll/pay_2026_10_30");
   await ask("How do I run payroll end to end?", { x: 760, y: 140 });
-  await expect(page.getByTestId(AM.summary)).toContainText("say walk me through it");
+  await expect(page.getByTestId(AM.pill)).toHaveAttribute("data-state", "ready");
   await expect(page.locator("[data-agent-panel] article").last().getByTestId(TID.agentAnswer)).toContainText("say walk me through it");
   await shot(page, "47-assist-long-answer");
   await page.keyboard.press("Escape");
-  // The handoff to the full agent: the dialogue says what it works on, then its summary; the panel holds the cited answer and its buttons.
+  // The handoff to the full agent: the panel holds it from the moment it is known, with the cited answer and its
+  // buttons, and the pointer's pill says it is ready there.
   await openApp(page, "/app");
   await ask("Compare the last three pay runs and show me the outliers", { x: 760, y: 140 });
-  await expect(page.getByTestId(AM.summary)).toContainText("the open draft stands out", { timeout: 20_000 });
+  await expect(page.getByTestId(AM.pill)).toHaveAttribute("data-state", "ready", { timeout: 20_000 });
   await expect(page.locator("[data-agent-panel] [data-tour=agent-run]").last()).toHaveAttribute("data-status", "done");
   await expect(page.locator("[data-agent-panel]").getByTestId(A.chip).first()).toBeVisible();
   await page.screenshot({ path: `${OUT}/45-assist-handoff.png` });
@@ -294,11 +299,47 @@ test("screens cursor assistant change in the panel", async ({ page, weft }) => {
     await page.getByTestId(A.input).press("Enter");
     const p = await eventually(() => weft.proposals("pending"), (ps) => ps.find((x: Proposal) => x.command === "payroll.propose_off_cycle"), "the task files the off-cycle proposal");
     await expect(page.locator("[data-agent-panel]").getByTestId(W3_CHAT_TID.card(p.id))).toBeVisible();
-    await expect(page.getByTestId(AM.summary)).toContainText(/approv/i, { timeout: 20_000 });
+    await expect(page.getByTestId(AM.pill)).toHaveAttribute("data-state", "decision", { timeout: 20_000 });
     await shot(page, "49-assist-proposal");
   } finally {
     await page.request.put("/api/v1/settings/agent", { data: { chatCanPropose: false }, headers: { "x-weft-principal": "usr_dana" } });
   }
+});
+
+// The status pill while a hand-off works (hand-off variant 1): the panel opened on its own on the turn's live work line,
+// and the pill at the pointer says the same step, with Stop. The chat run's first model step is held
+// (scenarios/chat_held_raise.json), so the shot is taken while it works.
+test("screens cursor assistant status pill", async ({ page, weft }) => {
+  await page.addInitScript(() => { try { window.localStorage.setItem("weft.agentOpen", "0"); } catch { /* storage blocked */ } });
+  await openApp(page, "/app");
+  await viewAs(page, "dana");
+  await page.mouse.move(760, 140);
+  await page.keyboard.press("ControlOrMeta+KeyJ");
+  const accepted = page.waitForResponse((r) => r.request().method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname));
+  await page.getByTestId(A.input).fill("Give Felix Wainwright a raise of 2 percent from November 16");
+  await page.getByTestId(A.input).press("Enter");
+  const { runId } = (await (await accepted).json()) as { runId: string };
+  await eventually(() => weft.get<{ handoff?: { to: string | null } }>(`/v1/agent/runs/${runId}/trace`), (t) => t.handoff?.to ?? undefined, "the request is handed to the full agent");
+  const pill = page.getByTestId(AM.pill);
+  await expect(pill).toHaveAttribute("data-state", "working");
+  await expect(page.locator("[data-agent-panel]")).toBeVisible();
+  await expect(pill.getByTestId(AM.pillLine)).not.toHaveText("Working...");
+  await shot(page, "61-assist-pill-working");
+  await pill.getByTestId(A.stop).click();
+  await expect(pill).toHaveAttribute("data-state", "stopped");
+});
+
+// The Viewing as menu with Speak answers on, and Keep listening after a spoken answer under it (the card's old voice
+// toggles, option B, Nitish 2026-10-27), each saying its state.
+test("screens cursor assistant voice switches", async ({ page }) => {
+  await openApp(page, "/app");
+  await viewAs(page, "dana");
+  await page.getByTestId(TID.viewingAs).click();
+  await page.getByTestId(A.voiceOut).click();
+  await expect(page.getByTestId(A.voiceOut)).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId(A.keepListening)).toContainText("Off");
+  await top(page, "62-assist-voice-switches", 640, true);
+  await page.keyboard.press("Escape");
 });
 
 test("screens cursor assistant live words", async ({ page }) => {
@@ -329,7 +370,7 @@ test("screens cursor assistant phone", async ({ page }) => {
 });
 
 // The UI revamp (Nitish, 2026-10-26; README "The UI revamp"): agent mode at the cursor with its pill and outline, the
-// dialogue's summary, push-to-talk's cue, the panel's chat turn with its work line and a citation's hover card, the
+// answer card (option B, 2026-10-27), push-to-talk's cue, the panel's chat turn with its work line and a citation's hover card, the
 // sidebar's icon strip and its peek, and a proposal card with its Details open. Agent mode shots keep the pointer where
 // it is (the cue and the outline follow it); a browser screenshot never draws the cursor itself.
 test("screens UI revamp agent mode", async ({ page }) => {

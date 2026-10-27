@@ -1,0 +1,30 @@
+{
+  "match": "^what is lena brooks'?s? (job )?title\\??$",
+  "agents": {
+    "main": [
+      {
+        "output": [
+          {
+            "type": "function_call",
+            "name": "people__get",
+            "arguments": {
+              "worker_id": "wrk_0026",
+              "response_format": "concise"
+            }
+          }
+        ]
+      },
+      {
+        "output": [
+          {
+            "type": "function_call",
+            "name": "ui__say",
+            "arguments": {
+              "text": "Lena Brooks is {{last.people__get.data.worker.title}} [{{last.people__get.resultId}}]."
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

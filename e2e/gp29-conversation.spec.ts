@@ -1,9 +1,10 @@
 // GP29. The conversation the cursor and the docked Weft agent panel share (the conversation spec; SPEC 9.12; README
-// "The cursor assistant"). One thread holds every turn from the pointer and from the panel. Every answer asked at the
-// pointer is a dialogue there with its summary (agent mode, Nitish 2026-10-26), and is written into the panel's
-// thread; the panel opens only on View more details (never writing the person's panel preference). Follow-ups from
-// either place continue the thread. Nothing
-// moves the page unless the request asks to be shown: the server's show tier and its allowlist, then the client's
+// "The cursor assistant"). One thread holds every turn from the pointer and from the panel. A short answer asked at the
+// pointer is a card there with its summary (agent mode, Nitish 2026-10-26), and every answer is written into the
+// panel's thread; one that cannot live in the card opens the panel on its own and the pointer's pill says it is ready
+// there (hand-off variant 1, Nitish 2026-10-27), never writing the person's panel preference. Follow-ups from either
+// place continue the thread. Nothing moves the page unless the request asks to be shown or a button is
+// pressed: the server's show tier and its allowlist, then the client's
 // fence. A change is a proposal whose card waits in the panel, and a spoken approve is refused in code. Live words
 // come from live captions, here with a stubbed recognizer in place of the Moonshine worker (no model is downloaded):
 // committed words in the text colour, the tentative tail in gray, the turn sent at its end, and the microphone's
@@ -14,7 +15,7 @@ import { CHAT_TURN_TID as TURN } from "../packages/contracts/src/ext/chat-turn";
 import { ASSIST_TID as A, CONVERSATION_TID as CT } from "../packages/contracts/src/ext/assist";
 import { AGENT_MODE_TID as AM } from "../packages/contracts/src/ext/agent-mode";
 import { W3_CHAT_TID, W3_SHELL_TID } from "../packages/contracts/src/index";
-import { stubbedCaptions } from "./assist-stubs";
+import { cursorSurface, stubbedCaptions, watchCursorSurface } from "./assist-stubs";
 
 const panel = (page: Page): Locator => page.locator("[data-agent-panel]");
 const lastTurn = (page: Page): Locator => panel(page).locator("article").last();
@@ -96,8 +97,9 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
     const { run, card } = await ask(page, "Where is the audit log?");
     expect(run.show, "a where question is the locate tier").toBe("locate");
     await expect(card.getByTestId(AM.summary)).toContainText("Every change is a row in the audit log");
-    // Take me there is a follow-up action: the panel's, never the dialogue's.
-    await expect(card.getByTestId(A.place)).toHaveCount(0);
+    // The card's one action row offers Take me there (option B card, Nitish 2026-10-27); nothing moves until it is pressed.
+    await expect(card.getByTestId(A.place)).toHaveText("Take me there");
+    await expect(card.getByTestId(A.place)).toHaveAttribute("data-route", "/app/audit");
     await expect(card.getByTestId(A.pointed)).toContainText("Every change is a row in the audit log");
     // Nothing moved, nothing was ringed, the panel did not open, and the person's preference is as they left it.
     await page.waitForTimeout(600);
@@ -122,31 +124,75 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
     await expect(panel(page).getByTestId(CT.title)).toHaveText("Where is the audit log?");
   });
 
-  test("a long answer is a summary at the pointer; the closed panel opens only on View more details, and the person's preference is not written", async ({ page }) => {
+  test("a long answer opens the closed panel on its own and lands there; the pill says Ready in the panel and takes focus to the turn; the preference is not written", async ({ page }) => {
     await panelClosed(page);
+    await watchCursorSurface(page);
     await openApp(page, "/app");
     const { run, card } = await ask(page, "How do I run payroll end to end?");
     expect(run.show).toBe("none");
-    // The dialogue gives the context in its own words: never only "the answer is in the panel".
-    await expect(card.getByTestId(AM.summary)).toContainText("say walk me through it");
-    await expect(card.getByTestId(AM.summary)).not.toContainText("in the panel");
-    await expect(card.getByTestId(A.pointed)).toContainText("say walk me through it");
-    await page.waitForTimeout(800);
+
+    await test.step("the answer cannot live in the card (a list of steps): the panel opens on it by itself, and the pill says where it is", async () => {
+      const pill = card.getByTestId(AM.pill);
+      await expect(pill).toHaveAttribute("data-state", "ready");
+      await expect(pill).toHaveText("Ready in the panel");
+      await expect(card).toHaveAttribute("data-form", "pill");
+      await expect(panel(page)).toBeVisible();
+      const turn = lastTurn(page);
+      await expect(turn.getByTestId(TID.agentAnswer)).toContainText("say walk me through it");
+      await expect(turn.getByRole("heading")).toContainText("How do I run payroll end to end?");
+      // Never shown in the card and then moved: the cursor only ever showed the pill, working and then ready.
+      const log = await cursorSurface(page);
+      expect(log.cards, "no summary at the cursor").toEqual([]);
+      expect(log.pills).toEqual(["working", "ready"]);
+      // The pill has no follow-up field: this conversation's follow-ups are the panel's.
+      await expect(card.getByTestId(A.reply)).toHaveCount(0);
+      await expect(card.getByTestId(A.pointed)).toHaveText("Ready in the panel");
+      // An automatic open is not the person's preference.
+      expect(await page.evaluate(() => window.localStorage.getItem("weft.agentOpen"))).toBe("0");
+      await expect(page).toHaveURL(/\/app$/);
+    });
+
+    await test.step("pressing the pill takes focus to the turn's heading in the panel and closes the pill", async () => {
+      await card.getByTestId(AM.pill).click();
+      await expect(page.getByTestId(A.popover)).toHaveCount(0);
+      await expect(lastTurn(page).getByRole("heading")).toBeFocused();
+      expect(await page.evaluate(() => window.localStorage.getItem("weft.agentOpen"))).toBe("0");
+    });
+
+    await test.step("Ctrl or Cmd Shift J moves focus to the panel's composer, where the follow-up is asked", async () => {
+      await page.locator("main h1").first().click();
+      await page.keyboard.press("ControlOrMeta+Shift+KeyJ");
+      await expect(page.getByTestId(TID.agentComposer)).toBeFocused();
+      await expect(page.getByTestId(TID.agentComposer)).toHaveAttribute("placeholder", "Ask a follow-up...");
+    });
+  });
+
+  test("a short answer's follow-up whose answer is long moves to the panel by the same rule; the pill then closes on a click elsewhere", async ({ page }) => {
+    await panelClosed(page);
+    await watchCursorSurface(page);
+    await openApp(page, "/app/payroll");
+    const first = await ask(page, "Where is the audit log?");
+    await expect(first.card.getByTestId(AM.summary)).toContainText("Every change is a row in the audit log");
     await expect(panel(page)).toHaveCount(0);
-    await card.getByTestId(AM.details).click();
+
+    const accepted = acceptedRun(page);
+    const reply = first.card.getByTestId(A.reply);
+    await reply.fill("How do I run payroll end to end?");
+    await reply.press("Enter");
+    const second = await accepted;
+    expect(second.threadId, "the follow-up continues the conversation").toBe(first.run.threadId);
+    const pill = page.getByTestId(A.popover).getByTestId(AM.pill);
+    await expect(pill).toHaveAttribute("data-state", "ready");
     await expect(panel(page)).toBeVisible();
-    await expect(page.getByTestId(A.popover)).toHaveCount(0);
-    const turn = lastTurn(page);
-    await expect(turn.getByTestId(TID.agentAnswer)).toContainText("say walk me through it");
-    // View more details moves focus to the answer's heading.
-    await expect(turn.getByRole("heading")).toBeFocused();
-    expect(await page.evaluate(() => window.localStorage.getItem("weft.agentOpen"))).toBe("0");
-    await expect(page).toHaveURL(/\/app$/);
-    // Ctrl or Cmd Shift J moves focus to the panel's composer and back.
+    await expect(feedOf(page, second.runId).getByTestId(TID.agentAnswer)).toContainText("say walk me through it");
+    // The first answer stayed in the card; the long one never showed there.
+    const log = await cursorSurface(page);
+    expect(log.cards.filter((c) => /walk me through/.test(c))).toEqual([]);
+    expect(log.cards[0]).toContain("Every change is a row in the audit log");
+    // The pill closes on the next click elsewhere, and the panel stays.
     await page.locator("main h1").first().click();
-    await page.keyboard.press("ControlOrMeta+Shift+KeyJ");
-    await expect(page.getByTestId(TID.agentComposer)).toBeFocused();
-    await expect(page.getByTestId(TID.agentComposer)).toHaveAttribute("placeholder", "Ask a follow-up...");
+    await expect(page.getByTestId(A.popover)).toHaveCount(0);
+    await expect(panel(page)).toBeVisible();
   });
 
   test("follow-ups from the pointer and from the panel continue one thread, and New conversation starts another", async ({ page, weft }) => {

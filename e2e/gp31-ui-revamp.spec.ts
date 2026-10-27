@@ -1,14 +1,14 @@
 // GP31. The UI revamp at both sizes Nitish reviews (2026-10-26; .scratch/design/ui-revamp-decisions.md): every feature
 // at 1440 by 900 and at 390 by 844. Agent mode at the cursor (a right-click starts it; the cue, the composer and the
-// dialogue stay on the screen; View more details is the only way the panel opens), push-to-talk and hands-free with a
-// stubbed speech recognizer, the panel's chat turn (a soft grey question, one quiet work line, the answer unframed
-// with a named citation chip and its hover card, up to four outline buttons, Copy and Retry, one composer whose Send
-// becomes Stop), the Agent page in reading mode with the same turn, the sidebar (an icon strip at 1440, the drawer on
-// a phone), the plain proposal cards (a risk level on every card, plain chips, the internal details behind Details,
-// readable evidence titles) and the archived untrusted flag (no banner, no hidden Approve, no held-back box while it is
-// off; the old banners come back when an admin switches it on). A touch phone keeps the docked corner icon instead
-// of agent mode. The deeper single-size checks are in gp26 (the Agent page), gp30 (agent mode) and site-sidebar.
-// Scripted provider, base seed.
+// answer card stay on the screen; a short answer opens the panel only from the card's Open in panel), push-to-talk and
+// hands-free with a stubbed speech recognizer, the panel's chat turn (a soft grey question, one quiet work line, the
+// answer unframed with a named citation chip and its hover card, up to four outline buttons, Copy and Retry, one
+// composer whose Send becomes Stop), the Agent page in reading mode with the same turn, the sidebar (an icon strip at
+// 1440, the drawer on a phone), the plain proposal cards (a risk level on every card, plain chips, the internal
+// details behind Details, readable evidence titles) and the archived untrusted flag (no banner, no hidden Approve, no
+// held-back box while it is off; the old banners come back when an admin switches it on). A touch phone keeps the
+// docked corner icon instead of agent mode. The deeper single-size checks are in gp26 (the Agent page), gp30 (agent
+// mode) and site-sidebar. Scripted provider, base seed.
 import type { Locator, Page } from "@playwright/test";
 import { eventually, expect, openApp, setUntrustedFlagging, test, TID, tid, type Proposal } from "./fixtures";
 import { fakeSpeech } from "./assist-stubs";
@@ -76,7 +76,7 @@ for (const size of SIZES) {
   test.describe(`GP31 the UI revamp at ${size.name}`, () => {
     test.use({ viewport: { width: size.width, height: size.height } });
 
-    test("agent mode: a right-click starts it, the cue and the composer sit by the cursor, and the dialogue's View more details is the only way into the panel", async ({ page }) => {
+    test("agent mode: a right-click starts it, the cue and the composer sit by the cursor, and a short answer's Open in panel is its way into the panel", async ({ page }) => {
       await panelClosed(page);
       await openApp(page, "/app/inbox");
       const spot = await quietSpot(page);
@@ -94,7 +94,7 @@ for (const size of SIZES) {
         await onScreen(page, page.getByTestId(A.composer));
       });
 
-      await test.step("the answer is a dialogue by the cursor: a summary of four lines at most with its context, nothing that acts, and the panel stays shut", async () => {
+      await test.step("the answer is a card by the cursor: a summary of three lines at most with its context, one action row, nothing that decides, and the panel stays shut", async () => {
         await page.getByTestId(A.input).fill("Where is the audit log?");
         await page.getByTestId(A.input).press("Enter");
         const dialogue = page.getByTestId(A.popover);
@@ -102,17 +102,23 @@ for (const size of SIZES) {
         await expect(summary).toContainText("Every change is a row in the audit log");
         await expect(summary).not.toContainText(/in the panel/i);
         const lines = await summary.evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
-        expect(lines).toBeLessThanOrEqual(4);
+        expect(lines).toBeLessThanOrEqual(3);
         await onScreen(page, dialogue);
-        await expect(dialogue.getByTestId(AM.details)).toHaveText("View more details");
+        await expect(dialogue.getByTestId(AM.details)).toHaveAttribute("aria-label", "Open in panel");
         await expect(dialogue.getByTestId(A.reply)).toBeVisible();
-        for (const id of [A.chip, A.choice, A.place, A.toPanel, A.card]) await expect(dialogue.getByTestId(id)).toHaveCount(0);
-        await expect(dialogue.getByRole("button", { name: /Approve|Deny|Open run|Show me|Take me there/ })).toHaveCount(0);
+        // One action row (option B card): the audit log's Take me there, Copy and Read aloud.
+        const row = dialogue.getByTestId(AM.actions);
+        await expect(row.getByTestId(A.place)).toHaveText("Take me there");
+        await expect(row.getByTestId(AM.copy)).toBeVisible();
+        await expect(row.getByTestId(AM.readAloud)).toBeVisible();
+        await onScreen(page, row);
+        for (const id of [A.chip, A.choice, A.toPanel, A.card]) await expect(dialogue.getByTestId(id)).toHaveCount(0);
+        await expect(dialogue.getByRole("button", { name: /Approve|Deny|Open run|Show me/ })).toHaveCount(0);
         await page.waitForTimeout(600);
-        await expect(panel(page), "the panel never opens on its own").toHaveCount(0);
+        await expect(panel(page), "a short answer never opens the panel").toHaveCount(0);
       });
 
-      await test.step("View more details opens the panel on the full answer, the question marked with the agent's arrow", async () => {
+      await test.step("Open in panel opens the panel on the full answer, the question marked with the agent's arrow", async () => {
         await page.getByTestId(AM.details).click();
         await expect(panel(page)).toBeVisible();
         await expect(page.getByTestId(A.popover)).toHaveCount(0);
@@ -530,7 +536,7 @@ for (const size of SIZES) {
 test.describe("GP31 a touch phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
-  test("keeps the docked corner icon instead of agent mode, and its answer is the same dialogue with View more details", async ({ page }) => {
+  test("keeps the docked corner icon instead of agent mode, and its answer is the same card with Open in panel", async ({ page }) => {
     await panelClosed(page);
     await openApp(page, "/app/inbox");
     const icon = page.getByTestId(A.icon);

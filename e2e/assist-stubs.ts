@@ -109,3 +109,108 @@ export async function fakeSpeech(page: Page, heard: string): Promise<void> {
     delete w.AudioWorkletNode;
   }, heard);
 }
+
+/**
+ * The browser's speech synthesis, stood in (voice out's last engine): one local English voice, every utterance's words
+ * kept in `window.__spoken`, each one heard for `holdMs` (or until the page cancels it, counted in
+ * `window.__speechCancels`). No WebGPU adapter, so the in-browser voice model is never downloaded. `noVoice`: the
+ * device has no voice at all, so no engine can speak (spoken answers are not available in this browser).
+ */
+export async function fakeVoiceOut(page: Page, opts: { holdMs?: number; noVoice?: boolean } = {}): Promise<void> {
+  await page.addInitScript(({ holdMs, noVoice }: { holdMs: number; noVoice: boolean }) => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__spoken = [] as string[];
+    w.__speechCancels = 0;
+    const voice = { name: "Test voice", lang: "en-US", localService: true, default: true, voiceURI: "test" };
+    let current: { u: FakeUtterance; t: ReturnType<typeof setTimeout> } | null = null;
+    class FakeUtterance {
+      text: string; voice: unknown = null; volume = 1; rate = 1; pitch = 1; lang = "en-US";
+      onend: ((e: unknown) => void) | null = null;
+      onerror: ((e: { error: string }) => void) | null = null;
+      constructor(text = "") { this.text = text; }
+    }
+    const synth = {
+      getVoices: () => (noVoice ? [] : [voice]),
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      speaking: false,
+      speak(u: FakeUtterance) {
+        if (!u.text) { setTimeout(() => u.onend?.({}), 0); return; }
+        (w.__spoken as string[]).push(u.text);
+        synth.speaking = true;
+        current = { u, t: setTimeout(() => { current = null; synth.speaking = false; u.onend?.({}); }, holdMs) };
+      },
+      cancel() {
+        w.__speechCancels = (w.__speechCancels as number) + 1;
+        const c = current;
+        current = null;
+        synth.speaking = false;
+        if (c) { clearTimeout(c.t); c.u.onerror?.({ error: "canceled" }); }
+      },
+      pause: () => undefined,
+      resume: () => undefined,
+    };
+    Object.defineProperty(window, "speechSynthesis", { configurable: true, value: synth });
+    w.SpeechSynthesisUtterance = FakeUtterance;
+    Object.defineProperty(Navigator.prototype, "gpu", { configurable: true, get: () => ({ requestAdapter: async () => null }) });
+  }, { holdMs: opts.holdMs ?? 6_000, noVoice: !!opts.noVoice });
+}
+
+/** What the cursor's surface showed and how it moved, as `watchCursorSurface` records it in the page. */
+export interface CursorSurfaceLog {
+  /** Every summary the answer card showed at the cursor, in order (each once while it stays). */
+  cards: string[];
+  /** Every state the status pill showed at the cursor, in order (each once while it stays). */
+  pills: string[];
+  /** Each morph the answer surface ran (the card shrinking to the pill and growing back): the form it took, and its timing. */
+  morphs: { form: string; duration: number | null; easing: string | null; fromWidth: string | null; toWidth: string | null }[];
+  /**
+   * Each time the agent panel opened (it was not on the page, then it was): what the cursor showed at that moment, the
+   * pill's state ("working", "ready", ...), "card" or "none". A panel that opens as soon as a hand-off is known reads
+   * "working"; one that opened only once the turn settled reads its end state.
+   */
+  opened: string[];
+}
+
+/**
+ * Records what the cursor's answer surface shows (each card summary and each pill state, so a test can say an answer
+ * was never shown in the card first), what it showed each time the agent panel opened, and every animation it runs
+ * through Element.animate (the morph between the card and the status pill), into `window.__cursorSurface`. Read it
+ * back with `cursorSurface(page)`.
+ */
+export async function watchCursorSurface(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const log = { cards: [] as string[], pills: [] as string[], morphs: [] as unknown[], opened: [] as string[] };
+    (window as unknown as { __cursorSurface: unknown }).__cursorSurface = log;
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (this: Element, frames: Keyframe[] | PropertyIndexedKeyframes | null, opts?: number | KeyframeAnimationOptions) {
+      if (this.getAttribute("data-testid") === "assist-popover") {
+        const k = Array.isArray(frames) ? frames : [];
+        const o = typeof opts === "object" ? opts : { duration: opts };
+        log.morphs.push({
+          form: this.getAttribute("data-form") ?? "card", duration: typeof o.duration === "number" ? o.duration : null, easing: o.easing ?? null,
+          fromWidth: (k[0]?.width as string | undefined) ?? null, toWidth: (k.at(-1)?.width as string | undefined) ?? null,
+        });
+      }
+      return animate.call(this, frames, opts);
+    };
+    let card: string | null = null;
+    let pill: string | null = null;
+    let panel = false;
+    const look = () => {
+      const surface = document.querySelector('[data-testid="assist-popover"]');
+      const summary = surface?.querySelector('[data-testid="agent-summary"]')?.textContent ?? null;
+      if (summary && summary !== card) log.cards.push(summary);
+      card = summary;
+      const state = surface?.querySelector('[data-testid="agent-pill"]')?.getAttribute("data-state") ?? null;
+      if (state && state !== pill) log.pills.push(state);
+      pill = state;
+      const open = !!document.querySelector("[data-agent-panel]");
+      if (open && !panel) log.opened.push(state ?? (summary ? "card" : "none"));
+      panel = open;
+    };
+    new MutationObserver(look).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+  });
+}
+
+export const cursorSurface = (page: Page): Promise<CursorSurfaceLog> => page.evaluate(() => (window as unknown as { __cursorSurface: CursorSurfaceLog }).__cursorSurface);
