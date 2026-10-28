@@ -772,7 +772,7 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
     const opened = pt("2026-10-16", 15);
     await tx.insert(offboardingCases).values({ id: open, companyId: CO, workerId: jonah.id, kind: "voluntary", lastDay: "2026-11-13", reasonNote: "Resigned to start a graduate program", status: "open", createdAt: opened });
     const plan: [string, string, string][] = [
-      ["final_pay", "pending", "Final pay on the Nov 13 regular run"], ["directory_suspend", "pending", "Scheduled for the end of the last day"], ["sso_deactivate", "skipped", "No SSO account on file"],
+      ["final_pay", "pending", "Final pay on a dismissal run on the last day, Nov 13"], ["directory_suspend", "pending", "Scheduled for the end of the last day"], ["sso_deactivate", "skipped", "No SSO account on file"],
       ["group_removal", "pending", "Remove every group membership"], ["app_removal", "pending", "Remove GitHub and team chat accounts"], ["device_lock", "pending", "Lock 1 device"],
       ["cobra_notice", "pending", "Email the COBRA continuation notice"], ["benefits_terminate", "pending", "End enrollments at the end of the month"],
     ];
