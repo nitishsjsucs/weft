@@ -5,7 +5,8 @@ import { formatCents } from "@weft/contracts";
 import { departments, offboardingCases, workers, type DbTx } from "@weft/db";
 import type { WeftCommand } from "../shared/deps";
 import { isDetailed, notFound, ptDateOf, readCommand, responseFormatField } from "../demo/define";
-import { nameRef } from "../people/names";
+import { displayName, nameRef } from "../people/names";
+import { offerReserving } from "../portal/persona";
 import { acceptOffer, revertPayRate, setPayRate, updateProfile } from "../people/writes";
 import { bankSummary, currentPayRate, getWorker, homeAddressText, lookups, payRateHistory, taxProfile, workerWhere } from "../people/queries";
 import { listTasks } from "../onboarding/queries";
@@ -61,6 +62,13 @@ export function departmentNamed<D extends { id: string; name: string }>(words: s
   return depts.find((d) => d.name.toLowerCase() === core) ?? null;
 }
 
+/**
+ * Current headcount: employees employed today (started on or before today, no end date or one not passed), no
+ * contractors. Local to people.search for now; a shared helper with the same definition can replace it.
+ */
+export const inHeadcount = (w: Pick<typeof workers.$inferSelect, "type" | "startDate" | "endDate">, today: string) =>
+  w.type === "employee" && w.startDate <= today && (w.endDate === null || w.endDate >= today);
+
 function searchAccess(scope: ReadScope, i: SearchInput, narrowed: boolean) {
   const filtered = !!(i.status || i.start_from || i.start_to);
   return {
@@ -74,7 +82,7 @@ function searchAccess(scope: ReadScope, i: SearchInput, narrowed: boolean) {
 const peopleSearch = readCommand({
   name: "people.search", domain: "people",
   summary: "Search workers by name, state, status, department or start date window.",
-  description: "Search workers by name or title (query), state, status, department_id or start date (start_from, start_to, YYYY-MM-DD). A query that is only a department name lists it (total = headcount). Returns ids, title, department, state, status, start date; counts by state, department, status. limit 1 to 50. Detailed adds employee number, manager, end date. Beyond a manager's reports: directory only.",
+  description: "Search workers by name or title (query), state, status, department_id or start date (start_from, start_to). A department name as query lists everyone in it; headcount = employees employed today. Returns ids, title, department, state, status, start date; counts by state, department, status. limit 1 to 50. Detailed adds employee number, manager, end date. Outside a manager's reports: directory only.",
   input: SearchInput,
   async run(i: SearchInput, ctx, deps) {
     const tx = deps.tx;
@@ -111,13 +119,18 @@ const peopleSearch = readCommand({
     for (const w of rows) if (inScope(scope, w.id)) byStatus[w.status] = (byStatus[w.status] ?? 0) + 1;
     const truncated = list.length < rows.length;
     const data: Record<string, unknown> = { total: rows.length, count: list.length, limit_applied: limit };
-    if (named) data.department_note = `Query "${q}" is the ${named.name} department: listed everyone in it (department_id ${named.id}), not only names and titles that contain the word; total is its headcount, by_status splits it`;
+    // A department's headcount is employees employed today, never the department's whole roster (leavers, hires who
+    // have not started and contractors are on it): "Operations" lists 17 people on record and a headcount of 13.
+    const today = ptDateOf(ctx.now);
+    const headcount = departmentId ? rows.filter((w) => inHeadcount(w, today)).length : null;
+    if (headcount !== null) data.headcount = headcount;
+    if (named) data.department_note = `Query "${q}" is the ${named.name} department: listed everyone on record in it (department_id ${named.id}), not only names and titles that contain the word. total counts every status and contractors too, by_status splits it; headcount ${headcount} is the employees employed today`;
     else if (!i.department_id && words.length) {
       // A query word that is a department name, inside a longer query: say the match is on names and titles only.
       const dep = deptRows.find((d) => words.some((w) => w.toLowerCase() === d.name.toLowerCase()));
       if (dep) {
-        const n = (await tx.select({ id: workers.id }).from(workers).where(workerWhere(ctx.companyId, { departmentId: dep.id }))).length;
-        data.department_note = `Query matched names and titles only; the ${dep.name} department has ${n} people: pass department_id ${dep.id} for the department`;
+        const all = await tx.select().from(workers).where(workerWhere(ctx.companyId, { departmentId: dep.id }));
+        data.department_note = `Query matched names and titles only; the ${dep.name} department has ${all.length} people on record and a headcount of ${all.filter((w) => inHeadcount(w, today)).length} (employees employed today): pass department_id ${dep.id} for the department`;
       }
     }
     if (i.start_from || i.start_to) data.start_window = { from: i.start_from ?? null, to: i.start_to ?? null };
@@ -127,7 +140,8 @@ const peopleSearch = readCommand({
     Object.assign(data, { by_state: byState, by_department: byDepartment, by_status: byStatus, workers: list });
     const window = data.start_window ? ` starting ${i.start_from ?? "any time"} to ${i.start_to ?? "any time"}` : "";
     const inDept = named ? ` in ${named.name}` : "";
-    return { data, summary: `Found ${rows.length} ${rows.length === 1 ? "worker" : "workers"}${inDept}${window}${truncated ? ` (showing ${list.length})` : ""}` };
+    const hc = named && headcount !== null ? `; headcount ${headcount} (employees employed today)` : "";
+    return { data, summary: `Found ${rows.length} ${rows.length === 1 ? "worker" : "workers"}${inDept}${window}${truncated ? ` (showing ${list.length})` : ""}${hc}` };
   },
 });
 
@@ -164,12 +178,23 @@ const peopleGet = readCommand({
   summary: "Read one worker: role, manager, state, pay, open onboarding items or offboarding steps (masked).",
   description: "Read one worker by worker_id: title, department, manager, state, status, dates, current pay, bank status (last4 only), W-4 summary; for an onboarding worker the open checklist items, for an offboarding worker every case step, each with its status. Detailed adds pay history, the tax profile and employee-entered fields (untrusted). Managers: pay, bank and W-4 for their reports only.",
   input: GetInput,
-  untrustedFields: ["worker.preferred_name", "worker.personal_email", "worker.home_address"],
+  untrustedFields: ["worker.preferred_name", "worker.personal_email", "worker.home_address", "worker.candidate_name"],
   async run(i: GetInput, ctx, deps) {
     const tx = deps.tx;
     const w = await getWorker(tx, ctx.companyId, i.worker_id);
-    if (!w) throw notFound("worker", i.worker_id);
     const L = await lookups(tx, ctx.companyId);
+    if (!w) {
+      // A sent offer reserves the hire's worker id (the candidate's portal sign-in and offer documents carry it): say so
+      // instead of "no such worker". The candidate's name may come from an applicant tracking system, so it is untrusted.
+      const o = await offerReserving(tx, ctx.companyId, i.worker_id);
+      if (!o) throw notFound("worker", i.worker_id);
+      const worker = {
+        id: i.worker_id, reserved_for_offer: o.id, offer_status: o.status, title: o.title, department: L.dept(o.departmentId), work_state: o.workState, start_date: o.startDate,
+        candidate_name: displayName(o.candidateFirst, o.candidateLast),
+        note: `${i.worker_id} is reserved for offer ${o.id} (${o.status}): there is no worker record until the candidate signs. documents.list lists the offer's documents; documents.get_offer reads the offer`,
+      };
+      return { data: { worker }, summary: `${i.worker_id} is reserved for offer ${o.id} (${o.status}), not hired yet` };
+    }
     const scope = await readScopeOf(tx, ctx);
     if (scope && !inScope(scope, w.id)) {
       // Outside the viewer's reports: directory fields only, and the result says what is withheld and why.

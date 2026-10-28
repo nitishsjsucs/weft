@@ -122,6 +122,16 @@ describe("time-off routes", () => {
     expect((await call("usr_sam", "POST", `/v1/time-off/requests/${id}/cancel`)).status).toBe(200);
   });
 
+  it("the People admin's own request never routes back to them: an HR manager decides it", async () => {
+    const [vic] = await weft.db.all<{ worker_id: string }>(sql`SELECT worker_id FROM principals WHERE id = 'usr_dana'`);
+    const res = await call("usr_dana", "POST", `/v1/time-off/requests?workerId=${vic!.worker_id}`, { policyId: "top_vac_us", startDate: "2026-12-15", endDate: "2026-12-15" });
+    expect(res.status, JSON.stringify(res.json)).toBe(200);
+    const r = await request((res.json as { data: { request_id: string } }).data.request_id);
+    expect(r.approverPrincipalId).toBe("usr_sam");
+    expect(r.routing.at(-1)!.why).toMatch(/cannot decide their own request; HR manager Sam Okafor decides$/);
+    expect((await call("usr_dana", "POST", `/v1/time-off/requests/${r.id}/cancel`)).status).toBe(200);
+  });
+
   it("flags time off on the open draft: PTO_LINE for the approved TX day, pending requests as info, review counts unchanged", async () => {
     type Pc = { workerId: string; reviewGroup: string; flags: { rule: string; severity: string; message: string; evidence: Record<string, unknown> }[] };
     const checks = async () => (await weft.db.all<{ worker_id: string; review_group: string; flags_json: string }>(sql`SELECT worker_id, review_group, flags_json FROM paychecks WHERE payroll_run_id = 'pay_2026_10_30' ORDER BY worker_id`))

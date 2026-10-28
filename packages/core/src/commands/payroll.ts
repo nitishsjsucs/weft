@@ -1,13 +1,13 @@
 // payroll.* commands. Owner: t1-payroll. Append WeftCommand definitions to this array; commands/index.ts concatenates it.
 // Refusals are thrown as `Refused(code, message)` (contracts/errors.ts); the executor maps them to ToolOutcome refusals
 // with this registry entry's errorHints. Money in results is *_cents plus *_display.
-import { and, eq, inArray, max } from "drizzle-orm";
+import { and, count, eq, inArray, max } from "drizzle-orm";
 import { z } from "zod";
 import { formatCents, NotFound, Refused, type ExecContext, type Flag, type Preview } from "@weft/contracts";
-import { actions, paychecks, principals, proposals, type DbTx } from "@weft/db";
+import { actions, benefitPlans, paychecks, payrollRuns, principals, proposals, ytdLedger, type DbTx } from "@weft/db";
 import type { CommandDeps, WeftCommand } from "../shared/deps";
 import {
-  concisePayrollRun, createDraft, getRun, groundExplanation, joinExplanations, listRuns, markFailed, markProcessed, MAX_EXPLANATION_CHARS, PayrollRefusal, previewRun,
+  concisePayrollRun, createDraft, getRun, groundExplanation, joinExplanations, listRuns, markFailed, markProcessed, MAX_EXPLANATION_CHARS, paycheckDto, paycheckTrace, PayrollRefusal, previewRun,
   readAttempts, runSubjectHash, submitPreviewText, submitRun, templateExplanation, totalsFromDto, uncoveredFlags, workerNames, writeAttempts, writeRunSummary, type TotalsCents,
 } from "../payroll/index";
 import { createSpecialRun, offCycleLines, OffCycleRefusal, planSpecialRun, specialSettleAt, type OffCycleInput as OffCycleSpecInput } from "../payroll/offcycle";
@@ -56,6 +56,8 @@ async function approverNames(tx: DbTx, companyId: string, ids: readonly (string 
   const rows = await tx.select({ id: principals.id, display: principals.display }).from(principals).where(and(eq(principals.companyId, companyId), inArray(principals.id, want)));
   return new Map(rows.map((r) => [r.id, r.display]));
 }
+/** Where a run was paid: imported history from the previous provider (approved there, so no Weft approver), or Weft. */
+const runSource = (r: { taxDataVersion: string }) => (r.taxDataVersion === "imported" ? "imported" as const : "weft" as const);
 /** approved_by (readable name), its principal id and approved_at; all null until the run is approved and submitted. */
 function approvalOf(r: { approvedBy: string | null; approvedAt: string | null }, names: Map<string, string>) {
   return { approved_by: r.approvedBy ? (names.get(r.approvedBy) ?? r.approvedBy) : null, approved_by_id: r.approvedBy ?? null, approved_at: r.approvedAt ?? null };
@@ -65,19 +67,28 @@ const ListRunsInput = z.object({ status: z.enum(["draft", "processing", "process
 type ListRunsInput = z.infer<typeof ListRunsInput>;
 export const listRunsCommand: WeftCommand<ListRunsInput> = {
   ...base, name: "payroll.list_runs", summary: "List pay runs",
-  description: "Lists pay runs (newest last) with status, period, payday, paycheck counts, review counts, total cost and, once submitted, who approved it (approved_by, approved_at). Call it to find a run id. Example: {\"status\": \"processed\"}.",
+  description: "Lists the newest pay runs (limit, default 25), oldest first, with status, period, payday, paycheck counts, review counts, total cost, source and, once submitted in Weft, who approved it (approved_by, approved_at). source imported: paid and approved on the previous provider, so approved_by is null. Call it to find a run id. Example: {\"status\": \"processed\"}.",
   compactDescription: "List pay runs with status, period, counts and total cost.",
   input: ListRunsInput, needs: "view", effect: "read", risk: () => "R0", approval: "never",
   tiers: { main: "executable", task: "executable" }, mcp: "read", sandbox: "read",
   async run(i, ctx, deps) {
-    const { rows, counts } = await listRuns(deps.tx, ctx.companyId, { limit: Math.min(Math.max(i.limit ?? 25, 1), 100), status: i.status ?? null });
+    // The newest runs: a short limit keeps the open draft and the latest runs (it used to keep January's).
+    const { rows, counts } = await listRuns(deps.tx, ctx.companyId, { limit: Math.min(Math.max(i.limit ?? 25, 1), 100), status: i.status ?? null, newest: true });
+    const conds = [eq(payrollRuns.companyId, ctx.companyId), ...(i.status ? [eq(payrollRuns.status, i.status)] : [])];
+    const [{ n: total } = { n: rows.length }] = await deps.tx.select({ n: count() }).from(payrollRuns).where(and(...conds));
     const names = await approverNames(deps.tx, ctx.companyId, rows.map((r) => r.approvedBy));
     const data = rows.map((r) => {
       const t = totalsFromDto(r.totalsJson);
       const s = r.anomalySummaryJson ? (JSON.parse(r.anomalySummaryJson) as { needsReview: number; ready: number }) : null;
-      return { run_id: r.id, status: r.status, period: `${r.periodStart} to ${r.periodEnd}`, payday: r.payday, approval_deadline: r.approvalDeadline, paychecks: counts.get(r.id) ?? 0, needs_review: s?.needsReview ?? 0, ready: s?.ready ?? 0, total_cost_cents: t?.totalCost ?? 0, total_cost_display: formatCents(t?.totalCost ?? 0), ...approvalOf(r, names) };
+      return {
+        run_id: r.id, status: r.status, period: `${r.periodStart} to ${r.periodEnd}`, payday: r.payday, approval_deadline: r.approvalDeadline, paychecks: counts.get(r.id) ?? 0, needs_review: s?.needsReview ?? 0, ready: s?.ready ?? 0,
+        total_cost_cents: t?.totalCost ?? 0, total_cost_display: formatCents(t?.totalCost ?? 0), source: runSource(r), ...approvalOf(r, names),
+      };
     });
-    return { data: { runs: data }, summary: `${data.length} pay runs` };
+    const imported = data.filter((r) => r.source === "imported").length;
+    const more = total > data.length ? { more: true, more_note: `The newest ${data.length} of ${total} runs; pass a larger limit (up to 100) for older ones` } : {};
+    const importedNote = imported ? { imported_note: `${imported} imported runs were paid and approved on the previous provider before Weft; Weft has no approver for them` } : {};
+    return { data: { total, count: data.length, runs: data, ...more, ...importedNote }, summary: `${data.length} pay runs${total > data.length ? ` (newest ${data.length} of ${total})` : ""}` };
   },
 };
 
@@ -92,8 +103,64 @@ export const getRunCommand: WeftCommand<GetRunInput> = {
   async run(i, ctx, deps) {
     const run = await getRun(deps.tx, i.run_id);
     const view = await concisePayrollRun(deps.tx, run, { flaggedOnly: i.flagged_only, workerId: i.worker_id, state: i.state, detailed: i.response_format === "detailed" });
-    const data = { ...view, ...approvalOf(run, await approverNames(deps.tx, ctx.companyId, [run.approvedBy])) };
+    const data = { ...view, source: runSource(run), ...approvalOf(run, await approverNames(deps.tx, ctx.companyId, [run.approvedBy])) };
     return { data, summary: `${run.id} (${run.status}): ${data.counts.paychecks} paychecks, ${data.counts.needs_review} need review, ${data.counts.blocked} blocked` };
+  },
+};
+
+// The paycheck drawer's read (GET /v1/paychecks/:id, payroll view): every earning, deduction, benefit (with the
+// company's share), tax line and flag of one paycheck, the recomputed tax trace, and the worker's year to date by code
+// through this payday, so "why did Priya's net go up on Oct 15" is answered from her lines (the Social Security wage base).
+const PaycheckInput = z.object({ paycheck_id: z.string().startsWith("pyc_").optional(), run_id: RunId.optional(), worker_id: z.string().startsWith("wrk_").optional() });
+type PaycheckInput = z.infer<typeof PaycheckInput>;
+const PAYCHECK_HINT = { hint: "Pass paycheck_id from payroll.get_run, or run_id and worker_id.", example: { run_id: "pay_2026_10_15", worker_id: "wrk_0003" } };
+/** At most this many trace lines; the rest are counted. */
+export const PAYCHECK_TRACE_LINES = 40;
+/** `<name>_cents` and `<name>_display` for one amount, as every payroll read prints money. */
+const money = <N extends string>(name: N, cents: number) => ({ [`${name}_cents`]: cents, [`${name}_display`]: formatCents(cents) }) as Record<`${N}_cents`, number> & Record<`${N}_display`, string>;
+export const getPaycheckCommand: WeftCommand<PaycheckInput> = {
+  ...base, name: "payroll.get_paycheck", summary: "Read one paycheck's lines and the worker's YTD",
+  description: "Reads one paycheck (paycheck_id, or run_id and worker_id) as the paycheck screen shows it: earnings, pre-tax and other deductions, benefits with the employee and company share, every tax line with taxable wages and rate, flags, the recomputed tax trace, and the worker's year to date by code through that payday. Example: {\"run_id\": \"pay_2026_10_15\", \"worker_id\": \"wrk_0003\"}.",
+  compactDescription: "Read one paycheck's earnings, deductions, benefits, taxes, trace and YTD.",
+  input: PaycheckInput, needs: "view", effect: "read", risk: () => "R0", approval: "never",
+  tiers: { main: "executable", task: "executable" }, mcp: "read", sandbox: "read", errorHints: { UNKNOWN_REFERENCE: PAYCHECK_HINT, INVALID_INPUT: PAYCHECK_HINT },
+  async run(i, ctx, deps) {
+    const tx = deps.tx;
+    if (!i.paycheck_id && !(i.run_id && i.worker_id)) throw new Refused("INVALID_INPUT", "Pass paycheck_id, or run_id and worker_id");
+    const [p] = i.paycheck_id
+      ? await tx.select().from(paychecks).where(eq(paychecks.id, i.paycheck_id)).limit(1)
+      : await tx.select().from(paychecks).where(and(eq(paychecks.payrollRunId, i.run_id!), eq(paychecks.workerId, i.worker_id!))).limit(1);
+    const [run] = p ? await tx.select().from(payrollRuns).where(eq(payrollRuns.id, p.payrollRunId)).limit(1) : [];
+    if (!p || !run || run.companyId !== ctx.companyId) throw new NotFound(i.paycheck_id ? `No paycheck ${i.paycheck_id}` : `No paycheck for ${i.worker_id} on ${i.run_id}`);
+    const names = await workerNames(tx, [p.workerId]);
+    const dto = paycheckDto(p, names.get(p.workerId)?.name ?? p.workerId);
+    const plans = new Map((await tx.select({ id: benefitPlans.id, name: benefitPlans.name }).from(benefitPlans).where(eq(benefitPlans.companyId, ctx.companyId))).map((x) => [x.id, x.name]));
+    const trace = await paycheckTrace(tx, p);
+    // Year to date through this payday: the imported opening balance and every run paid by then (a draft has no rows yet).
+    const year = Number(run.payday.slice(0, 4));
+    const later = new Set((await tx.select({ id: payrollRuns.id, payday: payrollRuns.payday }).from(payrollRuns).where(eq(payrollRuns.companyId, ctx.companyId))).filter((r) => r.payday > run.payday).map((r) => `payroll:${r.id}`));
+    const ledger = (await tx.select().from(ytdLedger).where(and(eq(ytdLedger.workerId, p.workerId), eq(ytdLedger.year, year)))).filter((r) => !later.has(r.source));
+    const byCode = new Map<string, number>();
+    for (const r of ledger) byCode.set(r.code, (byCode.get(r.code) ?? 0) + r.amountCents);
+    const paycheck = {
+      paycheck_id: p.id, run_id: run.id, run_status: run.status, payday: run.payday, period: `${run.periodStart} to ${run.periodEnd}`,
+      worker: `${dto.workerName} (${p.workerId})`, state: names.get(p.workerId)?.state ?? null, status: p.status, review_group: p.reviewGroup, hours_x100: p.hoursX100,
+      ...money("gross", p.grossCents), ...money("net", p.netCents), ...money("employee_taxes", dto.employeeTaxes.amount), ...money("company_taxes", dto.companyTaxes.amount),
+      ...money("company_benefits", dto.companyBenefits.amount), ...money("reimbursements", p.reimbursementsCents),
+      earnings: dto.earnings.map((e) => ({ type: e.type, hours_x100: e.hoursX100, ...money("amount", e.amountCents) })),
+      deductions: dto.deductions.map((d) => ({ code: d.code, pretax: d.pretax, ...money("amount", d.amountCents) })),
+      benefits: dto.benefits.map((b) => ({ plan_id: b.planId, plan: plans.get(b.planId) ?? b.planId, ...money("employee", b.employeeCents), ...money("employer", b.employerCents) })),
+      taxes: dto.taxes.map((t) => ({ code: t.code, jurisdiction: t.jurisdiction, payer: t.payer, ...money("taxable_wages", t.taxableWagesCents), rate: t.rate, ...money("amount", t.amountCents) })),
+      flags: dto.flags.map((f) => ({ rule: f.rule, severity: f.severity, message: f.message })), explanation: p.explanation, explanation_source: p.explanationSource,
+    };
+    const data = {
+      paycheck, trace: trace.slice(0, PAYCHECK_TRACE_LINES), ...(trace.length > PAYCHECK_TRACE_LINES ? { trace_note: `First ${PAYCHECK_TRACE_LINES} of ${trace.length} trace lines` } : {}),
+      ytd: {
+        year, through_payday: run.payday, includes_this_paycheck: ledger.some((r) => r.source === `payroll:${run.id}`),
+        by_code: [...byCode].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([code, cents]) => ({ code, ...money("amount", cents) })),
+      },
+    };
+    return { data, summary: `${paycheck.worker} on ${run.payday}: gross ${paycheck.gross_display}, net ${paycheck.net_display}` };
   },
 };
 
@@ -410,7 +477,7 @@ export const proposeOffCycleCommand: WeftCommand<OffCycleInput> = {
 };
 
 export const payrollCommands: WeftCommand[] = [
-  listRunsCommand, getRunCommand, previewRunCommand, createDraftCommand, explainFlagsCommand, submitRunCommand, markProcessedCommand, markFailedCommand,
+  listRunsCommand, getRunCommand, getPaycheckCommand, previewRunCommand, createDraftCommand, explainFlagsCommand, submitRunCommand, markProcessedCommand, markFailedCommand,
 ];
 // proposeOffCycleCommand is registered through offboardingCommands (commands/offboarding.ts), which keeps this
 // wave 1 array, and the registry test that pins it, unchanged.

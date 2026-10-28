@@ -9,7 +9,7 @@
 // run is queued and after it execute nothing twice (exec_calls unchanged, one proposal per command); a
 // showcase cold start plus GET sweep writes 0 rows; ETag 304s read 0 rows; a warm tick writes 0 rows; the fetch
 // counter stays at or under 40; a spoken answer through the real extras, OpenAI stood in by the fakes worker and charged
-// in USD; /mcp lists 122 tools and refuses approve, rollback and vault; agent_ask over /mcp
+// in USD; /mcp lists 123 tools and refuses approve, rollback and vault; agent_ask over /mcp
 // settles through the ?wait=25 long poll while alarms run the run; the deployed cron handler sweeps and sends a due
 // parked job again; the seed memory index runs from the admin route, metered and resumed; clean stamped worlds pass
 // the full verify and the weekly sweep restores none of them; 4 slots in one isolate stay under 100 MB
@@ -347,7 +347,7 @@ describe.skipIf(!realEngine.run)("real engine in workerd", () => {
     await sleep(400);
   });
 
-  it("serves remote MCP: 122 tools, approve, rollback and vault refused, a payout proposal pending approval", async () => {
+  it("serves remote MCP: 123 tools, approve, rollback and vault refused, a payout proposal pending approval", async () => {
     const v = h.visitor();
     await v.lease();
     const { key } = await (await v.fetch("/api/_hosted/mcp-key", { method: "POST", headers: { "x-weft-principal": "usr_dana" } })).json() as { key: string };
@@ -359,7 +359,7 @@ describe.skipIf(!realEngine.run)("real engine in workerd", () => {
     await client.connect(transport);
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(122);
+      expect(tools).toHaveLength(123);
       expect(tools.some((t) => /^(proposals|actions__rollback|vault__)/.test(t.name))).toBe(false);
       const refused = await client.callTool({ name: "actions__rollback", arguments: { seq: 1, reason: "x" } });
       expect(refused.isError).toBe(true);

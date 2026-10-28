@@ -36,6 +36,17 @@ export async function loadPersona(tx: DbTx, companyId: string, principalId: stri
   return { principal: p, workerId: p.workerId, offer };
 }
 
+/**
+ * The offer that reserved a worker id that has no worker row yet: a sent offer's letter carries the id the hire will
+ * get when the candidate signs. Null for any other id.
+ */
+export async function offerReserving(tx: DbTx, companyId: string, workerId: string): Promise<OfferRow | null> {
+  const [doc] = await tx.select().from(documents).where(and(eq(documents.companyId, companyId), eq(documents.workerId, workerId), eq(documents.kind, "offer_letter"))).limit(1);
+  if (!doc?.offerId) return null;
+  const [offer] = await tx.select().from(offers).where(and(eq(offers.id, doc.offerId), eq(offers.companyId, companyId))).limit(1);
+  return offer && !offer.workerId ? offer : null;
+}
+
 /** The calling persona, or a refusal: portal commands act only on the caller's own record. */
 export async function requirePersona(tx: DbTx, ctx: ExecContext): Promise<Persona> {
   const persona = ctx.principal.role === PERSONA_ROLE ? await loadPersona(tx, ctx.companyId, ctx.principal.id) : null;

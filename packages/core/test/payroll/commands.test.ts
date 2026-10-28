@@ -62,7 +62,7 @@ async function refusal(p: Promise<unknown>): Promise<{ code: string; message: st
 describe("registry entries", () => {
   it("declares the SPEC 9.2 risk, approval, tiers and access", () => {
     const by = Object.fromEntries(payrollCommands.map((c) => [c.name, c]));
-    expect(Object.keys(by).sort()).toEqual(["payroll.create_draft", "payroll.explain_flags", "payroll.get_run", "payroll.list_runs", "payroll.mark_failed", "payroll.mark_processed", "payroll.preview_run", "payroll.submit_run"]);
+    expect(Object.keys(by).sort()).toEqual(["payroll.create_draft", "payroll.explain_flags", "payroll.get_paycheck", "payroll.get_run", "payroll.list_runs", "payroll.mark_failed", "payroll.mark_processed", "payroll.preview_run", "payroll.submit_run"]);
     const s = by["payroll.submit_run"]!;
     expect([s.risk({ run_id: "pay_x" }), s.approval, s.ceilingKey, s.autoAllow, s.reversible, s.effect]).toEqual(["R4", "always", "agent.payroll_run_cents", "never", false, "external"]);
     expect(s.errorHints.BLOCKED_LINES?.example).toEqual({ run_id: "pay_2026_10_30", exclude_blocked: true });
@@ -80,6 +80,42 @@ describe("reads", () => {
   it("list_runs shows the 3 processed runs and the draft", async () => {
     const out = await exec("payroll.list_runs", {});
     expect((out.data as { runs: { run_id: string; status: string }[] }).runs.map((r) => [r.run_id, r.status])).toEqual([["pay_2026_09_15", "processed"], ["pay_2026_09_30", "processed"], ["pay_2026_10_15", "processed"], ["pay_2026_10_30", "draft"]]);
+  });
+  it("list_runs under a short limit keeps the newest runs (the open draft included), oldest first, and says what it left out", async () => {
+    const out = await exec("payroll.list_runs", { limit: 2 });
+    const d = out.data as { total: number; count: number; more?: boolean; runs: { run_id: string; source: string }[] };
+    expect(d.runs.map((r) => r.run_id)).toEqual(["pay_2026_10_15", "pay_2026_10_30"]);
+    expect(d).toMatchObject({ total: 4, count: 2, more: true });
+    expect(d.runs.every((r) => r.source === "weft")).toBe(true);
+    expect(out.summary).toBe("2 pay runs (newest 2 of 4)");
+  });
+  it("list_runs marks a run imported from the previous provider, which has no Weft approver", async () => {
+    const [run] = await db.select().from(payrollRuns).where(eq(payrollRuns.id, "pay_2026_09_15"));
+    await db.update(payrollRuns).set({ taxDataVersion: "imported", approvedBy: null, approvedAt: null }).where(eq(payrollRuns.id, run!.id));
+    try {
+      const d = (await exec("payroll.list_runs", {})).data as { imported_note?: string; runs: { run_id: string; source: string; approved_by: string | null }[] };
+      expect(d.runs.find((r) => r.run_id === run!.id)).toMatchObject({ source: "imported", approved_by: null });
+      expect(d.imported_note).toBe("1 imported runs were paid and approved on the previous provider before Weft; Weft has no approver for them");
+      expect(((await exec("payroll.get_run", { run_id: run!.id })).data as { source: string }).source).toBe("imported");
+    } finally {
+      await db.update(payrollRuns).set({ taxDataVersion: run!.taxDataVersion, approvedBy: run!.approvedBy, approvedAt: run!.approvedAt }).where(eq(payrollRuns.id, run!.id));
+    }
+  });
+  it("get_paycheck reads one paycheck's lines, the company's benefit share and the worker's YTD through that payday", async () => {
+    const run = "pay_2026_10_15";
+    const [pc] = await db.select().from(paychecks).where(eq(paychecks.payrollRunId, run)).limit(1);
+    const byId = await exec("payroll.get_paycheck", { paycheck_id: pc!.id });
+    const byWorker = await exec("payroll.get_paycheck", { run_id: run, worker_id: pc!.workerId });
+    expect(byWorker.data).toEqual(byId.data);
+    const d = byId.data as { paycheck: { paycheck_id: string; net_cents: number; taxes: { code: string; payer: string; taxable_wages_cents: number }[]; benefits: { employer_cents: number }[] }; trace: string[]; ytd: { through_payday: string; includes_this_paycheck: boolean; by_code: { code: string; amount_cents: number }[] } };
+    expect(d.paycheck).toMatchObject({ paycheck_id: pc!.id, net_cents: pc!.netCents });
+    expect(d.paycheck.taxes.length).toBe((JSON.parse(pc!.taxesJson) as unknown[]).length);
+    expect(d.trace[0]).toMatch(/^Recomputed/);
+    // YTD counts this run's processed lines and leaves the later draft out.
+    const ledger = (await db.select().from(ytdLedger).where(eq(ytdLedger.workerId, pc!.workerId))).filter((r) => r.code === "gross" && r.source !== "payroll:pay_2026_10_30");
+    expect(d.ytd).toMatchObject({ through_payday: "2026-10-15", includes_this_paycheck: true });
+    expect(d.ytd.by_code.find((c) => c.code === "gross")!.amount_cents).toBe(ledger.reduce((s, r) => s + r.amountCents, 0));
+    expect(await refusal(exec("payroll.get_paycheck", { run_id: run }))).toMatchObject({ code: "INVALID_INPUT" });
   });
   it("get_run concise is under 8,000 chars and carries the raise action's result id", async () => {
     const out = await exec("payroll.get_run", { run_id: "pay_2026_10_30" });

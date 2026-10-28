@@ -11,10 +11,11 @@ import { canonicalJson } from "../shared/canonical-json";
 import { sha256Hex } from "../shared/hash";
 import { DomainRefusal, isDetailed, notFound, ptDateOf, readCommand, responseFormatField, writeCommand } from "../demo/define";
 import { nameRef } from "../people/names";
+import { viewerIdOf } from "../people/scope";
 import { isBlocking, usd, type PolicyResult } from "../expenses/policy";
 import {
   attachToDraft, bandOf, checksOf, DECIDABLE, evaluateRow, getExpenseRow, listExpenseRows, markPaidForRun, policyItemOf, reopenBlocker, reopenExpense,
-  scheduleForRun, targetDraft, writeChecks, type ExpenseRow,
+  EXPENSE_ADMIN_ROLES, scheduleForRun, targetDraft, writeChecks, type ExpenseRow,
 } from "../expenses/store";
 import { groundExpenseExplanation, MAX_EXPENSE_EXPLANATION_CHARS, templateExpenseExplanation } from "../expenses/explain";
 import { EXPENSE_TOTALS_BY, expenseTotals } from "../expenses/totals";
@@ -46,6 +47,29 @@ async function names(tx: DbTx, ids: string[]) {
   return { ref: (id: string) => refs.get(id) ?? id };
 }
 
+/**
+ * The person a call reads claims for, when the Expenses screen narrows them to their own (expenses.seesExpense, the
+ * rule GET /v1/expenses and /v1/expenses/:id apply): an agent run acting for Sam Okafor (HR manager) reads Sam's claims
+ * only, as Sam's screen shows them. Null reads every claim: an admin or payroll admin, an API key's call (the route reads
+ * every claim for a key), and a routine or system run with no person behind it.
+ */
+async function ownClaimsOnly(tx: DbTx, ctx: ExecContext): Promise<{ workerId: string | null; display: string; role: string | null } | null> {
+  if (ctx.surface === "mcp" || ctx.surface === "api") return null;
+  const id = viewerIdOf(ctx);
+  if (!id) return null;
+  const [p] = await tx.select({ role: principals.role, workerId: principals.workerId, display: principals.display }).from(principals).where(eq(principals.id, id)).limit(1);
+  if (!p || EXPENSE_ADMIN_ROLES.has(p.role ?? "")) return null;
+  return { workerId: p.workerId, display: p.display, role: p.role };
+}
+async function claimVisible(tx: DbTx, ctx: ExecContext, r: Pick<ExpenseRow, "workerId">): Promise<boolean> {
+  const own = await ownClaimsOnly(tx, ctx);
+  return !own || (own.workerId !== null && own.workerId === r.workerId);
+}
+const ownOnlyAccess = (v: { display: string; role: string | null }, withheld: number) => ({
+  scope: "own" as const, withheld_rows: withheld,
+  reason: `${v.display} (${v.role ?? "no role"}) reads only their own expense claims, as the Expenses screen shows them; admins and payroll admins read every claim. Say plainly that you cannot share anyone else's.`,
+});
+
 // ---------------------------------------------------------------- reads
 
 const ListInput = z.object({
@@ -59,12 +83,15 @@ const listCmd = readCommand({
   description: "List expenses with worker, category, amount, transaction, submitted and decided dates (Pacific), status, band (needs_review, approved, paid_out, declined), receipt, policy checks, pay run and a total. totals_by adds sums per worker, category, band or payroll_run. Concise omits employee-entered text; detailed adds merchant, purpose and attendees (untrusted). Example: {\"band\": \"needs_review\"}.",
   input: ListInput, untrustedFields: UNTRUSTED_LIST,
   async run(i: ListInput, ctx, deps) {
-    const rows = await listExpenseRows(deps.tx, ctx.companyId, { band: i.band, status: i.status, workerId: i.worker_id, category: i.category });
+    const every = await listExpenseRows(deps.tx, ctx.companyId, { band: i.band, status: i.status, workerId: i.worker_id, category: i.category });
+    const own = await ownClaimsOnly(deps.tx, ctx);
+    const rows = own ? every.filter((r) => own.workerId !== null && r.workerId === own.workerId) : every;
+    const access = own ? { access: ownOnlyAccess(own, every.length - rows.length) } : {};
     const n = await names(deps.tx, rows.map((r) => r.workerId));
     const items = rows.map((r) => ({ ...conciseItem(r, n.ref(r.workerId)), ...(isDetailed(i) ? untrustedOf(r) : {}) }));
     const bands = Object.fromEntries(ExpenseBand.options.map((b) => [b, rows.filter((r) => bandOf(r.status) === b).length]));
     const sums = expenseTotals(rows, i.totals_by ?? [], { workerRef: n.ref, payday: await paydays(deps.tx, rows) });
-    return { data: { count: items.length, bands, ...sums, expenses: items, note: "Decide one expense per call with expenses.decide; there is no bulk approval." }, summary: `Listed ${items.length} expenses (${sums.totals.amount_display})` };
+    return { data: { count: items.length, bands, ...sums, expenses: items, note: "Decide one expense per call with expenses.decide; there is no bulk approval.", ...access }, summary: `Listed ${items.length} expenses (${sums.totals.amount_display})${own ? `; only ${own.display}'s own claims` : ""}` };
   },
 });
 
@@ -73,11 +100,12 @@ type GetInput = z.infer<typeof GetInput>;
 const getCmd = readCommand({
   name: "expenses.get", domain: "payroll",
   summary: "Get one expense with its policy checks, allowed decisions and the engine's suggestion.",
-  description: "Get one expense: claim fields, receipt presence, policy checks, the decisions the approver may make, the engine's suggested decision with its note, and where it is paid. Concise leaves out employee-entered text; detailed adds merchant, purpose, attendees and the receipt extraction (untrusted). Example: {\"expense_id\": \"exp_0101\"}.",
+  description: "Get one expense: claim fields, receipt presence, policy checks, the decisions the approver may make, the engine's suggested decision with its note, and where it is paid. Concise leaves out employee-entered text; detailed adds merchant, purpose, attendees and the receipt extraction (untrusted). Only admins read others' claims. Example: {\"expense_id\": \"exp_0101\"}.",
   input: GetInput, untrustedFields: UNTRUSTED_ONE,
   async run(i: GetInput, ctx, deps) {
     const r = await getExpenseRow(deps.tx, ctx.companyId, i.expense_id);
-    if (!r) throw notFound("expense", i.expense_id);
+    // Someone else's claim does not exist for a person who reads only their own, in the same words as a missing one.
+    if (!r || !(await claimVisible(deps.tx, ctx, r))) throw notFound("expense", i.expense_id);
     const n = await names(deps.tx, [r.workerId]);
     const res = await evaluateRow(deps.tx, r);
     const expense = {
@@ -104,7 +132,7 @@ const checkPolicyCmd = writeCommand({
     const out: { expense_id: string; status: string; checks: W3Check[]; allowed_decisions: string[]; suggestion: PolicyResult["suggestion"] | null }[] = [];
     for (const id of [...new Set(i.expense_ids)]) {
       const r = await getExpenseRow(deps.tx, ctx.companyId, id);
-      if (!r) throw notFound("expense", id);
+      if (!r || !(await claimVisible(deps.tx, ctx, r))) throw notFound("expense", id);
       if (!DECIDABLE.includes(r.status as never)) { out.push({ expense_id: id, status: r.status, checks: checksOf(r), allowed_decisions: [], suggestion: null }); continue; }
       const res = await writeChecks(deps.tx, r);
       out.push({ expense_id: id, status: "needs_review", checks: res.checks, allowed_decisions: res.allowed, suggestion: res.suggestion });
@@ -127,7 +155,7 @@ const explainCmd = writeCommand({
     const results: { expense_id: string; status: "saved" | "refused"; source: "agent" | "template" | null; code: string | null; offending: string[]; explanation: string | null }[] = [];
     for (const item of i.items) {
       const r = await getExpenseRow(deps.tx, ctx.companyId, item.expense_id);
-      if (!r) { results.push({ expense_id: item.expense_id, status: "refused", source: null, code: "UNKNOWN_REFERENCE", offending: [], explanation: null }); continue; }
+      if (!r || !(await claimVisible(deps.tx, ctx, r))) { results.push({ expense_id: item.expense_id, status: "refused", source: null, code: "UNKNOWN_REFERENCE", offending: [], explanation: null }); continue; }
       const pi = policyItemOf(r);
       const checks = checksOf(r);
       const save = async (text: string, source: "agent" | "template") => {

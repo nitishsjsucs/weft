@@ -119,7 +119,8 @@ export interface RouteStep { principalId: string | null; why: string }
 const ADMIN_FALLBACK = "usr_dana";
 
 /** The approver: the manager's principal when that manager is an active worker with a Weft login, else the
- * department lead's, else the People admin. Every step is recorded with its reason. */
+ * department lead's, else the People admin. Never the requester's own login: when the requester is the People admin,
+ * an HR manager (else another admin) decides. Every step is recorded with its reason. */
 export async function routeRequest(tx: DbTx, companyId: string, w: WorkerRow): Promise<{ approver: string; chain: RouteStep[] }> {
   const chain: RouteStep[] = [];
   const humanFor = async (workerId: string) => {
@@ -143,8 +144,22 @@ export async function routeRequest(tx: DbTx, companyId: string, w: WorkerRow): P
     const viaLead = await tryWorker(dept.leadWorkerId, `${dept.name} lead`);
     if (viaLead) return { approver: viaLead, chain };
   }
-  chain.push({ principalId: ADMIN_FALLBACK, why: "People admin decides (no manager or lead with a login)" });
-  return { approver: ADMIN_FALLBACK, chain };
+  const self = await humanFor(w.id);
+  if (self?.id !== ADMIN_FALLBACK) {
+    chain.push({ principalId: ADMIN_FALLBACK, why: "People admin decides (no manager or lead with a login)" });
+    return { approver: ADMIN_FALLBACK, chain };
+  }
+  // The requester is the People admin: nobody decides their own time off (time_off.decide refuses it), so an HR
+  // manager does, else another admin.
+  const others = (await tx.select().from(principals).where(and(eq(principals.companyId, companyId), eq(principals.kind, "human"), inArray(principals.role, ["hr_manager", "admin"]))))
+    .filter((p) => p.id !== self.id).sort((a, b) => (a.role === b.role ? (a.id < b.id ? -1 : 1) : a.role === "hr_manager" ? -1 : 1));
+  const alt = others[0];
+  if (!alt) {
+    chain.push({ principalId: ADMIN_FALLBACK, why: `${displayName(w)} is the People admin and no HR manager or other admin has a login` });
+    return { approver: ADMIN_FALLBACK, chain };
+  }
+  chain.push({ principalId: alt.id, why: `${displayName(w)} is the People admin and cannot decide their own request; ${alt.role === "hr_manager" ? "HR manager" : "admin"} ${alt.display} decides` });
+  return { approver: alt.id, chain };
 }
 
 // ------------------------------------------------------------------ checks for one request

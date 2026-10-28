@@ -157,7 +157,7 @@ These must show:
 - with a deferring fake RunHost, runs start only when it drains, settled waiters and SSE subscribers still fire, and live concurrency stays 1;
 - the OpenAI request snapshot differs only in URL and headers;
 - a fake-binding `workers_ai` tool round trip prices correctly and the factory refuses it in tests;
-- the remote handler lists 122 tools, refuses approve, rollback and vault, and `agent_ask` makes at most 3 requests per call;
+- the remote handler lists 123 tools, refuses approve, rollback and vault, and `agent_ask` makes at most 3 requests per call;
 - the stdio MCP tests are unchanged.
 
 ## cf4-worker

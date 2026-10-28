@@ -269,7 +269,7 @@ const s8: Scenario = {
     const mcp = await connectMcp(minted.url, minted.key);
     try {
       const { tools } = await mcp.listTools();
-      eq(tools.length, 122, "MCP tools");
+      eq(tools.length, 123, "MCP tools");
       const banned = tools.map((t) => t.name).filter((n) => /approve|deny|rollback|vault|^settings/i.test(n));
       eq(banned.join(","), "", "approve, deny, rollback, vault or settings tools");
       const recent = toolText(await mcp.callTool({ name: "actions__list", arguments: { limit: 3, before_seq: null, run_id: null, command: null, response_format: null } }));

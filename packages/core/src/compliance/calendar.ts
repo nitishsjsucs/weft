@@ -6,8 +6,10 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { COMPLIANCE_DUE_SOON_DAYS, type ComplianceItem, type ComplianceItemKind, type ComplianceItemStatus, type FilingForm } from "@weft/contracts";
 import { complianceItems, contractorTaxForms, filings, notices, payrollRuns, proposals, taxAccounts, trainingAssignments, trainingCourses, workers, type DbTx } from "@weft/db";
 import { listTaxForms } from "../parity/contractor-forms";
+import { listOpenEnrollment, OPEN_ENROLLMENT_DEADLINE, OPEN_ENROLLMENT_PLAN_YEAR } from "../benefits/enrollment";
 import { displayName } from "../people/names";
 import { hasDomain, inScope, type ReadScope } from "../people/scope";
+import { necExpected } from "./prepare";
 import { daysBetween, dueOn, FILING_RULES, monthlyDepositDueOn, periodBounds, periodOf, previousPeriod, RULE_BY_FORM } from "./rules";
 
 export type CalendarRow = typeof complianceItems.$inferSelect;
@@ -153,8 +155,49 @@ export function toCalendarDto(r: CalendarRow, today: string): CalendarDto {
   };
 }
 
+/**
+ * Rows every read derives beside the stored ones, so what the calendar shows never depends on when refreshCalendar last
+ * ran (a notice stored after the last refresh had no reply row until the next clock tick): the reply deadline of every
+ * notice with a respond-by date and no stored row, and the close of open enrollment for the next plan year. They carry
+ * ids derived from their subject (cal_ntc_0004, cal_oe_2027); a later refresh stores the notice row under its own id.
+ */
+export async function derivedCalendarRows(tx: DbTx, companyId: string, today: string, stored: readonly CalendarRow[]): Promise<CalendarRow[]> {
+  const have = new Set(stored.map(keyOf));
+  const out: CalendarRow[] = [];
+  for (const n of await tx.select().from(notices).where(eq(notices.companyId, companyId)).orderBy(asc(notices.id))) {
+    if (!n.respondBy || have.has(keyOf({ kind: "notice_response", subjectRef: n.id }))) continue;
+    const done = n.status === "resolved" || n.status === "escalated";
+    out.push({ id: `cal_${n.id}`, companyId, kind: "notice_response", title: `Respond to ${n.formCode} notice ${n.id}`, jurisdiction: null, agency: n.agency, form: null, period: null, dueOn: n.respondBy,
+      status: done ? "done" : n.status === "proposed" ? "proposed" : "upcoming", subjectRef: n.id, ownerPrincipalId: null, proposalId: null, createdAt: n.receivedAt, doneAt: done ? n.receivedAt : null });
+  }
+  const oe = await listOpenEnrollment(tx, companyId, { planYear: OPEN_ENROLLMENT_PLAN_YEAR });
+  const subject = `open_enrollment:${OPEN_ENROLLMENT_PLAN_YEAR}`;
+  if (oe.length && !have.has(keyOf({ kind: "benefits_window_close", subjectRef: subject }))) {
+    const open = oe.filter((r) => r.status === "not_started" || r.status === "in_progress").length;
+    const closed = open === 0 || today > OPEN_ENROLLMENT_DEADLINE;
+    const last = oe.map((r) => r.electedAt).filter((x): x is string => !!x).sort().at(-1) ?? null;
+    // On the calendar since the first choice or nudge it records (open enrollment rows carry no created time).
+    const since = oe.flatMap((r) => [r.electedAt, r.lastNudgedAt]).filter((x): x is string => !!x).sort()[0] ?? `${today}T00:00:00.000Z`;
+    out.push({ id: `cal_oe_${OPEN_ENROLLMENT_PLAN_YEAR}`, companyId, kind: "benefits_window_close", jurisdiction: null, agency: null, form: null, period: String(OPEN_ENROLLMENT_PLAN_YEAR),
+      title: `Open enrollment for the ${OPEN_ENROLLMENT_PLAN_YEAR} plan year closes${open ? ` (${open} of ${oe.length} employees have not chosen)` : ""}`,
+      dueOn: OPEN_ENROLLMENT_DEADLINE, status: closed ? "done" : "upcoming", subjectRef: subject, ownerPrincipalId: null, proposalId: null,
+      createdAt: since, doneAt: !closed ? null : open === 0 && last ? last : `${OPEN_ENROLLMENT_DEADLINE}T00:00:00.000Z` });
+  }
+  return out;
+}
+
+/** A stored 1099-NEC row with no one to report (necExpected) reads waived, with the reason in its title. */
+async function withNecWaived(tx: DbTx, companyId: string, rows: CalendarRow[]): Promise<CalendarRow[]> {
+  const nec = rows.filter((r) => r.kind === "filing" && r.form === "1099_nec" && !TERMINAL.has(r.status) && r.period);
+  if (!nec.length) return rows;
+  const waive = new Set<string>();
+  for (const r of nec) if (!(await necExpected(tx, companyId, Number(r.period)))) waive.add(r.id);
+  return rows.map((r) => (waive.has(r.id) ? { ...r, status: "waived", title: `${r.title} (not required: no US contractors)` } : r));
+}
+
 export async function listCalendar(tx: DbTx, companyId: string, today: string, f: CalendarFilter = {}): Promise<CalendarDto[]> {
-  const rows = await tx.select().from(complianceItems).where(f.kind ? and(eq(complianceItems.companyId, companyId), eq(complianceItems.kind, f.kind)) : eq(complianceItems.companyId, companyId));
+  const stored = await withNecWaived(tx, companyId, await tx.select().from(complianceItems).where(eq(complianceItems.companyId, companyId)));
+  const rows = [...stored, ...await derivedCalendarRows(tx, companyId, today, stored)].filter((r) => !f.kind || r.kind === f.kind);
   return rows.map((r) => toCalendarDto(r, today))
     .filter((r) => (!f.from || r.dueOn >= f.from) && (!f.to || r.dueOn <= f.to) && (!f.status || r.status === f.status))
     .sort((a, b) => (a.dueOn === b.dueOn ? (a.id < b.id ? -1 : 1) : a.dueOn < b.dueOn ? -1 : 1));

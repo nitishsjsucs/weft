@@ -9,6 +9,7 @@ import { bankAccounts, benefitEnrollments, devices, itAccounts, onboardingTasks,
 import { displayName } from "../people/names";
 import { addWorkingDays } from "../life-events/business-days";
 import { holidayMap } from "../time-off/store";
+import { requiredSystems } from "../it/writes";
 
 export type ReadyOwner = "the hire" | "IT" | "payroll" | "HR";
 export const READY_ITEMS: readonly { item: ReadyCheckItem; label: string; owner: ReadyOwner }[] = [
@@ -17,11 +18,10 @@ export const READY_ITEMS: readonly { item: ReadyCheckItem; label: string; owner:
   { item: "bank_verified", label: "direct deposit account", owner: "the hire" },
   { item: "w4_submitted", label: "federal W-4", owner: "the hire" },
   { item: "state_form_submitted", label: "state withholding form", owner: "the hire" },
-  { item: "i9_done", label: "I-9", owner: "the hire" },
+  { item: "i9_done", label: "I-9", owner: "HR" },   // the checklist's i9_sim task is HR's (document verification)
   { item: "benefits_decided", label: "benefits elected or waived", owner: "the hire" },
   { item: "state_registration_active", label: "state payroll registration", owner: "payroll" },
 ];
-export const REQUIRED_SYSTEMS = ["chat", "google_ws", "github"] as const;
 export const READY_WINDOW_BUSINESS_DAYS = 3;
 
 export interface ReadyHire {
@@ -68,7 +68,8 @@ export async function readyCheck(tx: DbTx, companyId: string, asOf: string, opts
     const active = new Set(accts.filter((a) => a.workerId === w.id && a.status === "active").map((a) => a.system));
     const stateRegs = regs.filter((r) => r.jurisdiction === w.workState);
     const ok: Record<ReadyCheckItem, boolean> = {
-      accounts_active: REQUIRED_SYSTEMS.every((s) => active.has(s)),
+      // The accounts the hire's department gets (GitHub only for Engineering and Hardware), as provisioning creates them.
+      accounts_active: requiredSystems(w.departmentId).every((s) => active.has(s)),
       device_delivered: devs.some((d) => d.workerId === w.id && (d.status === "delivered" || d.status === "assigned")),
       bank_verified: banks.some((b) => b.workerId === w.id && b.status === "active"),
       w4_submitted: byTask("federal_w4", profiles.some((p) => p.workerId === w.id)),

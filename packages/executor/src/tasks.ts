@@ -33,7 +33,7 @@ const DECIDED = ["approved", "executed", "denied", "dismissed", "expired", "supe
 
 /** One proposal as a task reads it: every value from the row, its stored preview and DB names. */
 export interface ProposalReadRow {
-  id: string; command: string | null; headline: string; risk: string | null; money_cents: number | null; money_display: string | null;
+  id: string; kind: string; command: string | null; headline: string; risk: string | null; money_cents: number | null; money_display: string | null;
   subject: { id: string | null; name: string | null }; approver_name: string | null; fields: { label: string; value: string }[]; status: string;
   created_at: string; expires_at: string; decided_at: string | null; decided_by_name: string | null; decider_role: string | null; reason_code: string | null;
   proposer_run_id: string | null; from_this_run: boolean;
@@ -56,7 +56,7 @@ async function rowOf(e: Engine, tx: DbTx, p: ProposalRow, ctx: Ctx, scope: ReadS
     execution = { action_seq: p.executedActionSeq, ok: true, summary: a ? (open ? a.summary : WITHHELD_SUMMARY) : null };
   } else if (p.status === "failed") execution = { action_seq: null, ok: false, code: reasonCodeOf(p.decisionCode) };
   return {
-    id: p.id, command: p.command, headline: card.headline, risk: p.risk, money_cents: p.moneyCents, money_display: p.moneyCents === null ? null : formatCents(p.moneyCents),
+    id: p.id, kind: p.kind, command: p.command, headline: card.headline, risk: p.risk, money_cents: p.moneyCents, money_display: p.moneyCents === null ? null : formatCents(p.moneyCents),
     subject: { id: p.subjectRef, name: card.subjectName }, approver_name: card.approverName, fields: card.fields, status: p.status,
     created_at: p.createdAt, expires_at: p.expiresAt, decided_at: p.decidedAt, decided_by_name: decider?.display ?? null, decider_role: decider?.role ?? null,
     // A decider's free-text reason (anything not code-shaped) is left out, as the decision note is.
@@ -116,16 +116,18 @@ export function taskCommands(e: Engine): WeftCommand[] {
     },
   };
 
-  const list: WeftCommand<{ run_id?: string; subject_id?: string; status?: "pending" | "decided" | "all"; mine_only?: boolean; limit?: number }> = {
+  const list: WeftCommand<{ run_id?: string; subject_id?: string; status?: "pending" | "decided" | "all"; kind?: "action" | "suggestion" | "all"; mine_only?: boolean; limit?: number }> = {
     ...base, name: "proposals.list", namespace: "proposals", summary: "List proposals: the cards waiting in the Inbox, or decided ones",
-    description: "List proposals newest first, as code-built rows (headline, amount, subject, approver, status, decision and outcome). status is pending (default), decided or all; filter by the agent run that filed them, by subject_id, or mine_only for the ones filed for you. limit is at most 20. Example: { \"status\": \"pending\", \"limit\": 10 }",
+    description: "List Inbox cards newest first as code-built rows (kind, headline, amount, subject, approver, status, decision, outcome). status: pending (default), decided or all. kind: action, suggestion or all; default action for pending (the Approvals tab), else all. Filter by run_id, subject_id or mine_only (filed for you). limit at most 20; more means rows were left out. Example: { \"status\": \"pending\" }",
     compactDescription: "List proposals (Inbox cards).",
     input: z.object({
       run_id: z.string().startsWith("run_").optional(), subject_id: z.string().optional(), status: z.enum(["pending", "decided", "all"]).optional(),
-      mine_only: z.boolean().optional(), limit: z.number().int().optional(),
+      kind: z.enum(["action", "suggestion", "all"]).optional(), mine_only: z.boolean().optional(), limit: z.number().int().optional(),
     }),
     async run(i, ctx, deps) {
       const status = i.status ?? "pending";
+      // The Inbox tabs: Approvals are pending actions, Suggestions pending suggestions, Decided every decided card.
+      const kind = i.kind ?? (status === "pending" ? "action" : "all");
       const limit = Math.min(Math.max(Math.trunc(i.limit ?? 10) || 10, 1), 20);
       const conds = [eq(proposals.companyId, ctx.companyId)];
       if (status === "pending") conds.push(eq(proposals.status, "pending"));
@@ -135,11 +137,16 @@ export function taskCommands(e: Engine): WeftCommand[] {
       const viewer = ctx.principal.kind === "human" ? ctx.principal.id : ctx.onBehalfOf;
       if (i.mine_only && viewer) conds.push(eq(proposals.onBehalfOf, viewer));
       const scope = await auditScopeOf(deps.tx, ctx);
-      const all = await deps.tx.select().from(proposals).where(and(...conds)).orderBy(desc(proposals.createdAt), desc(proposals.id)).limit(200);
-      const visible = all.filter((p) => proposalVisible(scope, p) && p.kind !== "suggestion");
+      const all = (await deps.tx.select().from(proposals).where(and(...conds)).orderBy(desc(proposals.createdAt), desc(proposals.id)).limit(200)).filter((p) => proposalVisible(scope, p));
+      const isSuggestion = (p: { kind: string }) => p.kind === "suggestion";
+      const visible = all.filter((p) => kind === "all" || (kind === "suggestion") === isSuggestion(p));
       const rows: ProposalReadRow[] = [];
       for (const p of visible.slice(0, limit)) rows.push(await rowOf(e, deps.tx, p, ctx, scope));
-      return withTaint({ data: { status, count: rows.length, more: visible.length > rows.length, proposals: rows }, summary: `${rows.length} ${status === "all" ? "" : `${status} `}proposals` }, rows);
+      // A kind the filter left out is counted, never dropped silently (the Suggestions tab used to be invisible here).
+      const other = all.length - visible.length;
+      const otherNote = other ? { other_kind: other, other_kind_note: `${other} ${kind === "action" ? "suggestion" : "action"} cards are not listed; pass kind ${kind === "action" ? "suggestion" : "action"} or all` } : {};
+      const label = `${status === "all" ? "" : `${status} `}${kind === "suggestion" ? "suggestions" : kind === "action" ? "proposals" : "cards"}`;
+      return withTaint({ data: { status, kind, count: rows.length, more: visible.length > rows.length, ...otherNote, proposals: rows }, summary: `${rows.length} ${label}${other ? ` (${other} ${kind === "action" ? "suggestions" : "actions"} not listed)` : ""}` }, rows);
     },
   };
 

@@ -178,4 +178,16 @@ describe("contractors.list_payouts says what an empty list covers (R6)", () => {
     const every = await exec<Payouts>("contractors.list_payouts", {});
     expect(every.data).toMatchObject({ count: 2, total_usd_cents: 540_000, month: null });
   });
+
+  it("a returned payout paid nothing: it is named and totaled apart, never in total_usd", async () => {
+    const row = { workerId: "wrk_0901", currency: "EUR", fxRate: "1.08", railRef: null, sentAt: null };
+    await db.insert(contractorPayments).values([
+      { ...row, id: "cpy_0003", amountMinor: 200_000, usdCents: 216_000, scheduledFor: "2026-08-31", status: "failed", railStatus: "returned", deliveredAt: null },
+      { ...row, id: "cpy_0004", amountMinor: 200_000, usdCents: 216_000, scheduledFor: "2026-08-31", status: "paid", railStatus: "delivered", deliveredAt: "2026-09-02T18:00:00.000Z" },
+    ]);
+    const aug = await exec<Omit<Payouts, "payouts"> & { returned_count: number; returned_usd_cents: number; payouts: { id: string; worker: string; status: string }[] }>("contractors.list_payouts", { month: "2026-08" });
+    expect(aug.data).toMatchObject({ count: 2, total_usd_cents: 216_000, returned_count: 1, returned_usd_cents: 216_000 });
+    expect(aug.data.payouts.map((p) => [p.id, p.worker, p.status])).toEqual([["cpy_0003", "Ines Example (wrk_0901)", "failed"], ["cpy_0004", "Ines Example (wrk_0901)", "paid"]]);
+    expect(aug.summary).toBe(`Listed 2 payouts scheduled in 2026-08, total ${formatCents(216_000)}; 1 returned (${formatCents(216_000)}, not paid and not in the total)`);
+  });
 });

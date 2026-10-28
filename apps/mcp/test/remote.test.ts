@@ -1,6 +1,6 @@
 // The remote MCP handler (docs/cloudflare/design.md 3.3 and 6.3; tracks.md cf3-agent): the official SDK client over
 // Streamable HTTP against createRemoteMcpHandler, whose fetchImpl calls a seeded Weft's Hono app in process (as the
-// slot Durable Object does). It lists the same 122 tools as stdio, refuses approve, rollback and vault, and agent_ask
+// slot Durable Object does). It lists the same 123 tools as stdio, refuses approve, rollback and vault, and agent_ask
 // makes at most 3 requests per call.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -43,12 +43,12 @@ async function remoteClient(handler: (req: Request) => Promise<Response>, header
 const text = (r: unknown) => ((r as { content: { text: string }[] }).content).map((c) => c.text).join("\n");
 
 describe("createRemoteMcpHandler", () => {
-  it("acceptance: lists the same 122 tools as the stdio server, read and propose only", async () => {
+  it("acceptance: lists the same 123 tools as the stdio server, read and propose only", async () => {
     const client = await remoteClient(createRemoteMcpHandler({}, api()));
     try {
       expect(client.getInstructions()).toMatch(/fictional/);
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(122);
+      expect(tools).toHaveLength(123);
       const names = tools.map((t) => t.name);
       expect(names).toEqual(expect.arrayContaining(["tax__update_rate", "notices__get", "people__search", "memory__search", "agent_ask"]));
       for (const n of names) expect(n).not.toMatch(/approve|deny|rollback|vault|settings|api_key|write_note|routines__enable/);

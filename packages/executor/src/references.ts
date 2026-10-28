@@ -60,7 +60,14 @@ function distance(a: string, b: string): number {
 
 export interface UnknownRef { id: string; closest: string[] }
 
-export async function findUnknownReference(db: DbTx, companyId: string, input: unknown, grants: Grants): Promise<UnknownRef | null> {
+/**
+ * A worker id that a sent offer reserved: the candidate's portal sign-in carries it before the worker row exists. A read
+ * may name it (people.get and documents.list say it is reserved for the offer); a write still finds no such worker.
+ */
+const RESERVED_WORKER = (id: string, companyId: string) =>
+  `SELECT worker_id AS id FROM principals WHERE worker_id = '${id.replace(/'/g, "''")}' AND company_id = '${companyId.replace(/'/g, "''")}' LIMIT 1`;
+
+export async function findUnknownReference(db: DbTx, companyId: string, input: unknown, grants: Grants, opts: { reservedWorkers?: boolean } = {}): Promise<UnknownRef | null> {
   for (const id of idShapedValues(input)) {
     const t = REF_TABLES[idPrefixOf(id)!]!;
     const visible = GRANT_RANK[grants[t.domain]] >= GRANT_RANK.view;
@@ -68,6 +75,7 @@ export async function findUnknownReference(db: DbTx, companyId: string, input: u
       ? await db.all<{ id: string }>(sql.raw(`SELECT ${t.idCol} AS id FROM ${t.from} WHERE ${t.idCol} = '${id.replace(/'/g, "''")}' AND ${t.company} = '${companyId.replace(/'/g, "''")}' LIMIT 1`))
       : [];
     if (rows.length > 0) continue;
+    if (visible && opts.reservedWorkers && id.startsWith("wrk_") && (await db.all<{ id: string }>(sql.raw(RESERVED_WORKER(id, companyId)))).length > 0) continue;
     let closest: string[] = [];
     if (visible) {
       const prefix = idPrefixOf(id)!;

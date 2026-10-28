@@ -164,6 +164,25 @@ describe("expenses (GP13)", () => {
     expect((await get("/v1/expenses/exp_0001/receipt", "usr_sam")).status).toBe(403);
   });
 
+  it("the expense reads follow the same rule: the agent acting for Sam reads Sam's claims only, as Sam's Expenses screen does", async () => {
+    const screen = W3ExpensesPage.parse(await (await get("/v1/expenses?limit=100", "usr_sam")).json());
+    const tool = await (await post("/v1/tools/expenses.list", {}, "usr_sam")).json() as { ok: boolean; data: { count: number; expenses: { expense_id: string }[]; access: { scope: string; withheld_rows: number } } };
+    expect(tool.ok).toBe(true);
+    expect(tool.data.expenses.map((e) => e.expense_id)).toEqual(screen.data.map((e) => e.id));
+    expect(tool.data.access).toMatchObject({ scope: "own" });
+    expect(tool.data.access.withheld_rows).toBeGreaterThan(0);
+    // Someone else's claim reads as no such expense, as GET /v1/expenses/:id answers 404.
+    const other = await (await post("/v1/tools/expenses.get", { expense_id: "exp_0001" }, "usr_sam")).json() as { ok: boolean; refusal: { code: string } };
+    expect(other).toMatchObject({ ok: false, refusal: { code: "DOMAIN_NOT_FOUND" } });
+    // An agent run acting for Sam reads the same slice; the People admin's run reads every claim.
+    const forSam = await weft.executor.runs.openChatRun({ principalId: "usr_sam", companyId: "cmp_larkspur", via: "ui", keyScope: null }, { threadId: null, surface: "human_ui", allowlist: ["expenses.list"] });
+    const viaAgent = await weft.executor.agent.exec(forSam, { callId: "call_exp_sam", command: "expenses.list", args: {} }) as { ok: boolean; data: { count: number } };
+    expect(viaAgent.data.count).toBe(screen.data.length);
+    const all = await (await post("/v1/tools/expenses.list", {})).json() as { data: { count: number; access?: unknown } };
+    expect(all.data.count).toBe((await page("?limit=100")).data.length);
+    expect(all.data).not.toHaveProperty("access");
+  });
+
   it("separation of duties: an admin files their own claim but cannot decide it", async () => {
     const [dana] = await weft.db.select().from(principals).where(eq(principals.id, "usr_dana"));
     expect(dana!.workerId).toBeTruthy();

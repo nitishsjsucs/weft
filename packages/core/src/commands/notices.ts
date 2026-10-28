@@ -15,18 +15,20 @@ type ListInput = z.infer<typeof ListInput>;
 const noticesList = readCommand({
   name: "notices.list", domain: "tax",
   summary: "List agency notices with kind, form, dates and status.",
-  description: "List agency notices (newest last) with agency, kind, form code, file name, received and respond-by dates, status and the matched tax account. Filter by status. Concise returns structured fields only; detailed adds the notice title, which is untrusted agency text.",
+  description: "List agency notices (newest received last) with agency, kind, form code, file name, received and respond-by dates, status and the matched tax account. Filter by status. Concise returns structured fields only; detailed adds the notice title, which is untrusted agency text.",
   input: ListInput,
   untrustedFields: ["notices.*.title"],
   async run(i: ListInput, ctx, deps) {
-    const rows = await listNotices(deps.tx, ctx.companyId, i.status);
+    // Newest last by the date the letter arrived (ids follow insert order, so an older letter filed later sorts after).
+    const rows = (await listNotices(deps.tx, ctx.companyId, i.status)).sort((a, b) => (a.receivedAt === b.receivedAt ? (a.id < b.id ? -1 : 1) : a.receivedAt < b.receivedAt ? -1 : 1));
     const limit = Math.min(Math.max(i.limit ?? 20, 1), 50);
     const list = rows.slice(-limit).map((n) => ({
       id: n.id, agency: n.agency, agency_label: AGENCY_LABELS[n.agency] ?? n.agency, kind: n.kind, form_code: n.formCode, file_name: n.fileName,
       received_at: n.receivedAt, respond_by: n.respondBy, status: n.status, tax_account_id: n.taxAccountId,
       ...(isDetailed(i) ? { title: n.title } : {}),
     }));
-    return { data: { total: rows.length, count: list.length, notices: list }, summary: `Listed ${list.length} notices` };
+    const more = rows.length > list.length ? { truncated_note: `The newest ${list.length} of ${rows.length} notices; pass a larger limit (up to 50) or a status` } : {};
+    return { data: { total: rows.length, count: list.length, notices: list, ...more }, summary: `Listed ${list.length} notices${more.truncated_note ? ` (newest ${list.length} of ${rows.length})` : ""}` };
   },
 });
 

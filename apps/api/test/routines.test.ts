@@ -11,6 +11,7 @@ import { createRoutines, type WeftRoutinesEngine } from "@weft/routines";
 import type { Weft, WeftEnv } from "../src/http/context";
 import { toErrorResponse } from "../src/http/errors";
 import { createRoutinesEventSource, routinesRoutes } from "../src/routes/routines";
+import { routinesCommands } from "../../../packages/core/src/commands/routines";
 
 const clock: SimClock & { at: string } = { at: "2026-10-26T15:30:00.000Z", now: () => clock.at, rate: () => 0, advance: async () => undefined, set: async () => undefined };
 const session: HumanSession = { principalId: "usr_dana", companyId: "cmp_larkspur", via: "ui", keyScope: null };
@@ -57,6 +58,14 @@ describe("/v1/routines routes", () => {
     const all = (await (await app.request("/v1/routines?include=retired")).json()) as RoutineDef[];
     expect(all.map((r) => r.id)).toContain("rt_compliance_notices");
     expect((await app.request("/v1/routines/rt_compliance_notices")).status).toBe(200);
+    // routines.list reads what the Routines screen lists; include_retired adds the folded routine back, marked.
+    const listCmd = routinesCommands.find((c) => c.name === "routines.list")!;
+    const ctx = { companyId: "cmp_larkspur" } as never, deps = { tx: db } as never;
+    const tool = (await listCmd.run(listCmd.input.parse({}), ctx, deps)).data as { routines: { id: string }[]; retired_left_out: number };
+    expect(tool.routines.map((r) => r.id)).toEqual(list.map((r) => r.id));
+    expect(tool.retired_left_out).toBe(1);
+    const withRetired = (await listCmd.run(listCmd.input.parse({ include_retired: true }), ctx, deps)).data as { routines: { id: string; retired?: boolean }[] };
+    expect(withRetired.routines.find((r) => r.id === "rt_compliance_notices")).toMatchObject({ retired: true });
     const one = (await (await app.request("/v1/routines/rt_pre_payroll")).json()) as RoutineDef;
     expect(one.trigger).toEqual({ type: "cron", cron: "0 9 * * 1-5", tz: "America/Los_Angeles" });
     expect((await app.request("/v1/routines/rt_nope")).status).toBe(404);

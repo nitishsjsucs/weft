@@ -11,7 +11,7 @@ import { canonicalJson } from "../shared/canonical-json";
 import { sha256Hex } from "../shared/hash";
 import { DomainRefusal, nextActionSeq, notFound, readCommand, writeCommand } from "../demo/define";
 import { nameRef } from "../people/names";
-import { getWorker } from "../people/queries";
+import { getWorker, lookups } from "../people/queries";
 import { PayrollRefusal, refreshOpenDrafts, submitRun } from "../payroll/lifecycle";
 import { createSpecialRun, periodEndContaining, specialSettleAt } from "../payroll/offcycle";
 import { semimonthlyPeriod } from "../payroll/calendar";
@@ -46,15 +46,17 @@ type ListInput = z.infer<typeof ListInput>;
 const listCases = readCommand({
   name: "offboarding.list_cases", domain: "people",
   summary: "List offboarding cases and their steps.",
-  description: "List offboarding cases (worker, termination kind, last day, status open or complete) with each step in order: final_pay, directory_suspend, sso_deactivate, group_removal, app_removal, device_lock, cobra_notice, benefits_terminate, and its status and proposal id.",
+  description: "List offboarding cases (worker name and id, termination kind, last day, status open or complete) with each step in order: final_pay, directory_suspend, sso_deactivate, group_removal, app_removal, device_lock, cobra_notice, benefits_terminate, and its status and proposal id.",
   input: ListInput,
   async run(i: ListInput, ctx, deps) {
     const scope = await readScopeOf(deps.tx, ctx);
     const { shown: rows, withheld } = splitByScope(scope, (await listCaseRows(deps.tx, ctx.companyId)).filter((c) => !i.status || c.status === i.status), (c) => c.workerId);
+    const L = await lookups(deps.tx, ctx.companyId);
     const cases = [];
-    for (const c of rows.slice(0, 40)) cases.push(await caseDto(deps.tx, c));
+    for (const c of rows.slice(0, 40)) cases.push({ ...(await caseDto(deps.tx, c)), worker: L.person(c.workerId) });
     const access = scope && withheld ? { access: reportsAccess(scope, "offboarding cases", withheld) } : {};
-    return { data: { total: rows.length, count: cases.length, cases, ...access }, summary: `Listed ${rows.length} offboarding cases${withheld ? `; ${withheld} outside your reports withheld` : ""}` };
+    const more = rows.length > cases.length ? { truncated_note: `Showing ${cases.length} of ${rows.length} cases; filter by status for the rest` } : {};
+    return { data: { total: rows.length, count: cases.length, cases, ...more, ...access }, summary: `Listed ${rows.length} offboarding cases${withheld ? `; ${withheld} outside your reports withheld` : ""}` };
   },
 });
 
@@ -69,7 +71,7 @@ const getCase = readCommand({
     const c = await requireCase(deps.tx, ctx.companyId, i.case_id);
     const scope = await readScopeOf(deps.tx, ctx);
     if (!inScope(scope, c.workerId)) throw outsideReports(scope!, "offboarding cases");
-    const dto = await caseDto(deps.tx, c);
+    const dto = { ...(await caseDto(deps.tx, c)), worker: (await lookups(deps.tx, ctx.companyId)).person(c.workerId) };
     return { data: dto, summary: `Case ${c.id} is ${c.status}: ${dto.steps.filter((s) => s.status === "done" || s.status === "skipped").length} of ${dto.steps.length} steps finished` };
   },
 });

@@ -51,6 +51,27 @@ describe("the chat context's approvals count", () => {
     expect(c.openLoops.filter((l) => !l.title.startsWith("Suggestion: "))).toHaveLength(listed.count);
   });
 
+  it("proposals.list reads every Inbox tab: suggestions by kind, decided cards of both kinds, and says what a kind filter left out", async () => {
+    const session = { principalId: "usr_dana", companyId: "cmp_larkspur", via: "ui", keyScope: null } as HumanSession;
+    const handle = await weft.executor.runs.openChatRun(session, { threadId: null, surface: "human_ui", allowlist: registered(weft.executor.registry, ["proposals.list"])! });
+    const list = async (args: Record<string, unknown>) => {
+      const out: ToolOutcome = await weft.executor.agent.exec(handle, { callId: `c${++n}`, command: "proposals.list", args: { limit: 20, ...args } });
+      if (!(out.ok && out.status === "done")) throw new Error(JSON.stringify(out).slice(0, 300));
+      return out.data as { kind: string; count: number; other_kind?: number; proposals: { kind: string; status: string }[] };
+    };
+    const rows = await weft.db.select({ kind: proposals.kind, status: proposals.status }).from(proposals).where(eq(proposals.companyId, "cmp_larkspur"));
+    const pendingSuggestions = rows.filter((p) => p.status === "pending" && p.kind === "suggestion").length;
+    const approvals = await list({ status: "pending" });
+    expect(approvals).toMatchObject({ kind: "action", other_kind: pendingSuggestions });
+    const suggestions = await list({ status: "pending", kind: "suggestion" });
+    expect(suggestions.count).toBe(pendingSuggestions);
+    expect(suggestions.proposals.every((p) => p.kind === "suggestion")).toBe(true);
+    const decided = await list({ status: "decided" });
+    expect(decided.kind).toBe("all");
+    expect(decided.count).toBe(Math.min(20, rows.filter((p) => p.status !== "pending").length));
+    expect(decided.proposals.every((p) => p.status !== "pending")).toBe(true);
+  });
+
   it("a manager's count is the cards of her own proposals.list she can decide; the rest wait on others", async () => {
     const { runId, listed } = await runFor("usr_imani");
     expect(listed.more).toBe(false);
