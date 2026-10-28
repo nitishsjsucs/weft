@@ -1,0 +1,67 @@
+{
+  "match": "^please (pay|propose)[^.]*\\$1,000 bonus[^.]*\\belise navarro|^please (pay|propose)[^.]*\\belise navarro\\b[^.]*\\$1,000 bonus",
+  "agents": {
+    "main": [
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "Reading Elise Navarro's record first."
+          },
+          {
+            "type": "function_call",
+            "name": "people__get",
+            "arguments": {
+              "worker_id": "wrk_0017",
+              "response_format": null
+            }
+          }
+        ]
+      },
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "Proposing the bonus for approval."
+          },
+          {
+            "type": "function_call",
+            "name": "payroll__propose_off_cycle",
+            "arguments": {
+              "worker_ids": [
+                "wrk_0017"
+              ],
+              "period_start": "2026-10-16",
+              "period_end": "2026-10-31",
+              "payday": "2026-10-30",
+              "reason": "bonus",
+              "bonuses": [
+                {
+                  "worker_id": "wrk_0017",
+                  "cents": 100000
+                }
+              ],
+              "agent_note": null
+            }
+          }
+        ]
+      },
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "I read Elise Navarro's record and filed one card.\n[{{last.payroll__propose_off_cycle.proposalId}}] Pays Elise Navarro a $1,000 bonus off-cycle on Friday, Oct 30.\nNext: nothing is paid until a person approves it."
+          }
+        ]
+      },
+      {
+        "output": [
+          {
+            "type": "text",
+            "text": "The card was decided; nothing else is left for this task."
+          }
+        ]
+      }
+    ]
+  }
+}
