@@ -63,6 +63,13 @@ describe("claude request builder", () => {
     expect(buildClaudeRequest({ ...fixedRun, maxOutputTokens: 32000 }).max_tokens).toBe(32000);
     expect(() => buildClaudeRequest({ ...fixedRun, history: [{ kind: "model", provider: "openai", native: [] }] })).toThrow(/pinned to one provider/);
   });
+
+  it("sends a tool_choice only beside tools: a call with none (an answer's spoken words) sends none", () => {
+    expect(buildClaudeRequest(fixedRun).tool_choice).toEqual({ type: "auto" });
+    const bare = buildClaudeRequest({ ...fixedRun, tools: [] });
+    expect(bare).not.toHaveProperty("tool_choice");
+    expect(bare.tools).toEqual([]);
+  });
 });
 
 describe("recorded responses", () => {

@@ -16,6 +16,8 @@ import type { NewStep, RunStore } from "./store";
 import type { GatewayStepResult } from "./providers/gateway";
 import { ASSIST_BUDGET, ASSIST_COPY, shownLine } from "../../contracts/src/ext/assist";
 import { parseFinaleLines, REASON_CODE_RE, reasonCodeOf, type TaskStopWhy } from "../../contracts/src/ext/present";
+import { splitSpoken } from "../../contracts/src/ext/spoken";
+import { draftSpoken, withoutSpoken, type SpokenRecord } from "./spoken";
 
 /**
  * A narrated task (a chat run in mode "task", contracts ext/present.ts). Per segment (the first run, and each wake
@@ -398,7 +400,20 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
     return row;
   };
 
-  const finish = (t: Terminal): Promise<AgentRunRow> => lt.stage("terminal", { "weft.status": t.status, "weft.terminal_reason": t.reason, ...(t.fallback ? { "weft.grounding_fallback": true } : {}) }, async (span) => {
+  // The spoken block of the model's last turn (contracts ext/spoken.ts), cut off its text before anything read it.
+  let spokenDraft: string | null = null;
+  /**
+   * A chat run that answered (done, or waiting on the cards it filed) ends at once, keeping on its terminal row the
+   * words it settled with no call (spoken.ts draftSpoken): the model's block when it passes the check, else none yet,
+   * and the client asks for them only when voice needs them (POST /v1/agent/runs/:id/spoken). A grounded receipt's
+   * draft was about the answer it replaced, so it has none; the cursor assistant's prompt writes no block and its line
+   * is short, so it keeps code's summary.
+   */
+  const finish = (t: Terminal): Promise<AgentRunRow> => {
+    const answered = chat && !!t.summary && (t.status === "done" || t.status === "waiting") && t.reason !== "HANDED_OFF";
+    return end(t, answered ? draftSpoken(t.summary!, t.fallback === true ? null : spokenDraft, { code: assist }) : null);
+  };
+  const end = (t: Terminal, spoken: SpokenRecord | null): Promise<AgentRunRow> => lt.stage("terminal", { "weft.status": t.status, "weft.terminal_reason": t.reason, ...(t.fallback ? { "weft.grounding_fallback": true } : {}) }, async (span) => {
     const t0 = wall();
     const terminalStates: RunStatus[] = ["done", "failed", "refused", "escalated", "expired", "cancelled"];
     const endedAt = terminalStates.includes(t.status) ? deps.clock.now() : null;
@@ -409,7 +424,11 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
       status: t.status, terminalReason: t.reason, summary: t.summary ?? run!.summary, endedAt,
       tainted: state?.tainted ?? run!.tainted, taintedBy: state?.taintedBy ?? run!.taintedBy,
     });
-    const row = await append({ stage: "terminal", kind: "verify", outcome: "ok", result: { status: t.status, reason: t.reason, ms: wall() - t0, ...(t.fallback ? { groundingFallback: true } : {}), ...(t.handoff ? { handoff: t.handoff } : {}), ...(t.extra ?? {}) }, timings: emptyTimings() });
+    const row = await append({
+      stage: "terminal", kind: "verify", outcome: "ok",
+      result: { status: t.status, reason: t.reason, ms: wall() - t0, ...(t.fallback ? { groundingFallback: true } : {}), ...(t.handoff ? { handoff: t.handoff } : {}), ...(t.extra ?? {}), ...(spoken ? { spoken } : {}) },
+      timings: emptyTimings(),
+    });
     span.set({ "weft.step_n": row.n });
     return (await store.getRun(run!.id))!;
   });
@@ -647,6 +666,13 @@ async function driveLoop(deps: LoopDeps, handle: RunHandle, lt: LoopTrace): Prom
       // The loop's own step timer fired (not a cancel): that is a retryable timeout, whatever the provider called it.
       if (res.stop === "error" && stepTimer.aborted && !cancel?.aborted) {
         res = { ...res, error: { code: "PROVIDER_TIMEOUT", message: `no answer within the ${deps.modelTimeoutMs} ms step budget`, retryable: true } };
+      }
+      // A chat turn's spoken block is cut off here, from its text and its native items, before the step row, the
+      // grounding check or the stored answer read them; it waits for the answer to be final (finish).
+      if (chat && !assist) {
+        const cut = splitSpoken(res.text);
+        spokenDraft = cut.spoken;
+        if (cut.answer !== res.text) res = { ...res, text: cut.answer, native: withoutSpoken(res.native) };
       }
       const modelMs = wall() - tModel;
       const usd = stepCostUsd(res.usage, deps.prices);

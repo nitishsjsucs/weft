@@ -35,3 +35,4 @@ export { handoffPageLine, pointerRecordOf, type TaskStart } from "./runtime";
 export { isPresentationTool, presentationSummary, TASK_BUDGET, NARRATION_MAX, type AssistHandoffRecord, type HandoffRequest } from "./loop";
 export { POINTER_HINT } from "./assist/pack";
 export { TASK_PROMPT_REVISION } from "./prompts/index";
+export { checkSpoken, cleanForEar, codeSpoken, draftSpoken, figuresOf, settleSpoken, spokenFromResult, spokenOf, spokenRecordOf, spokenRequest, SPOKEN_PROMPT, type SettledSpoken, type SpokenCheck, type SpokenRecord, type SpokenSource } from "./spoken";   // the spoken answer (contracts ext/spoken.ts)

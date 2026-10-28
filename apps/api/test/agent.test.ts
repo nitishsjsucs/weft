@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { HumanSession, RunTrace, SimClock } from "@weft/contracts";
-import { closeDb, companies, migrate, openDb, principals, type Db } from "@weft/db";
+import { closeDb, companies, execRuns, migrate, openDb, principals, type Db } from "@weft/db";
 import { CHAT_TOOLS, createAgentRuntime, createSpendLedger, scriptedProvider, type TraceSummary, type WeftAgentRuntime } from "@weft/agent";
 import { createFakeExecutor } from "../../../packages/agent/test/fake-executor";
 import type { Weft, WeftEnv } from "../src/http/context";
@@ -15,6 +15,8 @@ import { agentRoutes, createChatContextSource } from "../src/routes/agent";
 
 const clock: SimClock = { now: () => "2026-10-26T16:00:00.000Z", rate: () => 0, advance: async () => undefined, set: async () => undefined };
 const session: HumanSession = { principalId: "usr_dana", companyId: "cmp_larkspur", via: "ui", keyScope: null };
+/** Who asks: the person in the app, unless a test asks as someone else. */
+let as: HumanSession = session;
 let dir: string;
 let db: Db;
 let app: Hono<WeftEnv>;
@@ -36,6 +38,9 @@ beforeAll(async () => {
   const provider = scriptedProvider({ scriptsDir: dir, scripts: { chat: { match: "raise", agents: { main: [
     { output: [{ type: "function_call", name: "payroll__get_run", arguments: { run_id: "pay_2026_10_30" } }] },
     { output: [{ type: "text", text: "Gross pay is $4,320.00 after the raise (res_0041)." }] },
+  ] } }, chat_aloud: { match: "aloud", agents: { main: [
+    { output: [{ type: "function_call", name: "payroll__get_run", arguments: { run_id: "pay_2026_10_30" } }] },
+    { output: [{ type: "text", text: "Gross pay is $4,320.00 after the pay change [res_0041].\n\n<spoken>Gross pay is about four thousand three hundred dollars after the pay change.</spoken>" }] },
   ] } } } });
   agent = createAgentRuntime({ db, clock, executor: fake, provider, ledger, routinesView: { get: async () => null } });
   const weft = {
@@ -44,7 +49,7 @@ beforeAll(async () => {
   } as unknown as Weft;
   app = new Hono<WeftEnv>();
   app.onError((err, c) => toErrorResponse(err, c));
-  app.use("*", async (c, next) => { c.set("weft", weft); c.set("session", session); await next(); });
+  app.use("*", async (c, next) => { c.set("weft", weft); c.set("session", as); await next(); });
   app.route("/", agentRoutes(weft));
 });
 afterAll(async () => {
@@ -82,6 +87,34 @@ describe("/v1/agent routes", () => {
     expect(trace!.proposals).toEqual([]);
   });
 
+  it("the trace says the answer aloud: the model's block, cut from the answer and every step; with none, null until voice asks (ext/spoken.ts)", async () => {
+    const trace = async (id: string) => { await agent.settled(id); return (await (await app.request(`/v1/agent/runs/${id}/trace`)).json()) as RunTrace & { spoken?: string | null }; };
+    const spoken = (id: string) => app.request(`/v1/agent/runs/${id}/spoken`, { method: "POST" });
+    // The executor records whom a run acts for; this test's stands in for it.
+    const mine = async (id: string) => { await db.insert(execRuns).values({ id, tokenHash: "t", companyId: "cmp_larkspur", principalId: "usr_dana", onBehalfOf: "usr_dana", agentKind: "main", surface: "chat", attended: true, createdAt: clock.now() }); return id; };
+    const aloud = await trace(await mine(await startRun("Read it aloud: why did gross pay change?")));
+    expect(aloud.run.summary).toBe("Gross pay is $4,320.00 after the pay change [res_0041].");
+    expect(aloud.spoken).toBe("Gross pay is about four thousand three hundred dollars after the pay change.");
+    // Only the terminal row keeps the words; no other step, and no answer text, holds the block.
+    expect(JSON.stringify(aloud.steps.filter((s) => s.stage !== "terminal"))).not.toMatch(/spoken|four thousand/);
+    expect(await (await spoken(aloud.run.id)).json()).toEqual({ spoken: "Gross pay is about four thousand three hundred dollars after the pay change." });
+
+    // No block: the run ended at once with none, and the trace says null until the app asks.
+    const plain = await trace(await mine(await startRun("Why is the raise flagged?")));
+    expect(plain.spoken).toBeNull();
+    // Only the person it acted for, in the app: an API key or MCP is refused, anyone else finds no run.
+    as = { ...session, via: "api_key", keyScope: "mcp" };
+    expect((await spoken(plain.run.id)).status).toBe(403);
+    as = { ...session, principalId: "usr_other" };
+    expect((await spoken(plain.run.id)).status).toBe(404);
+    as = session;
+    // The scripted provider settles code's summary, kept for the trace and the next ask.
+    const said = "Gross pay is about four thousand three hundred dollars after the raise.";
+    expect(await (await spoken(plain.run.id)).json()).toEqual({ spoken: said });
+    expect((await trace(plain.run.id)).spoken).toBe(said);
+    expect(await (await spoken(plain.run.id)).json()).toEqual({ spoken: said });
+  });
+
   it("SSE replays the steps and closes with the final status", async () => {
     const runId = await startRun("Why is the raise flagged?");
     await agent.settled(runId);
@@ -111,7 +144,7 @@ describe("/v1/agent routes", () => {
   it("the chat context source summarizes the company from DB rows", async () => {
     const c = await createChatContextSource(db).chat({ companyId: "cmp_larkspur", runId: "run_none" });
     expect(c.companySummary).toContain("active headcount 0");
-    expect(c.companySummary).toContain("pending approvals: 0");
+    expect(c.companySummary).toContain("pending approvals for you: 0");
     expect(c.openLoops).toEqual([]);
     expect(c.actingFor).toBe("the person in this chat");
   });

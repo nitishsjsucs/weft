@@ -89,7 +89,8 @@ function buildClaudeParams(req: ModelStepRequest): ClaudeStreamParams {
     output_config: { effort: claudeEffort(req.effort) },
     system: [{ type: "text", text: req.frozenPrompt, cache_control: { type: "ephemeral" } }],
     tools,
-    tool_choice: { ...CLAUDE_FIXED.tool_choice },
+    // The API takes a tool_choice only beside tools: a call with none (an answer's spoken words) sends none.
+    ...(tools.length ? { tool_choice: { ...CLAUDE_FIXED.tool_choice } } : {}),
     messages: claudeMessages(req.history) as Anthropic.Beta.Messages.BetaMessageParam[],
   };
 }

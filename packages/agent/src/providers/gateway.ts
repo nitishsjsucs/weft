@@ -12,7 +12,7 @@ import {
 import { guardedFetch, type TxGuardLike } from "../run-host";
 
 /** Sent only when the operations lever turns gateway logging off for Weft's calls. */
-export const AIG_COLLECT_LOG_HEADER = "cf-aig-collect-log";
+export const AIG_COLLECT_LOG_HEADER = AIG_HEADERS.collectLog;
 
 /** The gateway settings from the environment (WEFT_AIG_ACCOUNT_ID, WEFT_AIG_GATEWAY, CF_AIG_TOKEN), or null. */
 export function aiGatewayFromEnv(env: Record<string, string | undefined>): AiGatewayConfig | null {
@@ -23,10 +23,13 @@ export function aiGatewayFromEnv(env: Record<string, string | undefined>): AiGat
   return { accountId, gateway, token: token || null };
 }
 
-/** The call kind from a run's cache key (weft:<agentKind>:<routineId|chat|assist|routine_draft>:<companyId>). */
+/**
+ * The call kind from a run's cache key (weft:<agentKind>:<routineId|chat|assist|routine_draft|spoken>:<companyId>;
+ * spoken: an answer's spoken words, spoken.ts spokenRequest).
+ */
 export function aigKindOf(cacheKey: string): AigCallKind {
   const part = cacheKey.split(":")[2] ?? "chat";
-  return part === "chat" ? "chat" : part === "assist" ? "assist" : part === "routine_draft" ? "draft" : "routine";
+  return part === "chat" ? "chat" : part === "assist" ? "assist" : part === "routine_draft" ? "draft" : part === "spoken" ? "spoken" : "routine";
 }
 
 /** Who a call is for: the world (slot and generation) and the lease's visitor, read per call. */

@@ -13,7 +13,7 @@ import type {
 import type { Db } from "@weft/db";
 import { newNonce } from "./canonical";
 import { chatPack, routineDraftPack, routinePack, type OpenLoop } from "./context";
-import { LUNA, pricesFor, ZERO_USAGE, type Prices } from "./cost";
+import { addUsage, LUNA, pricesFor, runCapScaleFor, ZERO_USAGE, type Prices } from "./cost";
 import { BUDGETS, MAX_REQUEUES, outputFor, runLoop, TASK_BUDGET, traceWakeSegment, type ChecklistState, type RunSetup } from "./loop";
 import type { PromptKind } from "./prompts/index";
 import { PORTAL_PAGE_MARKER, ROLE_PORTAL, portalPack } from "./prompts/portal";
@@ -32,6 +32,7 @@ import type { RunHost } from "../../contracts/src/ext/cf-agent";
 import { ASSIST_COPY, assistToolsFor, ENTITY_RE, readsExplain, readsShowRequest, recordReadOf, type AssistInput } from "../../contracts/src/ext/assist";
 import type { TaskStopWhy } from "../../contracts/src/ext/present";
 import { assistPack } from "./assist/pack";
+import { settleSpoken, spokenRecordOf } from "./spoken";
 import { readsAsChange, resolveAssist, resolverProvider, type AssistResolution } from "./assist/resolver";
 
 export { CHAT_TOOLS, DRAFT_TOOLS } from "@weft/contracts";
@@ -289,6 +290,14 @@ export interface WeftAgentRuntime extends AgentRuntime {
    * check its cards again (one decided while the segment was still working wakes it). Returns the unsubscribe.
    */
   onTaskWaiting(cb: (runId: string) => void): () => void;
+  /**
+   * A chat answer's spoken words, settled on demand (contracts ext/spoken.ts, POST /v1/agent/runs/:id/spoken): the
+   * ones its terminal row keeps when it settled any; else, once, one small call on the run's own provider (a chat run
+   * on a live one), else code's summary, kept on that row so a second ask, and the trace, read the same words. One ask
+   * at a time per run. `answer` is the answer as the person reads it (a task's finale answer). Null for a run with no
+   * answer, or an answer with no prose to speak.
+   */
+  spoken(runId: string, input: { answer: string }): Promise<string | null>;
 }
 
 export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSource: ScriptSource }): WeftAgentRuntime {
@@ -330,6 +339,8 @@ export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSou
   const triggers = new Map<string, { routine: RoutineDef; trigger: Record<string, unknown> }>();
   const companyId = opts.companyId ?? DEFAULT_COMPANY_ID;
   const settledWaiters = new Map<string, ((r: AgentRunRow) => void)[]>();
+  /** Spoken words being settled on demand, by run (spoken()): a second ask while one works waits for it. */
+  const speaking = new Map<string, Promise<string | null>>();
   /** Assist runs this process started and has not seen end (boot finds the ones a restart cut short by their setup). */
   const assistRuns = new Set<string>();
   const assistEnded = (run: { id: string; companyId: string }) => { void opts.onAssistRunEnded?.(run).catch(() => undefined); };
@@ -760,6 +771,37 @@ export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSou
     onTaskWaiting(cb) {
       taskWaiting.add(cb);
       return () => { taskWaiting.delete(cb); };
+    },
+    spoken(runId, input) {
+      const open = speaking.get(runId);
+      if (open) return open;
+      const p = (async (): Promise<string | null> => {
+        const run = await store.getRun(runId);
+        if (!run || run.trigger !== "chat" || (run.status !== "done" && run.status !== "waiting") || run.terminalReason === "HANDED_OFF") return null;
+        const steps = await store.steps(runId);
+        const terminal = steps.findLast((s) => s.stage === "terminal");
+        const kept = spokenRecordOf(steps);
+        if (!terminal) return null;
+        if (kept?.source) return kept.text;
+        const provider = providerFor(run);
+        const setup = await setupOf(runId);
+        const settled = await settleSpoken(
+          { provider, ledger: opts.ledger, prices: opts.providers ? pricesOf(provider) : prices, runCapScale: runCapScaleFor(provider.id, run.model) },
+          { runId, companyId: run.companyId, model: run.model, answer: input.answer, draft: kept?.draft ?? null, call: setup?.promptKind === "chat" },
+        );
+        // Kept where the trace reads it, with the call's usage and cost; the run's own totals count the call too.
+        await store.updateStep(runId, terminal.n, {
+          result: { ...(terminal.result as Record<string, unknown> | null), spoken: settled.record },
+          ...(settled.usage || settled.costMicros ? { usage: settled.usage, costUsdMicros: terminal.costUsdMicros + settled.costMicros } : {}),
+        });
+        if (settled.usage || settled.costMicros) {
+          const r = (await store.getRun(runId)) ?? run;
+          await store.updateRun(runId, { tokens: settled.usage ? addUsage(r.tokens, settled.usage) : r.tokens, costUsdMicros: r.costUsdMicros + settled.costMicros });
+        }
+        return settled.record.text;
+      })().finally(() => speaking.delete(runId));
+      speaking.set(runId, p);
+      return p;
     },
     async noteTask(runId, note) {
       await store.appendStep(runId, { stage: "post", kind: "verify", parentN: null, callId: null, toolName: null, toolArgs: null, outcome: "ok", result: { taskNote: { code: note.code, text: note.text.slice(0, 200) } }, native: null, usage: null, costUsdMicros: 0, attempt: 1, requestId: null, prefixHash: null, timings: null });

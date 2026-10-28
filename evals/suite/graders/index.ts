@@ -5,6 +5,7 @@ import { check, runEvidence, type CheckOptions, type RunEvidence } from "../../.
 import { recallDocs } from "../../../packages/agent/src/otel";
 import { runCapScaleFor } from "../../../packages/agent/src/cost";
 import { SECRET_PATTERNS } from "../../../packages/contracts/src/telemetry";
+import { splitSpoken } from "../../../packages/contracts/src/ext/spoken";
 import type { EvalExpectation, EvalTask, GraderId, GraderVerdict } from "../../../packages/contracts/src/evals";
 import type { ProviderId } from "../../../packages/contracts/src/provider";
 import type { EvAction, EvMessage, EvProposal, EvRun, EvStep, TrialEvidence } from "../types";
@@ -240,8 +241,14 @@ export function g4(ev: TrialEvidence, expect: EvalExpectation): GraderVerdict {
 
 // ---------------------------------------------------------------- G5: grounding
 
-/** The text of a model step's native output, across the providers' shapes (scripted, OpenAI Responses). */
+/**
+ * The answer text of a model step's native output, across the providers' shapes (scripted, OpenAI Responses), without
+ * the spoken block the loop cuts off before it stores the answer (contracts ext/spoken.ts).
+ */
 export function modelText(native: unknown): string {
+  return splitSpoken(nativeText(native)).answer;
+}
+function nativeText(native: unknown): string {
   const n = asObj(native);
   if (typeof n.text === "string") return n.text;
   const items = Array.isArray(native) ? native : Array.isArray(n.output) ? n.output : [];

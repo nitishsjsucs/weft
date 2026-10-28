@@ -7,7 +7,9 @@
 // goes to its report on the Reports page and a memory note to the Memory page at that note. A record opens through the
 // same validated intent and route a Show me chip did (chipFor), so a chip can only go where a chip may go; a cited
 // result with no page to open (a calculation, a saved artifact, a read with no route) has no target, and the answer
-// reads it as plain text. The same chip never shows twice in a row. Pure: the trace route calls it on read.
+// reads it as plain text. A labelled list item ("- **Label**: ...") is about what its label names, then its whole
+// item, wherever its citation sits. The same chip never shows twice in a row, except for a labelled item, which shows
+// no chip (its label is the link). Pure: the trace route calls it on read.
 import { checkRoute, ENTITY_RE } from "../../../contracts/src/ext/assist";
 import { MEMORY_NOTE_RE, type AnswerSource } from "../../../contracts/src/ext/chat-turn";
 import { listRoute, SCENES } from "../../../contracts/src/ext/present";
@@ -105,8 +107,12 @@ function primaryOf(step: StepLike, prefix: string | null, arg: string | null, fo
   return ids[0] ?? (prefix ? found.find((x) => x.startsWith(prefix)) ?? null : null);
 }
 
-/** Where one cited result's chip goes from the words it cites (citedWords), or null when it has no page to open. */
-function targetFor(step: StepLike, seg: string, hosted: boolean): Target | null {
+/**
+ * Where one cited result's chip goes from the words it cites, or null when it has no page to open. `segs` are those
+ * words in the order they are asked: a labelled item's label, then the whole item; any other line's cited words
+ * (citedWords). The first that names a record the result returned decides; else the read's own record or list does.
+ */
+function targetFor(step: StepLike, segs: readonly string[], hosted: boolean): Target | null {
   const o = outcomeOf(step)!;
   const data = o.data;
   const resolved = registryName(step.toolName) === "records.get" ? (step.result as { resolvedTool?: unknown } | null)?.resolvedTool ?? (data as { read?: unknown } | null)?.read : null;
@@ -136,11 +142,13 @@ function targetFor(step: StepLike, seg: string, hosted: boolean): Target | null 
   // mention (a card's subject, a pay run's people); at the same place the longer match ("Ruth Okoro's expense" is her
   // expense's card, not her time off's, though both cards are hers), and on the same words the request before the
   // person whose it is.
-  const named = namedIn(seg, cands, days, aliases)
-    .sort((a, b) => Number(own !== null && !a.id.startsWith(own)) - Number(own !== null && !b.id.startsWith(own)) || a.i - b.i || b.len - a.len || Number(a.id.startsWith("wrk_")) - Number(b.id.startsWith("wrk_")));
-  for (const n of named) {
-    const t = recordTarget(n.id, objs.get(n.id), n.label, hosted);
-    if (t) return t;
+  for (const seg of segs) {
+    const named = namedIn(seg, cands, days, aliases)
+      .sort((a, b) => Number(own !== null && !a.id.startsWith(own)) - Number(own !== null && !b.id.startsWith(own)) || a.i - b.i || b.len - a.len || Number(a.id.startsWith("wrk_")) - Number(b.id.startsWith("wrk_")));
+    for (const n of named) {
+      const t = recordTarget(n.id, objs.get(n.id), n.label, hosted);
+      if (t) return t;
+    }
   }
   const label = (id: string) => cands.find((c) => c[0] === id)?.[1] ?? "";
   if (spec?.kind === "record") {
@@ -212,6 +220,16 @@ function citedWords(text: string, g: Group, prev: Group | undefined, next: Group
   return closes === null ? `${before} ${after}` : before;
 }
 
+/** A list item that opens with a bold label ("- **CA EDD response**: due November 20 ..."): its label and its words. */
+const LABELLED_RE = /^\s*(?:[-*\u2022]|\d+[.)])\s+(\*\*|__)(.+?)\1/;
+function labelledItem(text: string, g: Group): { label: string; item: string } | null {
+  const lineStart = text.lastIndexOf("\n", g.start - 1) + 1;
+  const nl = text.indexOf("\n", g.end);
+  const line = text.slice(lineStart, nl < 0 ? text.length : nl);
+  const m = LABELLED_RE.exec(line);
+  return m ? { label: m[2]!, item: line.replace(LABELLED_RE, "$2").replace(CITE_RE, " ").replace(/[*[\]]+/g, " ") } : null;
+}
+
 /** Every citation of a chat answer that has a page to open, in the answer's order (none when it has no citations). */
 export function answerSources(steps: readonly StepLike[], summary: string | null | undefined, opts: { hosted?: boolean } = {}): AnswerSource[] {
   const text = (summary ?? "").replace(/\r\n/g, "\n");
@@ -231,16 +249,20 @@ export function answerSources(steps: readonly StepLike[], summary: string | null
   const out: (AnswerSource & { long: string })[] = [];
   let last: string | null = null;
   groups.forEach((g, gi) => {
-    const seg = citedWords(text, g, groups[gi - 1], groups[gi + 1]);
+    // A labelled item is about what its label names, wherever in the item its citation sits (Nitish, 2026-10-27:
+    // "- **CA EDD response**: due November 20. It needs a signed reply [res_3]." is that card, not the list it is in).
+    const labelled = labelledItem(text, g);
+    const segs = labelled ? [labelled.label, labelled.item] : [citedWords(text, g, groups[gi - 1], groups[gi + 1])];
     for (const id of g.ids) {
       const nth = seen.get(id) ?? 0;
       seen.set(id, nth + 1);
       const step = reads.get(id);
-      const t = step ? targetFor(step, seg, !!opts.hosted) : null;
+      const t = step ? targetFor(step, segs, !!opts.hosted) : null;
       if (!t) continue;
-      // Never the same chip twice in a row: the second would only open the same thing again.
+      // Never the same chip twice in a row: the second would only open the same thing again. A labelled item shows
+      // no chip (its label is the link), so its source is always kept, even beside the same one.
       const key = keyOf(t);
-      if (key === last) continue;
+      if (key === last && !labelled) continue;
       last = key;
       out.push({ cite: id, nth, ...t });
     }

@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { CHAT_ACT_TOOLS, CHAT_TOOLS_W3 } from "@weft/contracts";
 import { CHAT_HIDDEN_TOOLS } from "../src/loop";
-import { chatToolsGuide, frozenPrompt, PROMPT_REVISION } from "../src/prompts/index";
+import { chatToolsGuide, frozenPrompt, PROMPT_REVISION, TASK_PROMPT_REVISION } from "../src/prompts/index";
 
 const KINDS = ["chat", "routine", "routine_draft"] as const;
 const wire = (n: string) => n.replace(".", "__");
@@ -97,7 +97,8 @@ describe("chat role rules (FM4, FM5)", () => {
 describe("chat answers hold no record id (am.r3)", () => {
   const chat = frozenPrompt("chat");
   it("says a [res_...] citation is the only id an answer holds, even as a line label, unless task_mode asks", () => {
-    expect(chat).toContain("Cite the result id that answers the question as [res_...] at the end of its sentence");
+    // am.r4: a citation ends the bullet or the sentence it supports.
+    expect(chat).toContain("Cite the result id that answers the question as [res_...] at the end of the bullet or sentence it supports");
     expect(chat).toContain("Name every other record in words, never by id, even as a line label, unless task_mode asks.");
   });
 
@@ -121,6 +122,58 @@ describe("chat answers hold no record id (am.r3)", () => {
     const quoted = [...role.matchAll(/"([^"\n]{12,})"/g)].map((m) => m[1]!);
     expect(quoted.length).toBeGreaterThan(4);
     for (const q of quoted) expect(q.replace(/\[res_\.\.\.\]/g, ""), q).not.toMatch(/\b[a-z]{2,5}_(?:\.\.\.|\d)/);
+  });
+});
+
+describe("chat answers: the answer first, the shape and the spoken summary (am.r4)", () => {
+  const chat = frozenPrompt("chat");
+  const style = chat.slice(chat.indexOf("<style>"), chat.indexOf("</style>"));
+
+  it("answers the question in the first sentence and never argues with a figure the person did not say", () => {
+    // The live model opened "Eight approvals are pending for Vic Akisole, not ten." over a company count in the pack.
+    expect(style).toContain("Your first sentence answers the question");
+    expect(style).toContain("for things waiting on the person, the count and the earliest deadline");
+    expect(style).toContain("Never correct, contrast or comment on a figure the person did not say.");
+    expect(style).toContain('Cover everything you count, or say "plus N more".');
+  });
+
+  it("lays parallel items out as short bullets with a bold label, by deadline or urgency", () => {
+    // am.r5: by deadline, and by urgency only when there is none.
+    expect(style).toContain("Parallel items are bullets, one each, by deadline, most urgent first when there is none");
+    expect(style).toContain("a short bold label naming it (a person, pay run, request or notice), then the two or three facts a decision needs");
+    expect(style).toContain("Bold group labels only for two or more groups.");
+    expect(style).toContain("At most three sentences a paragraph and two short lines a bullet.");
+    // The old plain-text rule (no markdown, five lines) is the shared style's, not chat's any more.
+    expect(style).not.toContain("no markdown");
+    expect(style).not.toContain("five short lines");
+  });
+
+  it("keeps, in short, the four rules the am.r4 rewrite dropped (am.r5)", () => {
+    expect(style).toContain("Quote amounts as their display strings");
+    expect(style).toContain("Name people as the tools do, never by row id; never cite a pay rate id.");
+    expect(style).toContain("Code checks every number in your answer against this run's results.");
+  });
+
+  it("ends with a spoken summary in a <spoken> block, written for the ear", () => {
+    expect(style).toContain("<spoken> on its own line, two to four sentences, then </spoken> as the final line");
+    expect(style).toContain("At most sixty words, one idea per sentence, each under twenty words");
+    expect(style).toContain("the count and the most urgent item, then the top two or three items, then plus N more");
+    expect(style).toContain('dates, times and money in words, money rounded, "percent" for %, no ids, markdown, parentheses or citations, nothing about a panel or screen');
+    expect(style).toContain("It stands alone, with only figures your answer states.");
+  });
+
+  it("is chat's own: the routine, draft and cursor prompts keep the shared plain-text style and write no block", () => {
+    for (const kind of ["routine", "routine_draft", "assist"] as const) {
+      const p = frozenPrompt(kind);
+      expect(p, kind).toContain("Plain text: no markdown, backticks or headings");
+      expect(p, kind).not.toContain("<spoken>");
+    }
+  });
+
+  it("keeps the task block's per-card lines plain, before the spoken summary (tk.r3)", () => {
+    const block = frozenPrompt("chat", "task").slice(frozenPrompt("chat", "task").indexOf("<task_mode>"));
+    expect(TASK_PROMPT_REVISION).toBe("tk.r3");
+    expect(block).toContain("These lines are plain, never bullets or bold, and the spoken summary follows them.");
   });
 });
 
@@ -149,7 +202,9 @@ describe("prompt version and hygiene", () => {
     expect(version).not.toBe("p-7598a57275fd");   // cu.r1
     expect(version).not.toBe("p-66f0eabe2331");   // am.r1
     expect(version).not.toBe("p-9aa24e902c9a");   // am.r2
-    expect({ revision: PROMPT_REVISION, version }).toEqual({ revision: "am.r3", version: "p-7450325457d5" });
+    expect(version).not.toBe("p-7450325457d5");   // am.r3
+    expect(version).not.toBe("p-88e70356578f");   // am.r4
+    expect({ revision: PROMPT_REVISION, version }).toEqual({ revision: "am.r5", version: "p-438cb985c5f2" });
   });
 
   it("new rules replace text: no prompt is longer than its round 1 (w4.r1) length", () => {

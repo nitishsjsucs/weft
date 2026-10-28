@@ -63,6 +63,32 @@ describe("answer sources", () => {
     expect(answerSources([REQUESTS], "Ruth Okoro's request [res_0007] starts November 23.").map((x) => x.route)).toEqual(["/app/time-off?request=tor_0003"]);
   });
 
+  it("a labelled bullet is about its label, wherever in the item its citation sits, and two labelled items in a row both keep theirs", () => {
+    // The live answer's shape (Nitish, 2026-10-27): two sentences an item, the citation on the second, which names
+    // nothing; its own sentence alone once sent both labels to the Inbox list, and the second as a repeat to none.
+    const answer = [
+      "Eight approvals wait for you; the earliest is due November 20.",
+      "- **CA EDD response**: due November 20. It needs a signed reply [res_0003].",
+      "- **Ruth Okoro's time off**: November 23 to 27. It waits for a decision [res_0003].",
+      "- **Contractor invoices**: six of them. They can wait [res_0003].",
+      "The rest can wait too [res_0003].",
+    ].join("\n");
+    expect(answerSources([CARDS], answer).map((x) => [x.nth, x.label, x.route])).toEqual([
+      [0, "CA EDD response", "/app/inbox?proposal=prp_0015"],
+      [1, "Ruth Okoro's time off", "/app/inbox?proposal=prp_0016"],
+      // A label that names no card is the whole list's, as its item is.
+      [2, "8 approvals", "/app/inbox"],
+    ]);
+    // Two labelled items about one thing each keep their source (their labels are the links, never chips side by side),
+    // and a line after them that is no labelled item still gets no repeat.
+    const same = ["- **Pending approvals**: eight in all. Most are invoices [res_0003].", "- **The rest**: all invoices. None is urgent [res_0003].", "They can all wait [res_0003]."].join("\n");
+    expect(answerSources([CARDS], same).map((x) => [x.nth, x.route])).toEqual([[0, "/app/inbox"], [1, "/app/inbox"]]);
+    // The label decides before the item's other words: a label naming the card wins over a person the item mentions.
+    expect(answerSources([CARDS], "- **CA EDD response**: Ruth Okoro signs it. Due November 20 [res_0003].").map((x) => x.route)).toEqual(["/app/inbox?proposal=prp_0015"]);
+    // With no label, a bullet's citation still cites its own sentence.
+    expect(answerSources([CARDS], "- CA EDD response: due November 20. It needs a signed reply [res_0003].").map((x) => x.route)).toEqual(["/app/inbox"]);
+  });
+
   it("two cards for one person: the line's longer match wins, so her expense opens her expense's card", () => {
     const hers = read("res_0003", { status: "pending", count: 3, proposals: [
       card("prp_0016", "Approve Ruth Okoro's time off, Nov 23 to 27", { id: "tor_0003", name: "Ruth Okoro" }),

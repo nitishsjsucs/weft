@@ -7,7 +7,7 @@ import { z } from "zod";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { CHAT_TASK_READ_TOOLS, CHAT_TOOLS, Forbidden, idInMessage, NotFound, ReportResult, TASK_CODE_READS, Unauthorized, ValidationError, type ApprovalCardW3, type ExecutorBundle, type HumanSession, type Proposal, type RunStepRow } from "@weft/contracts";
 import { agentRuns, execRuns, filings, notices, offboardingCases, payrollRuns, principals, proposals, routineRuns, routines, runArtifacts, taxAccounts, withWriteLock, workers, type Db } from "@weft/db";
-import { answerForThread, answerSources, assistUntrustedSource, closingShow, createRunStore, handoffPageLine, resolveAssist, summarize, type ChatContextSource, type WeftAgentRuntime } from "@weft/agent";
+import { answerForThread, answerSources, assistUntrustedSource, closingShow, codeSpoken, createRunStore, handoffPageLine, resolveAssist, spokenOf, summarize, type ChatContextSource, type WeftAgentRuntime } from "@weft/agent";
 import { proposalVisible, readScopeFor } from "@weft/core";
 import { approvalCardOf, assistScreenKey, executorInternals, fileRunFiles } from "@weft/executor";
 import {
@@ -19,6 +19,7 @@ import { RUN_LONG_POLL_MAX_S } from "../../../../packages/contracts/src/ext/cf-a
 import type { RunAdmission } from "../../../../packages/contracts/src/ext/cf-platform";
 import { agentBrief, type AgentModeTraceExtras } from "../../../../packages/contracts/src/ext/agent-mode";
 import { turnWork, type ChatTurnTraceExtras } from "../../../../packages/contracts/src/ext/chat-turn";
+import { SPOKEN_PATH, type SpokenReply, type SpokenTraceExtras } from "../../../../packages/contracts/src/ext/spoken";
 import type { Weft, WeftEnv } from "../http/context";
 import { chooseChatTools, chooseTaskTools, readsTaskLane } from "../agent/chat-allowlist";
 import { checkScene, filedProposals, needsReplyRun, taskCouldPropose, taskFinale, taskInfo, taskScenes, waitingTaskLine } from "../agent/tasks";
@@ -98,17 +99,21 @@ export function createChatContextSource(db: Db, deps: ChatContextDeps = {}): Cha
       const open = (await db.select().from(proposals).where(and(eq(proposals.companyId, companyId), eq(proposals.status, "pending"))).orderBy(desc(proposals.createdAt)))
         .filter((p) => proposalVisible(viewerScope, p));
       const openNotices = await db.select({ id: notices.id, kind: notices.kind, respondBy: notices.respondBy }).from(notices).where(and(eq(notices.companyId, companyId), inArray(notices.status, ["new", "in_review", "proposed"])));
+      // The approvals waiting on this person: their Inbox's Pending tab, which proposals.list also gives them (no
+      // suggestions). Counting the suggestions too put 10 here beside a list of 8, and the live model answered "not ten".
+      const approvals = open.filter((p) => p.kind !== "suggestion");
       const summary = [
         `active headcount ${active.length} (${[...byState.entries()].sort().map(([k, v]) => `${k} ${v}`).join(", ")})`,
         `open payroll drafts: ${drafts.map((d) => `${d.id} payday ${d.payday} approval deadline ${d.approvalDeadline}`).join("; ") || "none"}`,
-        `pending approvals: ${open.length}`,
+        `pending approvals for you: ${approvals.length}`,
         `open notices: ${openNotices.map((n) => `${n.id} ${n.kind}${n.respondBy ? ` respond by ${n.respondBy}` : ""}`).join("; ") || "none"}`,
       ].join("\n");
       return {
         actingFor: who ? `${who.display} (${who.id}), role ${who.role ?? "none"}` : (run?.onBehalfOf ?? "the person in this chat"),
         grants: who ? (JSON.parse(who.grantsJson) as Record<string, string>) : {},
         companySummary: summary,
-        openLoops: open.slice(0, 20).map((p) => ({ id: p.id, title: p.headline, owner: p.onBehalfOf ?? "people ops", due: p.expiresAt })),
+        // A suggestion says so on the board, so its rows and the approvals count above add up.
+        openLoops: open.slice(0, 20).map((p) => ({ id: p.id, title: p.kind === "suggestion" ? `Suggestion: ${p.headline}` : p.headline, owner: p.onBehalfOf ?? "people ops", due: p.expiresAt })),
         waitingTask: await waitingTaskLine(db, { companyId, runId }).catch(() => null),
       };
     },
@@ -514,7 +519,11 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
     // Where each citation chip in the answer goes (answer sources): built by code from the run's own steps, through the
     // validated intents and routes, for the answer the panel and the Agent page show (a routine's summary has none).
     const sources = run.summary && !run.routineRunId ? answerSources(steps, run.summary, { hosted }) : null;
-    const extras: AssistTraceExtras & AgentModeTraceExtras & ChatTurnTraceExtras = { handoff, closing, show, shape, brief, work, sources, cardsFiled: filed.map((f) => f.id), cardsShown: extra.map((p) => p.id), ...taskExtras };
+    // What the answer says aloud (ext/spoken.ts): the words its terminal row keeps, which passed code's check against
+    // the figures on screen; null until it has some (the app asks POST SPOKEN_PATH when voice needs them). None for a
+    // handoff, which is the next run's.
+    const spoken = answered && run.terminalReason !== "HANDED_OFF" ? spokenOf(steps) : null;
+    const extras: AssistTraceExtras & AgentModeTraceExtras & ChatTurnTraceExtras & SpokenTraceExtras = { handoff, closing, show, shape, brief, work, sources, spoken, cardsFiled: filed.map((f) => f.id), cardsShown: extra.map((p) => p.id), ...taskExtras };
     return c.json(redactSafe(weft, { run, steps, proposals: props, cards, actions, children: [], summary: summarize(steps), queuePosition: runtime.queue?.position(id) ?? null, ...extras }));
   });
 
@@ -611,6 +620,28 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
     return c.json({ outcome, run: await getRun(id) });
   });
 
+  // A chat answer's spoken words on demand (contracts ext/spoken.ts): asked by the app only when voice is about to say
+  // an answer whose trace has none yet, by the person it acted for (anyone else gets NotFound, as for Continue now).
+  // The runtime settles them once (one small call on a live provider, reserved against the run's cap and the day's,
+  // else code's summary) and keeps them where the trace reads them. An answer that read untrusted text is never
+  // spoken, so it gets none.
+  r.post(SPOKEN_PATH, async (c) => {
+    const s = c.get("session");
+    if (!s) throw new Unauthorized();
+    if (s.via !== "ui" || s.keyScope !== null) throw new Forbidden("UI_SESSION_REQUIRED", { code: "UI_SESSION_REQUIRED" });
+    const id = c.req.param("id");
+    const run = await getRun(id);
+    if (run.companyId !== s.companyId || (await actedFor(weft.db, id)) !== s.principalId) throw new NotFound(`No agent run ${idInMessage(id)}`);
+    const answered = run.trigger === "chat" && (run.status === "done" || run.status === "waiting") && run.terminalReason !== "HANDED_OFF";
+    if (!answered || run.tainted || !run.summary) return c.json({ spoken: null } satisfies SpokenReply);
+    const steps = await store.steps(id);
+    const task = run.mode === "task" || (steps.find((x) => x.kind === "context" && (x.result as { pack?: boolean } | null)?.pack)?.result as { mode?: string } | undefined)?.mode === "task";
+    const finale = task ? await taskFinale(weft.db, { run, steps, filed: await filedProposals(weft.db, id), viewerId: s.principalId }) : null;
+    const answer = finale?.answer ?? run.summary;
+    const spoken = runtime.spoken ? await runtime.spoken(id, { answer }) : codeSpoken(answer);
+    return c.json({ spoken } satisfies SpokenReply);
+  });
+
   r.get("/v1/agent/costs", async (c) => {
     const day = c.req.query("day") ?? new Date().toISOString().slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new ValidationError("day must be yyyy-mm-dd");
@@ -647,7 +678,7 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
 
   return stubRoutes(r, "agent", [
     "POST /v1/agent/runs", "GET /v1/agent/runs", "GET /v1/agent/runs/:id", "GET /v1/agent/runs/:id/trace", "GET /v1/agent/runs/:id/events",
-    "POST /v1/agent/runs/:id/cancel", "GET /v1/agent/costs", "GET /v1/agent/runs/:id/artifacts/:ref", "POST /v1/agent/runs/:id/continue",
+    "POST /v1/agent/runs/:id/cancel", "GET /v1/agent/costs", "GET /v1/agent/runs/:id/artifacts/:ref", "POST /v1/agent/runs/:id/continue", `POST ${SPOKEN_PATH}`,
     "PUT /v1/agent/threads/:id",
   ]);
 }

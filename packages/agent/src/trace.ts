@@ -46,9 +46,11 @@ export function summarize(steps: RunStepRow[]): TraceSummary {
   let modelMs = 0;
   const hashes = new Set<string>();
   for (const s of steps) {
-    if (s.kind !== "model_call") continue;
+    // A model step, or the one small call that wrote an answer's spoken summary (on the terminal row, with its usage).
+    if (s.kind !== "model_call" && !s.usage) continue;
     if (s.usage) for (const k of Object.keys(tokens) as (keyof typeof tokens)[]) tokens[k] += s.usage[k] ?? 0;
     usdMicros += s.costUsdMicros;
+    if (s.kind !== "model_call") continue;
     modelMs += s.timings?.modelMs ?? 0;
     if (s.prefixHash) hashes.add(s.prefixHash);
   }

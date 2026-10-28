@@ -53,6 +53,11 @@ export interface RunStore {
   getRun(id: string): Promise<AgentRunRow | null>;
   updateRun(id: string, patch: Partial<Omit<AgentRunRow, "id">>): Promise<void>;
   appendStep(runId: string, step: NewStep): Promise<RunStepRow>;
+  /**
+   * Rewrites one stored step's result, usage and cost: only a chat answer's terminal row, once its spoken words are
+   * settled on demand (spoken.ts), where the trace reads them. No listener hears it; it is no new step.
+   */
+  updateStep(runId: string, n: number, patch: { result: unknown; usage?: Usage | null; costUsdMicros?: number }): Promise<void>;
   steps(runId: string): Promise<RunStepRow[]>;
   runsWithStatus(statuses: RunStatus[]): Promise<AgentRunRow[]>;
   /**
@@ -120,6 +125,13 @@ export function createRunStore(db: Db, opts: { wallNow?: () => string; onStep?: 
       }));
       opts.onStep?.(row);
       return row;
+    },
+    async updateStep(runId, n, patch) {
+      await lockedWrite(() => db.update(runSteps).set({
+        resultJson: str(patch.result),
+        ...(patch.usage !== undefined ? { usageJson: str(patch.usage) } : {}),
+        ...(patch.costUsdMicros !== undefined ? { costUsdMicros: patch.costUsdMicros } : {}),
+      }).where(and(eq(runSteps.runId, runId), eq(runSteps.n, n))));
     },
     async steps(runId) {
       const rows = await db.select().from(runSteps).where(eq(runSteps.runId, runId)).orderBy(asc(runSteps.n));

@@ -67,6 +67,8 @@ export const ROUTES = [
   r("POST", "/v1/agent/runs/:id/cancel", "agent", "t4-agent", "AgentRunRow", { auth: "not_mcp" }),
   // Narrated tasks (ext/present.ts, additive): Continue now wakes a waiting task for the same person; it decides nothing.
   r("POST", "/v1/agent/runs/:id/continue", "agent", "t4-agent", "{ outcome, run: AgentRunRow }", { auth: "ui_only" }),
+  // Spoken answers (ext/spoken.ts, additive): a chat answer's spoken words on demand, for the person whose run it is.
+  r("POST", "/v1/agent/runs/:id/spoken", "agent", "t4-agent", "{ spoken: string | null } (SpokenReply)", { auth: "ui_only" }),
   // The Agent page's conversations (ext/agent-threads.ts, additive): the person renames, archives or deletes their own thread.
   r("PUT", "/v1/agent/threads/:id", "agent", "t4-agent", "AgentThreadMeta", { auth: "ui_only", body: "{ title?: string | null, archived?: boolean, deleted?: true } (AgentThreadUpdate)" }),
   r("GET", "/v1/agent/costs", "agent", "t4-agent", "CostRollup", { query: ["day"] }),
