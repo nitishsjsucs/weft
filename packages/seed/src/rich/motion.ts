@@ -3,10 +3,10 @@
 // documents. Same rules as rich/index.ts: add rows, never edit a planted one.
 import { and, asc, eq } from "drizzle-orm";
 import {
-  benefitReconFindings, companies, contractorTaxForms, devices, documents, enrollmentWindows, expenses, extLinks, integrationDeliveries, itAccounts, offers, onboardingTasks, payRates,
-  principals, screeningOrders, simDeviceOrders, simEmailMessages, syncItems, taxProfiles, workers, type DbTx,
+  benefitReconFindings, companies, contractorTaxForms, departments, devices, documents, enrollmentWindows, expenses, extLinks, extSnapshots, integrationConnections, integrationDeliveries, itAccounts,
+  offers, onboardingTasks, payRates, principals, screeningOrders, simDeviceOrders, simEmailMessages, simIdpAccounts, simVendorRecords, syncItems, taxProfiles, workers, type DbTx,
 } from "@weft/db";
-import { confidentialityText, expenses as policy, newId, offerLetterFor, payroll, sha256Hex } from "@weft/core";
+import { confidentialityText, defaultGroups, expenses as policy, handleFor, newId, offerLetterFor, payroll, sha256Hex } from "@weft/core";
 import type { Preview } from "@weft/contracts";
 import { createHash } from "node:crypto";
 import { uploads } from "@weft/db";
@@ -52,6 +52,15 @@ export async function offerDocuments(L: { tx: DbTx; bump: Bump }, offerId: strin
   await tx.insert(documents).values({ ...base, ...nda, id: ndaId, kind: "confidentiality_agreement", title: "Confidentiality and invention assignment agreement", bodyText: ndaText, sha256: sha256Hex(ndaText) });
   L.bump("documents", 2);
   return { letter, nda: ndaId };
+}
+
+/** An IT account as the seed's it step and it.create_account write it: the simulated identity provider's account first,
+ * then Weft's mirror of it with the same handle, groups and status, linked by sim_ref. */
+export async function idpAccount(L: { tx: DbTx; bump: Bump }, workerId: string, system: "google_ws" | "chat" | "github", handle: string, groups: string[], status: "active" | "provisioning", at: string): Promise<void> {
+  const ref = await newId(L.tx, "simi_");
+  await L.tx.insert(simIdpAccounts).values({ id: ref, workerId, system, handle, groupsJson: JSON.stringify(groups), status, createdAt: at });
+  await L.tx.insert(itAccounts).values({ id: await newId(L.tx, "ita_"), workerId, system, handle, groupsJson: JSON.stringify(groups), status, simRef: ref });
+  L.bump("it_accounts");
 }
 
 async function email(L: MotionApi, to: string, subject: string, body: string, kind: string, ref: string, ts: string) {
@@ -228,13 +237,15 @@ async function seedItAndContractors(L: MotionApi, ws: W[], hireId: string | null
   const { tx } = L;
   for (const w of ws.filter((x) => x.type === "employee" && x.startDate >= "2026-01-01")) {
     const shipped = w.id === "wrk_0022";
-    await tx.insert(simDeviceOrders).values({ id: await newId(tx, "simd_"), workerId: w.id, sku: "larkspur-standard-laptop", shipTo: "Oakland office", priceCents: 189_900, status: shipped ? "shipped" : "delivered",
+    const orderRef = await newId(tx, "simd_");
+    await tx.insert(simDeviceOrders).values({ id: orderRef, workerId: w.id, sku: "larkspur-standard-laptop", shipTo: "Oakland office", priceCents: 189_900, status: shipped ? "shipped" : "delivered",
       eta: pt(shipped ? "2026-10-28" : w.startDate, 12), createdAt: pt(new Date(Date.parse(`${w.startDate}T12:00:00Z`) - 10 * 86_400_000).toISOString().slice(0, 10), 10) });
     L.bump("sim_device_orders");
+    // The hire's laptop is the one this order sends: delivered and assigned, or Mira's, still on its way.
+    await tx.update(devices).set({ orderRef, ...(shipped ? { status: "shipped" } : {}) }).where(and(eq(devices.workerId, w.id), eq(devices.model, "Larkspur standard laptop")));
   }
   for (const w of ws.filter((x) => x.type === "contractor")) {
-    const handle = `${w.firstName.toLowerCase()}.${w.lastName.toLowerCase()}.guest`;
-    await tx.insert(itAccounts).values({ id: await newId(tx, "ita_"), workerId: w.id, system: "chat", handle, groupsJson: JSON.stringify(["#eng-contractors"]), status: "active" }).onConflictDoNothing();
+    await idpAccount(L, w.id, "chat", `${handleFor("chat", w.firstName, w.lastName)}.guest`, ["eng-contractors"], "active", pt(w.startDate, 9));
     await tx.insert(devices).values({ id: await newId(tx, "dev_"), workerId: w.id, model: "Contractor field tablet", status: "delivered", orderRef: null, priceCents: 64_900 });
     const body = `Independent contractor agreement\nLarkspur Robotics\n${w.firstName} ${w.lastName}\nMonthly fee in ${w.currency}, paid on the payment rail.`;
     await tx.insert(documents).values({ id: await newId(tx, "doc_"), companyId: CO, workerId: w.id, offerId: null, kind: "offer_letter", title: "Independent contractor agreement", status: "signed", bodyText: body,
@@ -245,10 +256,9 @@ async function seedItAndContractors(L: MotionApi, ws: W[], hireId: string | null
   if (hireId) {
     const hire = (await tx.select().from(workers).where(eq(workers.id, hireId)))[0];
     if (hire) {
-      const handle = `${hire.firstName.toLowerCase()}.${hire.lastName.toLowerCase()}`;
+      // The groups every employee's accounts start in (it step defaultGroups), at the checklist's IT accounts step.
       for (const [system, status] of [["google_ws", "active"], ["chat", "active"], ["github", "provisioning"]] as const) {
-        await tx.insert(itAccounts).values({ id: await newId(tx, "ita_"), workerId: hireId, system, handle: system === "github" ? `lrk-${handle.replace(".", "-")}` : handle, groupsJson: JSON.stringify(system === "chat" ? ["#new-hires", "#hardware"] : []), status }).onConflictDoNothing();
-        L.bump("it_accounts");
+        await idpAccount(L, hireId, system, handleFor(system, hire.firstName, hire.lastName), defaultGroups(system, "hardware"), status, pt("2026-10-12", 11));
       }
     }
   }

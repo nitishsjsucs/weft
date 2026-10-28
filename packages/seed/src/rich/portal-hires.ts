@@ -5,11 +5,12 @@
 // Same rules as the rest of the rich layer: add rows only, fixed instants, no model calls.
 import { and, eq } from "drizzle-orm";
 import {
-  bankAccounts, devices, documents, expenses, itAccounts, offers, onboardingTasks, payRates, principals, screeningOrders, simEmailMessages, taxProfiles, trainingAssignments,
+  bankAccounts, devices, documents, expenses, offers, onboardingTasks, payRates, principals, screeningOrders, simEmailMessages, taxProfiles, trainingAssignments,
   trainingCourses, workers, type DbTx,
 } from "@weft/db";
-import { newId, payroll, sha256Hex } from "@weft/core";
-import { offerDocuments, receiptUpload } from "./motion";
+import { defaultGroups, newId, payroll, sha256Hex } from "@weft/core";
+import { DEPARTMENTS } from "../company";
+import { idpAccount, offerDocuments, receiptUpload } from "./motion";
 
 const CO = "cmp_larkspur";
 const pt = (date: string, hour: number, minute = 0) => payroll.ptToUtc(date, hour, minute);
@@ -93,10 +94,8 @@ export async function seedPortalHires(L: PortalHiresApi): Promise<string[]> {
         L.bump("bank_accounts");
       }
       if (k === "it_accounts") {
-        for (const system of ["google_ws", "chat"] as const) {
-          await tx.insert(itAccounts).values({ id: await newId(tx, "ita_"), workerId, system, handle: login, groupsJson: JSON.stringify(system === "chat" ? ["#new-hires", "#gtm"] : []), status: "active" }).onConflictDoNothing();
-          L.bump("it_accounts");
-        }
+        const slug = DEPARTMENTS.find((d) => d.id === h.dept)?.slug ?? null;
+        for (const system of ["google_ws", "chat"] as const) await idpAccount(L, workerId, system, login, defaultGroups(system, slug), "active", at);
       }
     }
     // Hardware before day one: Odette's laptop has arrived, Tobias's workstation is on order.
