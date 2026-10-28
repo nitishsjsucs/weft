@@ -7,6 +7,7 @@ import { PRINCIPALS, useGet, usePrincipal, useSimClock } from "@/lib/api/hooks";
 import { useCan } from "@/lib/api/access";
 import { ACCOUNT_TYPE, AGENCY, fmtDate, period, relative, runKind, statusLabel } from "../format";
 import { humanLine } from "../copy";
+import { employedOn, notStartedOn } from "../../../../../../packages/contracts/src/ext/fx-headcount";
 
 function greeting(iso: string | undefined): string {
   if (!iso) return "Hello";
@@ -42,12 +43,13 @@ export function HomeView() {
   const todayPt = now ? new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(new Date(now)) : undefined;
   const timeOff = useGet("/v1/time-off/requests", { query: { limit: 100, ...(todayPt ? { from: todayPt } : {}) }, refreshMs: 10_000 });
   const approvals = (props.data?.data ?? []).filter((p) => p.kind !== "suggestion");
-  // Headcount (gate report item 5): active employees, with onboarding counted apart; together with offboarding they
-  // make GET /v1/stats `employees`. Contractors are not headcount.
+  // Headcount: the one definition (contracts ext/fx-headcount.ts), employees employed today, as Reports, the digest,
+  // the agent and GET /v1/stats count them. Someone in their notice period counts until their last day; hires who
+  // have not started are shown apart. Contractors are not headcount.
   const ws = (workers.data?.data ?? []).filter((w) => w.type === "employee");
-  const active = ws.filter((w) => w.status === "active");
-  const onboarding = ws.filter((w) => w.status === "onboarding").length;
-  const in30 = now ? active.filter((w) => new Date(`${w.startDate}T12:00:00Z`).getTime() >= new Date(now).getTime() - 30 * 86_400_000).length : 0;
+  const employed = todayPt ? ws.filter((w) => employedOn(w, todayPt)) : [];
+  const notStarted = todayPt ? ws.filter((w) => notStartedOn(w, todayPt)).length : 0;
+  const in30 = now ? employed.filter((w) => new Date(`${w.startDate}T12:00:00Z`).getTime() >= new Date(now).getTime() - 30 * 86_400_000).length : 0;
   // Time Off: out today, pending decisions and approved time off starting in the next 30 days.
   const today = now ? new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(new Date(now)) : null;
   const in30Days = today ? new Date(Date.parse(`${today}T12:00:00Z`) + 30 * 86_400_000).toISOString().slice(0, 10) : null;
@@ -144,10 +146,10 @@ export function HomeView() {
           </Widget>
         ) : null}
         <Widget testid="home-widget-headcount" icon={<Users />} title="Headcount" href="/app/people">
-          <div className="flex items-baseline gap-2 px-4 pt-4"><span data-testid="home-headcount-active" className="text-7 font-semibold tabular">{workers.data ? active.length : "-"}</span>{in30 ? <span className="text-2 font-medium text-green-11">+{in30}</span> : null}<span className="text-1 text-gray-10">30d</span></div>
+          <div className="flex items-baseline gap-2 px-4 pt-4"><span data-testid="home-headcount-active" className="text-7 font-semibold tabular">{workers.data && todayPt ? employed.length : "-"}</span>{in30 ? <span className="text-2 font-medium text-green-11">+{in30}</span> : null}<span className="text-1 text-gray-10">30d</span></div>
           <div className="flex flex-wrap items-baseline gap-x-3 px-4 pt-1 pb-4 text-1 text-gray-10">
-            <span>Active employees</span>
-            {workers.data ? <span data-testid="home-headcount-onboarding"><span className="font-medium text-gray-11 tabular">{onboarding}</span> onboarding</span> : null}
+            <span>Employees today</span>
+            {workers.data && todayPt ? <span data-testid="home-headcount-onboarding"><span className="font-medium text-gray-11 tabular">{notStarted}</span> not started yet</span> : null}
           </div>
         </Widget>
       </div>
