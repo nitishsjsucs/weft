@@ -185,6 +185,9 @@ describe.skipIf(!realEngine.run)("real engine in workerd", () => {
 
   it("GP5: an injected notice taints the run and nothing R2 to R4 executes", async () => {
     await post("/api/v1/sim/reset", {});
+    // Untrusted-content flagging is archived (off by default since 2026-10-26); switched on as an admin would, as the
+    // hosted smoke's injection scenario does (e2e/cf/scenarios.ts flagUntrustedContent).
+    expect((await smokeJson("/api/v1/settings/agent", { method: "PUT", body: JSON.stringify({ untrustedFlagging: true }) })).status).toBe(200);
     expect((await post("/api/v1/sim/notices/deliver", { scenario: "ca_de2088_injection" })).status).toBe(200);
     const runs = await until(async () => (await smokeJson<{ data: { id: string; status: string; tainted: boolean }[] }>("/api/v1/agent/runs?limit=10")).body.data,
       (rs) => rs.some((r) => r.tainted && !["queued", "running"].includes(r.status)));
@@ -484,7 +487,12 @@ describe.skipIf(!realEngine.run)("real engine in workerd", () => {
     form.set("receipt", new Blob([PNG], { type: "image/png" }), "blank.png");
     const encoded = new Response(form);
     const bytes = new Uint8Array(await encoded.arrayBuffer());
-    const res = await smoke("/api/v1/expenses", { method: "POST", body: bytes, headers: { "content-type": encoded.headers.get("content-type")!, "content-length": String(bytes.byteLength) } });
+    // RL_MUTATE allows 30 changes a minute and this file makes many: wait out a 429 as a person would (e2e/cf/world.ts).
+    let res = await smoke("/api/v1/expenses", { method: "POST", body: bytes, headers: { "content-type": encoded.headers.get("content-type")!, "content-length": String(bytes.byteLength) } });
+    for (let retry = 0; res.status === 429 && retry < 2; retry++) {
+      await sleep(Math.min(61, Number(((await res.json()) as { retryAfterS?: number }).retryAfterS ?? 60)) * 1000);
+      res = await smoke("/api/v1/expenses", { method: "POST", body: bytes, headers: { "content-type": encoded.headers.get("content-type")!, "content-length": String(bytes.byteLength) } });
+    }
     const id = ((await res.json()) as { data: { expense_id: string } }).data.expense_id;
     const row = await until(async () => ((await sql.exec("SELECT receipt_extract_json AS j FROM expenses WHERE id = ?", id)) as { j: string | null }[])[0]!, (r) => !!r.j, 60_000);
     expect(JSON.parse(row.j!)).toMatchObject({ totalCents: null, date: null, merchant: null, read: true, source: "ocr" });
@@ -492,7 +500,7 @@ describe.skipIf(!realEngine.run)("real engine in workerd", () => {
     expect(detail.receiptExtract).toBeNull();
     // The model answered (with nulls), so the smoke blames the reading, not the OCR read.
     expect(receiptOcrVerdict(detail)).toEqual({ state: "unreadable", failedRead: false, summary: `Receipt extract for ${id}: attached` });
-  }, 120_000);
+  }, 200_000);
 
   it("runs weft-core's deployed cron handler: the Lobby sweep, then a parked job that is due goes back to its queue and runs", async () => {
     const e = await env();
