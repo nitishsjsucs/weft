@@ -22,8 +22,9 @@ export const CHAT_TURN_TID = {
   /** The quiet icon actions under an answer. */
   copy: "agent-answer-copy",
   retry: "agent-answer-retry",
-  /** The hover card behind a citation chip. */
+  /** The hover card behind a citation chip, and its line saying where the chip goes ("Opens the Inbox at this card"). */
   citeCard: "agent-cite-card",
+  citeWhere: "agent-cite-where",
   /** The Agent page's Send while it is Stop (the panel's is CONVERSATION_TID.stopTurn). */
   pageStop: "agent-page-stop",
 } as const;
@@ -51,8 +52,40 @@ export interface TurnWork {
   steps: number;
 }
 
-/** GET /v1/agent/runs/:id/trace adds `work` (additive; absent from a server before the revamp). */
-export interface ChatTurnTraceExtras { work?: TurnWork | null }
+/**
+ * Where a citation chip in an answer goes (answer sources, Nitish 2026-10-27): the thing its line is about, opened on
+ * its own page in the same tab with that thing outlined in the agent ring, or the page of the list a line is about with
+ * nothing outlined. Code builds it on the server from the run's own steps (packages/agent assist/sources.ts), through
+ * the same validated intents and routes the Show me chips used; a cited result with no page to open (a calculation, a
+ * saved artifact) has none, and its chip is not drawn.
+ * - `cite`, `nth`: which citation: the `nth` time (from 0) the stored answer cites `cite`.
+ * - `label`: the chip's words: the record ("Ruth Okoro's time off", "CA EDD benefit charge notice") or the list ("8 approvals").
+ * - `where`: the hover card's line ("Opens the Inbox at this card").
+ * - `route`: the page, checked by checkRoute. `intent` and `params`: the intent that opens one record (checked again
+ *   in the browser), null for a list, a report or a memory note.
+ * - `outline`: what is ringed once the page is open, rebuilt into selectors in the browser from these validated parts
+ *   only: an anchor (ASSIST_ANCHORS, with the intent's params), a record by its id (the row or header that carries
+ *   data-entity-id), a memory note by its path (`/app/memory` opens at it), a report by its metric; null for a list.
+ */
+export interface AnswerSource {
+  cite: string;
+  nth: number;
+  label: string;
+  where: string;
+  route: string;
+  intent: string | null;
+  params: { name: string; value: string }[];
+  outline: { kind: "anchor"; anchor: string } | { kind: "record"; id: string } | { kind: "note"; path: string } | { kind: "report"; metric: string } | null;
+}
+
+/** A memory note's path as a source may name it: a Markdown file under the memory repo, never "..". */
+export const MEMORY_NOTE_RE = /^(?!.*\.\.)[a-z0-9][a-z0-9_./-]{0,180}\.md$/;
+
+/**
+ * GET /v1/agent/runs/:id/trace adds `work` (additive; absent from a server before the revamp) and `sources`, the
+ * citation chips' targets (additive; absent before answer sources, when no chip is drawn).
+ */
+export interface ChatTurnTraceExtras { work?: TurnWork | null; sources?: AnswerSource[] | null }
 
 export type WorkStep = Pick<RunStepRow, "n" | "stage" | "kind" | "toolName" | "outcome" | "createdAt" | "result">;
 

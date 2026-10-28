@@ -11,6 +11,7 @@
 // share. Types, constants and pure helpers only.
 import { z } from "zod";
 import { THREAD_ID_RE } from "./agent-page";
+import { ReportMetric } from "../wave3";
 
 export const ASSIST_RECIPE = "assist" as const;
 
@@ -331,6 +332,9 @@ export const ASSIST_QUERY_KEYS: Readonly<Record<string, Readonly<Record<string, 
   "/app/expenses": table({ expense: idShape("exp_", /^exp_[0-9]{4}$/), "filter.band": oneOf(...EXPENSE_BANDS), "filter.category": oneOf(...EXPENSE_CATEGORIES) }),
   "/app/audit": table({ entry: idShape("act_", /^act_[0-9]{4,8}$/) }),
   "/app/routines/:id": table({ run: idShape("rtr_", /^rtr_[a-z0-9]{4,24}$/) }),
+  // The metric the Reports page shows (it follows the key, as it opens and as it changes): a report a chat answer cites
+  // goes there.
+  "/app/reports": table({ metric: oneOf(...ReportMetric.options) }),
 });
 
 /**

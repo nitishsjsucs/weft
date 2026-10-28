@@ -7,7 +7,7 @@ import { z } from "zod";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { CHAT_TASK_READ_TOOLS, CHAT_TOOLS, Forbidden, idInMessage, NotFound, ReportResult, TASK_CODE_READS, Unauthorized, ValidationError, type ApprovalCardW3, type ExecutorBundle, type HumanSession, type Proposal, type RunStepRow } from "@weft/contracts";
 import { agentRuns, execRuns, filings, notices, offboardingCases, payrollRuns, principals, proposals, routineRuns, routines, runArtifacts, taxAccounts, withWriteLock, workers, type Db } from "@weft/db";
-import { answerForThread, assistUntrustedSource, closingShow, createRunStore, handoffPageLine, resolveAssist, summarize, type ChatContextSource, type WeftAgentRuntime } from "@weft/agent";
+import { answerForThread, answerSources, assistUntrustedSource, closingShow, createRunStore, handoffPageLine, resolveAssist, summarize, type ChatContextSource, type WeftAgentRuntime } from "@weft/agent";
 import { proposalVisible, readScopeFor } from "@weft/core";
 import { approvalCardOf, assistScreenKey, executorInternals, fileRunFiles } from "@weft/executor";
 import {
@@ -511,7 +511,10 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
     // The chat turn's work line (ext/chat-turn.ts): its time and counts, by code from the run's own steps and the
     // proposals it filed (their live status), never from model text.
     const work = turnWork(steps, filed);
-    const extras: AssistTraceExtras & AgentModeTraceExtras & ChatTurnTraceExtras = { handoff, closing, show, shape, brief, work, cardsFiled: filed.map((f) => f.id), cardsShown: extra.map((p) => p.id), ...taskExtras };
+    // Where each citation chip in the answer goes (answer sources): built by code from the run's own steps, through the
+    // validated intents and routes, for the answer the panel and the Agent page show (a routine's summary has none).
+    const sources = run.summary && !run.routineRunId ? answerSources(steps, run.summary, { hosted }) : null;
+    const extras: AssistTraceExtras & AgentModeTraceExtras & ChatTurnTraceExtras = { handoff, closing, show, shape, brief, work, sources, cardsFiled: filed.map((f) => f.id), cardsShown: extra.map((p) => p.id), ...taskExtras };
     return c.json(redactSafe(weft, { run, steps, proposals: props, cards, actions, children: [], summary: summarize(steps), queuePosition: runtime.queue?.position(id) ?? null, ...extras }));
   });
 

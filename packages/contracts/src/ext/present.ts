@@ -314,7 +314,7 @@ const outcomeOf = (s: SceneStep) => (s.result as { outcome?: { ok?: boolean; sta
 const codeIssued = (s: SceneStep) => (s.result as { codeIssued?: boolean } | null)?.codeIssued === true;
 
 /** A list page's link: the page plus the filters its args name that fit the page's own QueryShapes. */
-function listRoute(spec: Extract<SceneSpec, { kind: "list" }>, args: unknown, hosted: boolean): string | null {
+export function listRoute(spec: Extract<SceneSpec, { kind: "list" }>, args: unknown, hosted: boolean): string | null {
   const { path, query } = splitRoute(spec.page);
   const params = new URLSearchParams(query ?? "");
   const keys = ASSIST_QUERY_KEYS[path] ?? {};

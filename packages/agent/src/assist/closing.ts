@@ -23,24 +23,33 @@ const OPEN: Record<string, { intent: string; param: string }> = {
   ofb_: { intent: "offboarding.open", param: "caseId" }, fil_: { intent: "compliance.openFiling", param: "filingId" }, txa_: { intent: "compliance.openAccount", param: "accountId" },
 };
 /** The kind of an id, longest prefix first ("offr_" is never read as "of"). */
-const kindOf = (id: string): string | null => Object.keys(OPEN).filter((p) => id.startsWith(p)).sort((a, b) => b.length - a.length)[0] ?? null;
+export const kindOf = (id: string): string | null => Object.keys(OPEN).filter((p) => id.startsWith(p)).sort((a, b) => b.length - a.length)[0] ?? null;
 /** A record of a person's that is not the person (a time-off request, an expense) carries its owner's name in one of these. */
 const OWNER_KEYS = ["worker_name", "workerName"];
 const ID_KEYS = ["id", "worker_id", "workerId", "run_id", "payroll_run_id", "proposal_id", "proposalId", "expense_id", "notice_id", "request_id", "offer_id", "action_id", "routine_id", "case_id", "filing_id", "tax_account_id"];
 const LABEL_KEYS = ["name", "display_name", "displayName", "worker_name", "workerName", "headline", "title_text"];
 
 /** A read's name often carries its id ("Lena Brooks (wrk_0026)"); the chip shows the name only. */
-const bare = (s: string) => s.replace(/\s*\((?:[a-z]{2,5}_[A-Za-z0-9_:]+)\)\s*$/, "").trim().slice(0, 60);
+export const bare = (s: string) => s.replace(/\s*\((?:[a-z]{2,5}_[A-Za-z0-9_:]+)\)\s*$/, "").trim().slice(0, 60);
 
-function labelOf(o: Record<string, unknown>, id: string): string {
+/**
+ * What a record is called on a chip. `short`: the words an answer's citation chip says, which leave out what a chip
+ * needs only beside another of its kind (a request's days, a notice's due date) and say a pay run by its period ("Oct
+ * 16 to 31 payroll").
+ */
+export function labelOf(o: Record<string, unknown>, id: string, opts: { short?: boolean } = {}): string {
   const k0 = kindOf(id);
-  const agency = k0 ? agencyLabel(o, k0) : null;
+  const agency = k0 ? agencyLabel(o, k0, opts.short) : null;
   if (agency) return agency;
+  if (opts.short && k0 === "pay_") {
+    const period = payPeriod(o);
+    if (period) return period;
+  }
   for (const k of LABEL_KEYS) {
     const v = o[k];
     // A person's request or expense says whose it is and what it is (and when), so its chip never reads as the person.
     if (typeof v === "string" && bare(v) && OWNER_KEYS.includes(k) && k0 && k0 !== "wrk_") {
-      const span = spanOf(o);
+      const span = opts.short ? null : spanOf(o);
       return `${bare(v)}'s ${OWNED_NOUN[k0] ?? (KIND_LABEL[k0] ?? "record").toLowerCase()}${span ? `, ${span}` : ""}`.slice(0, 60);
     }
     if (typeof v === "string" && bare(v)) return bare(v);
@@ -54,7 +63,7 @@ function labelOf(o: Record<string, unknown>, id: string): string {
   return (k && KIND_LABEL[k]) || "Record";
 }
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const dayOf = (v: unknown): { y: number; m: number; d: number } | null => {
+export const dayOf = (v: unknown): { y: number; m: number; d: number } | null => {
   const m = typeof v === "string" ? /^(\d{4})-(\d{2})-(\d{2})/.exec(v) : null;
   return m && MONTHS[Number(m[2]) - 1] ? { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) } : null;
 };
@@ -67,8 +76,16 @@ function spanOf(o: Record<string, unknown>): string | null {
   if (!b || (b.y === a.y && b.m === a.m && b.d === a.d)) return head;
   return b.y === a.y && b.m === a.m ? `${head} to ${b.d}` : `${head} to ${MONTHS[b.m - 1]!.slice(0, 3)} ${b.d}`;
 }
+/** A pay run by its period as a chip says it: "Oct 16 to 31 payroll", "Sep 16 to Oct 1 payroll"; null without one. */
+function payPeriod(o: Record<string, unknown>): string | null {
+  const both = typeof o.period === "string" ? /^(\d{4}-\d{2}-\d{2})\s+to\s+(\d{4}-\d{2}-\d{2})$/.exec(o.period.trim()) : null;
+  const a = dayOf(both?.[1] ?? o.period_start ?? o.periodStart), b = dayOf(both?.[2] ?? o.period_end ?? o.periodEnd);
+  if (!a || !b) return null;
+  const head = `${MONTHS[a.m - 1]!.slice(0, 3)} ${a.d}`;
+  return `${head} to ${b.m === a.m && b.y === a.y ? b.d : `${MONTHS[b.m - 1]!.slice(0, 3)} ${b.d}`} payroll`;
+}
 /** How an answer can name a day ("November 23", "Nov 23", "2026-11-23"), lowercased. */
-const dayWords = ({ y, m, d }: { y: number; m: number; d: number }): string[] => [
+export const dayWords = ({ y, m, d }: { y: number; m: number; d: number }): string[] => [
   `${MONTHS[m - 1]!.toLowerCase()} ${d}`, `${MONTHS[m - 1]!.slice(0, 3).toLowerCase()} ${d}`, `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`,
 ];
 /** How an answer can name a dated record's days, its first and its last. */
@@ -85,9 +102,9 @@ const shortDay = (x: { m: number; d: number }) => `${MONTHS[x.m - 1]!.slice(0, 3
  * Nov 20", "IRS DE 9 filing, due Nov 2", "CA EDD combined account". Four notices once all read "Show me Notice"
  * (Nitish, 2026-10-27).
  */
-function agencyLabel(o: Record<string, unknown>, k: string): string | null {
+function agencyLabel(o: Record<string, unknown>, k: string, short = false): string | null {
   const agency = agencyOf(o);
-  const due = dueOf(o);
+  const due = short ? null : dueOf(o);
   const tail = due ? `, due ${shortDay(due)}` : "";
   if (k === "ntc_") {
     const kind = text(o.kind)?.replaceAll("_", " ");
@@ -123,15 +140,20 @@ const FALLBACK = new Set(["Person", "Pay run", "Proposal", "Record", "Expense", 
  * else an answer calls a record with no name of its own: a person's request or expense by the person, an agency's
  * notice, filing or account by the agency (and a notice or filing by its form).
  */
-export function entitiesIn(v: unknown, out: Map<string, string> = new Map(), depth = 0, days?: Map<string, string[]>, aliases?: Map<string, string[]>): Map<string, string> {
+export function entitiesIn(v: unknown, out: Map<string, string> = new Map(), depth = 0, days?: Map<string, string[]>, aliases?: Map<string, string[]>, objs?: Map<string, Record<string, unknown>>): Map<string, string> {
   if (depth > 6 || out.size > 40 || !v || typeof v !== "object") return out;
-  if (Array.isArray(v)) { for (const x of v) entitiesIn(x, out, depth + 1, days, aliases); return out; }
+  if (Array.isArray(v)) { for (const x of v) entitiesIn(x, out, depth + 1, days, aliases, objs); return out; }
   const o = v as Record<string, unknown>;
-  const put = (id: string, label: string) => { if (!out.has(id) || (FALLBACK.has(out.get(id)!) && !FALLBACK.has(label))) out.set(id, label); };
+  const put = (id: string, label: string): boolean => {
+    if (out.has(id) && !(FALLBACK.has(out.get(id)!) && !FALLBACK.has(label))) return false;
+    out.set(id, label);
+    return true;
+  };
   for (const k of ID_KEYS) {
     const id = o[k];
     if (typeof id === "string" && ENTITY_RE.test(id) && kindOf(id)) {
-      put(id, labelOf(o, id));
+      // The object a record's words came from (a record.get's wrapper names no one; its request does).
+      if (put(id, labelOf(o, id)) || (objs && !objs.has(id))) objs?.set(id, o);
       if (days && !id.startsWith("wrk_") && !days.has(id)) {
         const due = dueOf(o);
         const w = id.startsWith("tor_") ? dateWords(o) : due ? dayWords(due) : [];
@@ -149,8 +171,38 @@ export function entitiesIn(v: unknown, out: Map<string, string> = new Map(), dep
     const m = typeof x === "string" ? NAMED.exec(x) : null;
     if (m && ENTITY_RE.test(m[2]!) && kindOf(m[2]!)) put(m[2]!, bare(m[1]!));
   }
-  for (const x of Object.values(o)) if (x && typeof x === "object") entitiesIn(x, out, depth + 1, days, aliases);
+  for (const x of Object.values(o)) if (x && typeof x === "object") entitiesIn(x, out, depth + 1, days, aliases, objs);
   return out;
+}
+
+/**
+ * The records a text names, each with where it first names it and how long the words it matched there are (`len`), in
+ * that order: by its id; by its name; for a record
+ * with no name of its own (a person's request or expense, an agency's notice), by what else it is called (`aliases`:
+ * the person, the agency, the form) and, when it has days, by one of its days too (a person's other requests, an
+ * agency's other notices are not the one asked about); for a dated record with nothing else to call it, by one of its
+ * days (`days`). Matched as whole words, ignoring case.
+ */
+export function namedIn(text: string, cands: readonly (readonly [string, string])[], days: ReadonlyMap<string, readonly string[]>, aliases: ReadonlyMap<string, readonly string[]>): { id: string; label: string; i: number; len: number }[] {
+  const said = text.toLowerCase();
+  type Hit = { i: number; len: number };
+  const NONE: Hit = { i: -1, len: 0 };
+  const at = (t: string): Hit => {
+    const m = new RegExp(`(?<![a-z0-9_])${t.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9_])`).exec(said);
+    return m ? { i: m.index, len: t.length } : NONE;
+  };
+  // The earliest of `hits`, and of those at the same place the longest: "Ruth Okoro's expense" before "Ruth Okoro".
+  const best = (hits: readonly Hit[]): Hit => hits.filter((h) => h.i >= 0).sort((a, b) => a.i - b.i || b.len - a.len)[0] ?? NONE;
+  const first = (xs: readonly string[] | undefined) => best((xs ?? []).map(at));
+  const where = ([id, label]: readonly [string, string]): Hit => {
+    const also = aliases.has(id) ? first(aliases.get(id)) : null;
+    const day = days.has(id) ? first(days.get(id)) : null;
+    const byWords = also !== null ? (also.i >= 0 && (day === null || day.i >= 0) ? also : NONE)
+      : day !== null ? day
+      : !FALLBACK.has(label) && label.length > 2 ? at(label) : NONE;
+    return best([at(id), byWords]);
+  };
+  return cands.map(([id, label]) => ({ id, label, ...where([id, label]) })).filter((x) => x.i >= 0).sort((a, b) => a.i - b.i);
 }
 
 /** A chip for a record, or null when its intent or route does not validate. */
@@ -189,31 +241,12 @@ export function closingShow(steps: readonly StepLike[], summary: string | null, 
   // The chips are what the answer is about: the records it names, and nothing else from the lists it read. Ruth Okoro's
   // balance answered from all 148 of the company's requests offered Grace, Oscar and Kenji as well, the first rows of that
   // list filling the four places (Nitish, 2026-10-27).
-  const said = (summary ?? "").toLowerCase();
-  const at = (t: string) => {
-    const m = new RegExp(`(?<![a-z0-9_])${t.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9_])`).exec(said);
-    return m ? m.index : -1;
-  };
   const days = new Map<string, string[]>();
   const aliases = new Map<string, string[]>();
   const cands = sources.flatMap((s) => [...entitiesIn(outcomeOf(s)!.data, new Map(), 0, days, aliases)]);
-  const first = (xs: readonly string[] | undefined) => Math.min(...(xs ?? []).map(at).filter((i) => i >= 0), Infinity);
-  // Where the answer first names a record, or -1: its id; its name; for a record with no name of its own (a person's
-  // request or expense, an agency's notice), what else it is called (the person, the agency, the form) and, when it has
-  // days, one of its days too (a person's other requests, an agency's other notices are not the one asked about); for
-  // a dated record with nothing else to call it, one of its days.
-  const where = ([id, label]: [string, string]): number => {
-    const also = aliases.has(id) ? first(aliases.get(id)) : null;
-    const day = days.has(id) ? first(days.get(id)) : null;
-    const byWords = also !== null ? (also < Infinity && (day === null || day < Infinity) ? also : -1)
-      : day !== null ? (day < Infinity ? day : -1)
-      : !FALLBACK.has(label) && label.length > 2 ? at(label) : -1;
-    const hits = [at(id), byWords].filter((i) => i >= 0);
-    return hits.length ? Math.min(...hits) : -1;
-  };
-  // People first, then in the order the answer names them.
-  const named = cands.map((c) => ({ c, i: where(c) })).filter((x) => x.i >= 0)
-    .sort((a, b) => Number(!a.c[0].startsWith("wrk_")) - Number(!b.c[0].startsWith("wrk_")) || a.i - b.i).map((x) => x.c);
+  // People first, then in the order the answer names them (namedIn).
+  const named = namedIn(summary ?? "", cands, days, aliases)
+    .sort((a, b) => Number(!a.id.startsWith("wrk_")) - Number(!b.id.startsWith("wrk_")) || a.i - b.i).map((x): [string, string] => [x.id, x.label]);
   // Only an answer that names none of them speaks of the list as a whole ("the open draft stands out" over the last
   // pay runs): its first records are offered then. A short answer at the pointer (one paragraph of at most two
   // sentences) offers none even so: as chips they would make a one-fact answer leave the pointer for the panel
