@@ -308,6 +308,32 @@ describe("seed profiles", () => {
           if (w) expect(w.s <= g.d && (w.e === null || w.e >= g.d), `${g.id} ${n}`).toBe(true);
         }
       }
+      // Every reconciled month has the carrier's stored invoice and the benefits.reconcile that read it; every finding
+      // names its worker, and a disputed one has its dispute email.
+      const recon = await db.all<{ m: string; inv: number; runs: number; nameless: number }>(sql`SELECT f.month AS m,
+          (SELECT COUNT(*) FROM sim_carrier_invoices i WHERE i.month = f.month) AS inv,
+          (SELECT COUNT(*) FROM actions a WHERE a.command = 'benefits.reconcile' AND json_extract(a.args_json, '$.month') = f.month) AS runs,
+          SUM(CASE WHEN f.worker_id IS NULL THEN 1 ELSE 0 END) AS nameless
+        FROM benefit_recon_findings f GROUP BY f.month`);
+      expect(recon.map((r) => r.m)).toEqual(["2026-08", "2026-09"]);
+      for (const r of recon) expect(r, r.m).toMatchObject({ inv: 1, runs: 1, nameless: 0 });
+      const disputes = await db.all<{ id: string; mail: number }>(sql`SELECT f.id, (SELECT COUNT(*) FROM sim_email_messages m WHERE m.related_ref = f.id) AS mail FROM benefit_recon_findings f WHERE f.status = 'disputed'`);
+      expect(disputes.length).toBeGreaterThan(0);
+      for (const d of disputes) expect(d.mail, d.id).toBe(1);
+      // A hire whose benefits selection is done has the election on file; a window is never created after the seed
+      // time, and a life-event window is the one its rule opens (30 days from the event).
+      const unelected = await db.all<{ w: string }>(sql`SELECT t.worker_id AS w FROM onboarding_tasks t JOIN workers w ON w.id = t.worker_id WHERE w.status = 'onboarding'
+        AND t.kind = 'benefits_selection' AND t.status = 'done' AND NOT EXISTS (SELECT 1 FROM benefit_enrollments e WHERE e.worker_id = t.worker_id)`);
+      expect(unelected).toEqual([]);
+      expect(await db.all(sql`SELECT id FROM enrollment_windows WHERE created_at > ${SEED_CLOCK}`)).toEqual([]);
+      const lev = await db.all<{ e: string; o: string; c: string }>(sql`SELECT l.event_date AS e, w.opens_on AS o, w.closes_on AS c FROM life_events l JOIN enrollment_windows w ON w.id = l.window_id`);
+      for (const x of lev) { expect(x.o).toBe(x.e); expect(x.c).toBe(new Date(Date.parse(`${x.e}T12:00:00Z`) + 30 * 86_400_000).toISOString().slice(0, 10)); }
+      // Open enrollment is a company window, and its elections fall inside it, never at the seed instant.
+      const oe = await db.all<{ o: string; c: string }>(sql`SELECT opens_on AS o, closes_on AS c FROM enrollment_windows WHERE kind = 'open_enrollment'`);
+      expect(oe).toHaveLength(1);
+      const elected = await db.all<{ at: string }>(sql`SELECT elected_at AS at FROM open_enrollment WHERE elected_at IS NOT NULL`);
+      expect(elected.length).toBeGreaterThan(0);
+      for (const x of elected) { expect(x.at >= oe[0]!.o).toBe(true); expect(x.at < SEED_CLOCK).toBe(true); }
       // Step details read as days, never ISO dates.
       const isoSteps = await db.all<{ d: string }>(sql`SELECT detail AS d FROM offboarding_steps WHERE detail GLOB '*[0-9][0-9][0-9][0-9]-[0-9][0-9]*'`);
       expect(isoSteps).toEqual([]);

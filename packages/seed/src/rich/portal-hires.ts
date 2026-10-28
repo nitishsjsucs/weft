@@ -1,13 +1,13 @@
 // Rich profile, part 5: two more accepted hires, so the portal's "Viewing as" menu has a new hire at each checklist
-// stage (Marisol at the offer, Tobias at 2 of 7, Elias at 5 of 7, Odette at 7 of 7 and payroll ready) and Home reads
-// "onboarding" for the hires who start in November. Odette (NY) also has a home office claim from the portal, declined
-// because it was bought before the start date, and the New York harassment prevention course the training rules
-// assign a new NY hire within 30 days.
+// stage (Marisol at the offer, Tobias at 2 of 7, Elias at 4 of 7, Odette at 7 of 7 and payroll ready, benefits elected)
+// and Home reads "onboarding" for the hires who start in November. Odette (NY) also has a home office claim from the
+// portal, declined because it was bought before the start date, and the New York harassment prevention course the
+// training rules assign a new NY hire within 30 days.
 // Same rules as the rest of the rich layer: add rows only, fixed instants, no model calls.
 import { and, eq } from "drizzle-orm";
 import {
-  bankAccounts, devices, documents, expenses, itAccounts, offers, onboardingTasks, payRates, principals, screeningOrders, simEmailMessages, taxProfiles, trainingAssignments,
-  trainingCourses, workers, type DbTx,
+  bankAccounts, benefitEnrollments, benefitPlans, devices, documents, expenses, itAccounts, offers, onboardingTasks, payRates, principals, screeningOrders, simEmailMessages, taxProfiles,
+  trainingAssignments, trainingCourses, workers, type DbTx,
 } from "@weft/db";
 import { expenses as policy, newId, payroll, sha256Hex } from "@weft/core";
 import { offerDocuments, receiptUpload } from "./motion";
@@ -17,6 +17,9 @@ const pt = (date: string, hour: number, minute = 0) => payroll.ptToUtc(date, hou
 const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 const KINDS = ["sign_offer", "sign_confidentiality", "federal_w4", "state_withholding", "direct_deposit", "i9_sim", "benefits_selection", "it_accounts"] as const;
 const OWNER: Record<string, string> = { i9_sim: "hr", it_accounts: "agent" };
+/** What a hire who finished benefits selection elected in the portal: employee-only medical, dental and vision, and 4%
+ * to the 401(k) (the full match). */
+const ELECTIONS: readonly [string, string | null, number | null][] = [["Juniper PPO 1500", "ee", null], ["Juniper Dental Plus", "ee", null], ["Juniper Vision", "ee", null], ["Tidewater 401(k)", null, 400]];
 
 export interface PortalHiresApi { dataDir?: string; blobMode?: import("../blobs").SeedBlobMode; tx: DbTx; bump: (table: string, n?: number) => void; action: (a: Record<string, unknown>) => void }
 
@@ -89,6 +92,20 @@ export async function seedPortalHires(L: PortalHiresApi): Promise<string[]> {
       if (k === "federal_w4") await doc(L, workerId, null, "w4", "Form W-4, employee's withholding certificate", who, at);
       if (k === "state_withholding" && h.state === "NY") await doc(L, workerId, null, "state_withholding", "IT-2104: New York employee withholding certificate", who, at);
       if (k === "i9_sim") await doc(L, workerId, null, "i9", "Form I-9 receipt (masked)", who, at);
+      if (k === "benefits_selection") {
+        // The election documents.submit_benefits records: active enrollments from the start date at the plan's price
+        // for the tier, and the signed election.
+        const plans = await tx.select().from(benefitPlans).where(eq(benefitPlans.companyId, CO));
+        for (const [planName, tier, bps] of ELECTIONS) {
+          const plan = plans.find((x) => x.name === planName);
+          if (!plan) continue;
+          const prices = JSON.parse(plan.pricesJson) as Record<string, number>;
+          await tx.insert(benefitEnrollments).values({ id: await newId(tx, "ben_"), workerId, planId: plan.id, tier, employeeCents: tier ? prices[tier] ?? null : null, deferralBps: bps,
+            status: "active", effectiveFrom: h.start, effectiveTo: null });
+          L.bump("benefit_enrollments");
+        }
+        await doc(L, workerId, offerId, "benefits_election", "Benefits election", who, at);
+      }
       if (k === "direct_deposit") {
         await tx.insert(bankAccounts).values({ id: await newId(tx, "bnk_"), workerId, bankName: "Tidepool Federal Credit Union", accountLast4: "4417", routingLast4: "0213", credentialRef: `vault:bank-${workerId}`, status: "active", source: "portal" });
         L.bump("bank_accounts");

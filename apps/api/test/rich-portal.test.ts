@@ -32,7 +32,7 @@ describe("rich profile portal personas", () => {
       stages[p.display] = r.json.done;
     }
     expect(stages["Odette Marsh"]).toBe(7);
-    expect(stages["Elias Brandt"]).toBe(5);
+    expect(stages["Elias Brandt"]).toBe(4);   // benefits wait for the new-hire window that opens on the first day
     expect(stages["Tobias Wren"]).toBe(2);
     expect(stages["Marisol Quint"]).toBe(0);
   });

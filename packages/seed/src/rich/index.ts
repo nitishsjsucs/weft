@@ -3,22 +3,26 @@
 // keep the base profile, so their digests and golden numbers never see this layer.
 //
 // Rules: it only adds rows, never edits a planted row (the four pay runs, Ruth's coverage conflict, the 8 expenses in
-// review, the DE 2088 flow, Noor's offer, the open October reconciliation). Ids come from the same id counters the app
+// review, the DE 2088 flow, Noor's offer, the open October reconciliation), except the few a year of history would
+// contradict (docs/tracks/rich-seed.md: the offboarded leavers, the opening time-off balances, Lucy Harrow's past day
+// off and the 2027 open enrollment elections). Ids come from the same id counters the app
 // uses, timestamps are fixed sim-clock instants before the seed time, every domain is *.example, and nothing here
 // calls a model. The agent's runs are real: the showcase runs (./showcase.ts), recorded once on the live model by
 // `pnpm seed:record-showcase`, are replayed as the last step, on exactly the world this layer builds before them.
 import { and, asc, eq } from "drizzle-orm";
 import { PREBUILT } from "@weft/routines";
 import {
-  actions, benefitEnrollments, enrollmentWindows, itAccounts, lifeEvents, approvalAudit, contractorPayments, documents, employerTaxRates, filings, handoffCases, notices, offboardingCases, offboardingSteps,
+  actions, benefitEnrollments, enrollmentWindows, itAccounts, lifeEvents as lifeEventRows, approvalAudit, contractorPayments, documents, employerTaxRates, filings, handoffCases, notices, offboardingCases, offboardingSteps,
   complianceItems, expensePolicies, onboardingTasks, paychecks, payRates, payrollRuns, principals, proposals, simAgencyMail, simChatMessages, simRailTransfers, simRegistrations,
-  taxAccounts, taxProfiles, timeOffAssignments, timeOffLedger, timeOffPolicies, timeOffRequests, workers, withWriteLock, type DbTx,
+  openEnrollment, taxAccounts, taxProfiles, timeOffAssignments, timeOffLedger, timeOffPolicies, timeOffRequests, workers, withWriteLock, type DbTx,
 } from "@weft/db";
-import { canonicalJson, commands, newId, offboarding, payroll, routeRequest, SEED_TIME, sha256Hex } from "@weft/core";
+import {
+  canonicalJson, commands, directCtx, directDeps, eligibleForOpenEnrollment, lifeEvents, newId, offboarding, OPEN_ENROLLMENT_DEADLINE, payroll, routeRequest, runDirect, SEED_TIME, sha256Hex,
+} from "@weft/core";
 import { EXPENSE_RATES, type ExecContext, type Preview, type SimClock, type Simulators } from "@weft/contracts";
 import { createSimulators } from "@weft/sim";
 import type { SeedContext } from "../context";
-import { seedRichMotion, type MotionApi } from "./motion";
+import { seedReconciliation, seedRichMotion, stoppedAt, type MotionApi } from "./motion";
 import { seedBlobMode } from "../blobs";
 import { seedImportedPayHistory } from "./pay-history";
 import { enrollLeaver, seedTurnover, terminateLeaverEnrollments } from "./turnover";
@@ -311,16 +315,62 @@ export function cronSlot(routineId: string, day: string, hour = 9): string {
 }
 
 /** A marriage reported in September whose 30-day window closed with no changes (Kofi Mensah): the life-event record
- * and its closed window, so the Benefits page and the life-event routine have history to read. */
+ * and its closed window, so the Benefits page and the life-event routine have history to read. The window is the one
+ * the rule opens (lifeEvents.windowFor: from the event date, 30 days, 29 CFR 2590.701-6), and no reminder went out:
+ * the Benefits window reminders routine is off. */
 async function seedLifeEventHistory(L: Layer): Promise<void> {
   const all = await L.tx.select().from(workers).orderBy(asc(workers.id));
   const kofi = all.find((w) => w.firstName === "Kofi" && w.lastName === "Mensah");
   if (!kofi) return;
   const eventId = await newId(L.tx, "lev_");
   const windowId = await newId(L.tx, "ewn_");
-  await L.tx.insert(enrollmentWindows).values({ id: windowId, companyId: CO, workerId: kofi.id, kind: "life_event", lifeEventId: eventId, opensOn: "2026-09-14", closesOn: "2026-10-14", status: "closed", remindersSent: 3, createdAt: pt("2026-09-14", 9) });
-  await L.tx.insert(lifeEvents).values({ id: eventId, workerId: kofi.id, kind: "marriage", eventDate: "2026-09-12", note: "", status: "closed_no_change", reportedBy: "usr_sam", reportedAt: pt("2026-09-14", 9), windowId });
+  const win = lifeEvents.windowFor("marriage", "2026-09-12");
+  await L.tx.insert(enrollmentWindows).values({ id: windowId, companyId: CO, workerId: kofi.id, kind: "life_event", lifeEventId: eventId, opensOn: win.opensOn, closesOn: win.closesOn, status: "closed", remindersSent: 0, createdAt: pt("2026-09-14", 9) });
+  await L.tx.insert(lifeEventRows).values({ id: eventId, workerId: kofi.id, kind: "marriage", eventDate: "2026-09-12", note: "", status: "closed_no_change", reportedBy: "usr_sam", reportedAt: pt("2026-09-14", 9), windowId });
   L.bump("life_events"); L.bump("enrollment_windows");
+}
+
+/**
+ * The 2027 open enrollment as benefits.open_window schedules it: one company window from Oct 5 to the Nov 13 deadline,
+ * scheduled by Sam in September and opened by the scheduler's date sweep, which gave the one eligible hire without a
+ * row (Odette Marsh, signed Oct 2) a not-started one. The base seed stamps every election at the seed instant; here
+ * each lands on a working day of the window's first three weeks, before any resignation. Mira Delgado, whose new-hire
+ * election is still open, has not started the 2027 one.
+ */
+async function seedOpenEnrollmentHistory(L: Layer): Promise<void> {
+  const { tx } = L;
+  const opens = "2026-10-05";
+  const scheduled = pt("2026-09-28", 11);
+  const clock = stoppedAt(scheduled);
+  const sam = { principal: { id: "usr_sam", kind: "human" as const, role: "hr_manager" }, onBehalfOf: null, surface: "human_ui" as const, agentKind: null, now: scheduled };
+  const out = await runDirect("benefits.open_window", { kind: "open_enrollment", opens_on: opens, closes_on: OPEN_ENROLLMENT_DEADLINE }, directCtx(clock, sam), directDeps(tx, clock, createSimulators({ db: tx, clock })));
+  L.action({ ts: scheduled, actorKind: "human", actorId: "usr_sam", command: "benefits.open_window", args: { kind: "open_enrollment", opens_on: opens, closes_on: OPEN_ENROLLMENT_DEADLINE }, summary: out.summary, reversible: "no" });
+  const windowId = (out.data as { window_id: string }).window_id;
+  L.bump("enrollment_windows");
+  const sweep = pt(opens, 0, 1);
+  await tx.update(enrollmentWindows).set({ status: "open" }).where(eq(enrollmentWindows.id, windowId));
+  const planYear = Number(OPEN_ENROLLMENT_DEADLINE.slice(0, 4)) + 1;
+  const have = new Set((await tx.select({ w: openEnrollment.workerId }).from(openEnrollment).where(eq(openEnrollment.planYear, planYear))).map((r) => r.w));
+  for (const w of await eligibleForOpenEnrollment(tx, CO)) {
+    if (have.has(w.id) || w.createdAt > sweep) continue;
+    await tx.insert(openEnrollment).values({ id: await newId(tx, "oen_"), workerId: w.id, planYear, status: "not_started", lastNudgedAt: null, nudges: 0, electedAt: null });
+    L.bump("open_enrollment");
+  }
+  L.action({ ts: sweep, actorKind: "system", actorId: "svc_scheduler", command: "benefits.close_windows", args: { as_of: opens }, summary: "Opened 1 and closed 0 enrollment windows", reversible: "no" });
+  // Elections and waivers over the working days from Oct 5 to Oct 23, each before the person's resignation if any.
+  const resigned = new Map((await tx.select().from(offboardingCases)).map((c) => [c.workerId, c.createdAt.slice(0, 10)]));
+  const days: string[] = [];
+  for (let d = opens; d <= "2026-10-23"; d = addDays(d, 1)) if (isWeekday(d)) days.push(d);
+  const rnd = prng(20261005);
+  const rows = (await tx.select().from(openEnrollment).where(eq(openEnrollment.planYear, planYear))).sort((a, b) => (a.id < b.id ? -1 : 1));
+  for (const r of rows) {
+    if (r.workerId === "wrk_0022") { await tx.update(openEnrollment).set({ status: "not_started", electedAt: null }).where(eq(openEnrollment.id, r.id)); continue; }
+    if (r.electedAt !== SEED_TIME) continue;
+    const before = resigned.get(r.workerId);
+    const open = days.filter((d) => !before || d < before);
+    const day = open[Math.floor(rnd() * open.length)] ?? opens;
+    await tx.update(openEnrollment).set({ electedAt: pt(day, 9 + Math.floor(rnd() * 8), Math.floor(rnd() * 60)) }).where(eq(openEnrollment.id, r.id));
+  }
 }
 
 /** Employee numbers for the layer's own employees, from the counter offers.accept and the portal use (numbered workers
@@ -804,7 +854,9 @@ export async function seedRichProfile(ctx: SeedContext, opts: RichOptions = {}):
     await seedTurnover({ tx, bump: (t, n) => L.bump(t, n), action: (a) => L.action(a as unknown as PendingAction) });
     await seedImportedPayHistory(tx, (t, n) => L.bump(t, n));
     await terminateLeaverEnrollments(tx);
+    await seedReconciliation(api);
     await seedLifeEventHistory(L);
+    await seedOpenEnrollmentHistory(L);
     await numberRichEmployees(L);
     tail = await L.flushActions();
     if (fixture) {
