@@ -4,6 +4,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { companies, departments, dossiers, notices, payrollRuns, principals, proposals, routines, taxAccounts, workers, type Db } from "@weft/db";
 import type { MemoryFrontmatter, MemoryHit, MemoryStore } from "@weft/contracts";
+import { employedOn, headcountOf, notCountedText, notStartedOn } from "@weft/core";
 import { companyDay, fmtDateTimePT } from "@weft/executor";
 
 // Structural mirror of the executor's LocalMemory additions (packages/executor/src/memory/store.ts); the executor
@@ -71,12 +72,14 @@ export async function digestSources(db: Db, companyId: string, now: string, work
 
   const stateCodes = [...new Set([...ws.filter((w) => w.workState && w.status !== "terminated").map((w) => w.workState!), ...accounts.map((a) => a.jurisdiction).filter((j) => /^[A-Z]{2}$/.test(j))])].sort();
   const states = stateCodes.map((code) => {
+    // The one headcount definition (core people/headcount.ts): employees employed today, hires who have not started
+    // apart, whatever the onboarding status says, so the state reads as Reports, Home and the chat pack read it.
     const inState = ws.filter((w) => w.workState === code);
-    const active = inState.filter((w) => w.status === "active"), onboarding = inState.filter((w) => w.status === "onboarding");
+    const employed = inState.filter((w) => employedOn(w, today)).length, notStarted = inState.filter((w) => notStartedOn(w, today)).length;
     const d = maxDay(inState.map((w) => day(w.updatedAt, fallback)), fallback);
     const facts: DigestFact[] = [
-      { text: `Active employees ${active.length}`, date: d, src: `workers:state=${code}` },
-      ...(onboarding.length ? [{ text: `Onboarding ${onboarding.length}`, date: d, src: `workers:state=${code}` }] : []),
+      { text: `Employees ${employed} on ${today}`, date: d, src: `workers:state=${code}` },
+      ...(notStarted ? [{ text: `${notStarted} ${notStarted === 1 ? "hire who has" : "hires who have"} not started yet`, date: d, src: `workers:state=${code}` }] : []),
       ...accounts.filter((a) => a.jurisdiction === code).map((a) => ({ text: `Agency account ${a.agency} ${a.accountType} status ${a.status}`, date: day(a.registeredAt, fallback), src: `tax_account:${a.id}` })),
     ];
     return { code, facts };
@@ -103,11 +106,16 @@ export async function digestSources(db: Db, companyId: string, now: string, work
     ] };
   });
 
-  const headcount: DigestFact[] = stateCodes.map((code) => {
-    const inState = ws.filter((w) => w.workState === code);
-    const active = inState.filter((w) => w.status === "active").length, onboarding = inState.filter((w) => w.status === "onboarding").length;
-    return { text: `${code} ${active} active${onboarding ? `, ${onboarding} onboarding` : ""}`, date: maxDay(inState.map((w) => day(w.updatedAt, fallback)), fallback), src: `workers:state=${code}` };
-  }).filter((f) => !/^\w\w 0 active$/.test(f.text));
+  // Headcount is the shared definition too: the employees employed today by work state, and the contractors and hires
+  // who have not started named apart (not counted), as the people digest, Reports and GET /v1/stats give them.
+  const h = headcountOf(ws, today);
+  const notCounted = notCountedText(h);
+  const rollDay = maxDay(ws.map((w) => day(w.updatedAt, fallback)), fallback);
+  const headcount: DigestFact[] = [
+    { text: `${h.employees} employees on ${today}`, date: rollDay, src: "workers:headcount" },
+    ...Object.entries(h.by_state).map(([code, n]) => ({ text: `${code} ${n} employees`, date: maxDay(ws.filter((w) => (w.workState ?? "none") === code).map((w) => day(w.updatedAt, fallback)), fallback), src: `workers:state=${code}` })),
+    ...(notCounted ? [{ text: `Not counted: ${notCounted}`, date: rollDay, src: "workers:headcount" }] : []),
+  ];
   const openItems: DigestFact[] = [
     ...drafts.map((r) => ({ text: `Payroll draft ${r.id} payday ${r.payday}, approve by ${fmtDateTimePT(r.approvalDeadline)}`, date: day(r.createdAt, fallback), src: `payroll_run:${r.id}` })),
     ...ns.filter((n) => OPEN_NOTICE.includes(n.status)).map((n) => ({ text: `Notice ${n.id} ${n.kind} from ${n.agency}${n.respondBy ? `, respond by ${n.respondBy}` : ""}`, date: day(n.receivedAt, fallback), src: `notice:${n.id}` })),
