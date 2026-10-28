@@ -168,7 +168,7 @@ The server reads the mcp key from the file, so the config holds no key, and PATH
 
 | # | Tool | Arguments | Result |
 |---|---|---|---|
-| 1 | tools/list | none | 122 tools (121 read and propose tools plus agent_ask); no approve, deny, rollback, vault or settings tool |
+| 1 | tools/list | none | 123 tools (122 read and propose tools plus agent_ask); no approve, deny, rollback, vault or settings tool |
 | 2 | `actions__list` | `{"limit":3,"before_seq":null,"run_id":null,"command":null,"response_format":null}` | the newest audit rows: notices.draft_response by the notice routine, then sim.deliver_notice by Vic |
 | 3 | `notices__list` | `{"status":"in_review","limit":null,"response_format":null}` | the DE 2088 notice: ntc_0005, listed after DE 428T (ntc_0004; base world ntc_0002). Use this id below |
 | 4 | `notices__get` | `{"notice_id":"ntc_0005","response_format":null}` | the extracted fields: account txa_0002, sui 0.034 to 0.015, effective 2026-01-01, and the pending proposals |
