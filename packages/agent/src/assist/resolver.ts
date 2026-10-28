@@ -35,9 +35,10 @@ export function readsAsChange(question: string): boolean {
  * that's important?"): the assist reads cannot list time-off requests, approvals, expenses or offers, so the full
  * agent takes it (Nitish, 2026-10-28: asked on Home, the assist read the four approved requests the page listed and
  * left out the three waiting for a decision). Both an overview word and an area are needed; "what is waiting" alone
- * or a question about one record is not one.
+ * or a question about one record is not one. "decid[e]" matches the word without spelling the approval API's name, which
+ * the brain never does (tests/boundaries.test.ts rule 3).
  */
-const OVERVIEW = /\b(?:everything|anything|all (?:the )?(?:things|items)|what(?:'s| is| are| do| does| should)?)\b[^.?!]{0,80}\b(?:important|attention|(?:look|looking) (?:at|into)|waiting|pending|outstanding|to (?:do|review|decide)|i should know|on my plate)\b/;
+const OVERVIEW = /\b(?:everything|anything|all (?:the )?(?:things|items)|what(?:'s| is| are| do| does| should)?)\b[^.?!]{0,80}\b(?:important|attention|(?:look|looking) (?:at|into)|waiting|pending|outstanding|to (?:do|review|decid[e])|i should know|on my plate)\b/;
 const AREA = /\b(?:time off|time-off|leave|pto|vacations?|sick|approvals?|inbox|expenses?|payroll|pay runs?|hiring|offers?|onboarding|offboarding|benefits|compliance|taxes|notices|training|contractors?)\b/;
 export function readsAsOverview(question: string): boolean {
   const t = norm(question);
