@@ -853,9 +853,11 @@ async function seedMemory(ctx: SeedContext, tail: FlushedAction[]): Promise<numb
     const from = `(src: action:${a.planted})`;
     if (!doc || !doc.body.includes(from)) continue;
     await ctx.clock.set(a.ts, 0);
-    await mem.write({ path, frontmatter: doc.frontmatter, body: doc.body.split(from).join(`(src: action:${a.seq})`), message: `timeline: action ${a.planted} is ${a.seq} in time order`,
-      author: { name: "svc_digest", email: "agent@weft.example" } });
-    commits += 1;
+    try {
+      await mem.write({ path, frontmatter: doc.frontmatter, body: doc.body.split(from).join(`(src: action:${a.seq})`), message: `timeline: action ${a.planted} is ${a.seq} in time order`,
+        author: { name: "svc_digest", email: "agent@weft.example" } });
+      commits += 1;
+    } catch { /* a memory guard refused the file: skip it rather than fail the seed */ }
   }
   commits += await seedPeopleDossiers(ctx, mem);
   // The raw timeline bullets for the most recent actions; the last one carries the chain head so git does not lag. A
