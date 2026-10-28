@@ -8,6 +8,7 @@ import { ChatChannel, Refused } from "@weft/contracts";
 import { routineRuns, routines } from "@weft/db";
 import type { WeftCommand } from "../shared/deps";
 import { DRAFT_TZ, validateCron } from "../routines/draft-parser";
+import { RT_COMPLIANCE_NOTICES } from "../../../contracts/src/ext/w4-parity-compliance";
 
 /** Main-tier registry names a custom routine may use (harness 5.3: an enum, at most 8 per routine). */
 export const MAIN_TIER_TOOLS = [
@@ -15,21 +16,27 @@ export const MAIN_TIER_TOOLS = [
   "actions.list", "actions.get_run", "memory.search", "memory.read", "comms.send_message", "comms.post_update", "onboarding.get_checklist",
 ] as const;
 
+/** Routines kept only for the record (folded into another one; they never run). The Routines screen, the gallery and
+ * routines.list leave them out; GET /v1/routines?include=retired, routines.get and include_retired still return them. */
+export const RETIRED_ROUTINES: ReadonlySet<string> = new Set([RT_COMPLIANCE_NOTICES]);
+
 const fmt = z.enum(["concise", "detailed"]).optional();
 const common = {
   namespace: "routines" as const, domain: "company" as const, autoAllow: "never" as const, amountCents: null, ceilingKey: null, lease: null,
   sandbox: "hidden" as const, untrustedFields: [] as string[], preview: null, reversible: false as const,
 };
 
-const list: WeftCommand<{ response_format?: "concise" | "detailed" }> = {
+const list: WeftCommand<{ include_retired?: boolean; response_format?: "concise" | "detailed" }> = {
   ...common, name: "routines.list", summary: "List routines",
-  description: "List the company's routines with trigger, enabled state and tools. Call it before drafting a routine to avoid duplicates. Example: {\"response_format\":null}",
-  compactDescription: "List routines.", input: z.object({ response_format: fmt }), needs: "view", effect: "read", risk: () => "R0", approval: "never",
+  description: "List the company's routines, as the Routines screen does, with trigger, enabled state and tools. Retired routines (folded into another, they never run) are left out unless include_retired. Call it before drafting a routine to avoid duplicates. Example: {\"include_retired\":null,\"response_format\":null}",
+  compactDescription: "List routines.", input: z.object({ include_retired: z.boolean().optional(), response_format: fmt }), needs: "view", effect: "read", risk: () => "R0", approval: "never",
   tiers: { main: "executable", task: "unavailable" }, mcp: "read", access: "all", afterPending: "run", errorHints: {},
-  async run(_i, ctx, deps) {
-    const rows = await deps.tx.select().from(routines).where(eq(routines.companyId, ctx.companyId)).orderBy(asc(routines.id));
-    const data = rows.map((r) => ({ id: r.id, name: r.name, enabled: Boolean(r.enabled), source: r.source, trigger: JSON.parse(r.triggerJson), tools: JSON.parse(r.toolsJson) }));
-    return { data: { routines: data }, summary: `Listed ${data.length} routines` };
+  async run(i, ctx, deps) {
+    const all = await deps.tx.select().from(routines).where(eq(routines.companyId, ctx.companyId)).orderBy(asc(routines.id));
+    const rows = i.include_retired ? all : all.filter((r) => !RETIRED_ROUTINES.has(r.id));
+    const data = rows.map((r) => ({ id: r.id, name: r.name, enabled: Boolean(r.enabled), source: r.source, trigger: JSON.parse(r.triggerJson), tools: JSON.parse(r.toolsJson), ...(RETIRED_ROUTINES.has(r.id) ? { retired: true } : {}) }));
+    const left = all.length - rows.length;
+    return { data: { routines: data, ...(left ? { retired_left_out: left } : {}) }, summary: `Listed ${data.length} routines${left ? ` (${left} retired left out)` : ""}` };
   },
 };
 

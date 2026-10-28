@@ -12,11 +12,11 @@ import { parseRoutineDraft } from "../../../../packages/core/src/routines/draft-
 import type { EventSource, WeftRoutinesEngine } from "@weft/routines";
 import type { Weft, WeftEnv } from "../http/context";
 import { stubRoutes } from "../http/stub";
-import { RT_COMPLIANCE_NOTICES } from "../../../../packages/contracts/src/ext/w4-parity-compliance";
+import { RETIRED_ROUTINES } from "../../../../packages/core/src/commands/routines";
 
-/** Routines kept only for the record (folded into another one; they never run). The gallery and the list leave them
- * out; `?include=retired` and GET /v1/routines/:id still return them. */
-export const RETIRED_ROUTINES: ReadonlySet<string> = new Set([RT_COMPLIANCE_NOTICES]);
+/** Routines kept only for the record (folded into another one; they never run), shared with routines.list. The gallery
+ * and the list leave them out; `?include=retired` and GET /v1/routines/:id still return them. */
+export { RETIRED_ROUTINES };
 
 /** Marker the routines engine appends to events.consumed_json once it has matched an event against the routines. */
 export const ROUTINES_CONSUMER = "routines";
