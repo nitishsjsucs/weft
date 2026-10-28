@@ -831,7 +831,7 @@ On the rich profile (retaken on 2026-10-23 with the recorded showcase runs and o
   (offers in every state), `29-offboarding`, `30-benefits`, `31-it`, `32-contractors`, `22-expenses`, `33-time-off`,
   `11-compliance`, `34-reports` (payroll cost by month, January to October), `09-routines`, `35-routine-detail` (the
   pre-payroll review with its runs), `10-audit`, `17-memory`, `24-integrations`, `03-simulators`, `36-settings`,
-  `37-permissions`, `39-run-view` (a recorded agent run with its steps) and `40-portal-persona` (a new hire at 5 of 7).
+  `37-permissions`, `39-run-view` (a recorded agent run with its steps) and `40-portal-persona` (a new hire at 4 of 7).
 - The Agent page on the recorded showcase runs: `41-agent-page` (the payroll cost conversation, a chart answer and the
   follow-up on October, beside the other recorded conversations), `41b-agent-background` (the Background work tab),
   `41d-agent-approval` (the bonus request with its approval card, then the refused bulk approval) and
