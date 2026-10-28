@@ -43,8 +43,11 @@ async function planted(db: Db): Promise<string> {
     checks: own(await q(`SELECT p.* FROM paychecks p JOIN payroll_runs r ON r.id = p.payroll_run_id WHERE r.tax_data_version != 'imported' ORDER BY p.id`)),
     ytd: await q(`SELECT * FROM ytd_ledger WHERE worker_id <= 'wrk_0051' ORDER BY worker_id, year, code, source`),
     expenses: await q(`SELECT * FROM expenses WHERE id <= 'exp_0014' ORDER BY id`),
-    requests: await q(`SELECT * FROM time_off_requests WHERE id <= 'tor_0006' ORDER BY id`),
-    ledger: await q(`SELECT * FROM time_off_ledger WHERE id <= 'tol_0138' ORDER BY id`),
+    // The rich layer dates Lucy Harrow's Oct 23 day (tor_0006) two weeks ahead and taken, and the opening balances
+    // of everyone hired before 2026 on Jan 1, held to the policy's cap (both asserted apart).
+    requests: (await q(`SELECT * FROM time_off_requests WHERE id <= 'tor_0006' ORDER BY id`)).map((r) => (r.id === "tor_0006" ? { ...r, status: null, created_at: null, decided_at: null } : r)),
+    ledger: (await q(`SELECT l.*, p.accrual_cap_minutes AS cap FROM time_off_ledger l JOIN time_off_policies p ON p.id = l.policy_id WHERE l.id <= 'tol_0138' ORDER BY l.id`)).map(({ cap, ...r }) =>
+      (r.kind === "import" ? { ...r, effective_date: null, minutes: cap === null ? r.minutes : Math.min(Number(r.minutes), Number(cap)) } : r.source_ref === "tor_0006" ? { ...r, created_at: null } : r)),
     offers: await q(`SELECT * FROM offers WHERE id = 'offr_0001'`),
     notices: await q(`SELECT * FROM notices WHERE id = 'ntc_0001'`),
     filings: await q(`SELECT * FROM filings WHERE id <= 'fil_0013' ORDER BY id`),
@@ -275,6 +278,23 @@ describe("seed profiles", () => {
       const welcome = await db.all<{ ts: string }>(sql`SELECT ts FROM sim_chat_messages WHERE text = 'Welcome Ana and Ben to Larkspur!'`);
       expect(welcome[0]!.ts.slice(0, 10)).toBe("2026-10-01");
       expect((await db.all<{ n: number }>(sql`SELECT COUNT(*) AS n FROM workers WHERE last_name = 'Calloway'`))[0]!.n).toBe(1);
+      // Time off: the opening balances of everyone hired before 2026 are dated Jan 1 and none is over its policy's cap;
+      // an as-of balance any month end of 2026 is between zero and the cap (holds are approved days after the date).
+      const openings = await db.all<{ d: string; n: number }>(sql`SELECT l.effective_date AS d, COUNT(*) AS n FROM time_off_ledger l JOIN workers w ON w.id = l.worker_id
+        WHERE l.kind = 'import' AND l.note = 'imported from the previous provider' AND w.start_date < '2026-01-01' GROUP BY l.effective_date`);
+      expect(openings.map((o) => o.d)).toEqual(["2026-01-01"]);
+      for (const month of ["01-31", "02-28", "03-31", "04-30", "05-31", "06-30", "07-31", "08-31", "09-30", "10-26"]) {
+        const asOf = `2026-${month}`;
+        const off = await db.all<{ w: string; p: string; posted: number; avail: number; cap: number | null }>(sql`SELECT l.worker_id AS w, l.policy_id AS p, p.accrual_cap_minutes AS cap,
+            SUM(CASE WHEN l.kind != 'use' AND l.kind NOT IN ('hold', 'hold_release') AND l.effective_date <= ${asOf} THEN l.minutes WHEN l.kind = 'use' AND l.effective_date <= ${asOf} THEN l.minutes ELSE 0 END) AS posted,
+            SUM(CASE WHEN l.kind NOT IN ('hold', 'hold_release') AND (l.kind = 'use' OR l.effective_date <= ${asOf}) THEN l.minutes ELSE 0 END) AS avail
+          FROM time_off_ledger l JOIN time_off_policies p ON p.id = l.policy_id GROUP BY l.worker_id, l.policy_id
+          HAVING posted < 0 OR avail < 0 OR (cap IS NOT NULL AND posted > cap)`);
+        expect(off, asOf).toEqual([]);
+      }
+      // Past days off read taken, and a decision comes after its request.
+      expect(await db.all(sql`SELECT id FROM time_off_requests WHERE status = 'approved' AND end_at < '2026-10-26'`)).toEqual([]);
+      expect(await db.all(sql`SELECT id FROM time_off_requests WHERE decided_at IS NOT NULL AND decided_at < created_at`)).toEqual([]);
       // Step details read as days, never ISO dates.
       const isoSteps = await db.all<{ d: string }>(sql`SELECT detail AS d FROM offboarding_steps WHERE detail GLOB '*[0-9][0-9][0-9][0-9]-[0-9][0-9]*'`);
       expect(isoSteps).toEqual([]);

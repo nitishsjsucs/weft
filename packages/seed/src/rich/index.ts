@@ -11,10 +11,10 @@ import { and, asc, eq } from "drizzle-orm";
 import { PREBUILT } from "@weft/routines";
 import {
   actions, benefitEnrollments, enrollmentWindows, itAccounts, lifeEvents, approvalAudit, contractorPayments, documents, employerTaxRates, filings, handoffCases, notices, offboardingCases, offboardingSteps,
-  complianceItems, expensePolicies, onboardingTasks, paychecks, payRates, payrollRuns, proposals, simAgencyMail, simChatMessages, simRailTransfers, simRegistrations,
-  taxAccounts, taxProfiles, timeOffAssignments, timeOffLedger, timeOffRequests, workers, withWriteLock, type DbTx,
+  complianceItems, expensePolicies, onboardingTasks, paychecks, payRates, payrollRuns, principals, proposals, simAgencyMail, simChatMessages, simRailTransfers, simRegistrations,
+  taxAccounts, taxProfiles, timeOffAssignments, timeOffLedger, timeOffPolicies, timeOffRequests, workers, withWriteLock, type DbTx,
 } from "@weft/db";
-import { canonicalJson, commands, newId, offboarding, payroll, sha256Hex } from "@weft/core";
+import { canonicalJson, commands, newId, offboarding, payroll, routeRequest, SEED_TIME, sha256Hex } from "@weft/core";
 import { EXPENSE_RATES, type ExecContext, type Preview, type SimClock, type Simulators } from "@weft/contracts";
 import { createSimulators } from "@weft/sim";
 import type { SeedContext } from "../context";
@@ -23,6 +23,7 @@ import { seedBlobMode } from "../blobs";
 import { seedImportedPayHistory } from "./pay-history";
 import { enrollLeaver, seedTurnover, terminateLeaverEnrollments } from "./turnover";
 import { SEED_CHAT } from "../it";
+import { IMPORT_DATE, TIME_OFF_REQUESTS } from "../w3-timeoff";
 import { applyShowcaseFiles, applyShowcaseMemory, applyShowcaseRows, readShowcaseFixture } from "./showcase";
 
 const CO = "cmp_larkspur";
@@ -42,6 +43,7 @@ const weekday = (d: string) => new Date(`${d}T12:00:00Z`).getUTCDay();
 const isWeekday = (d: string) => weekday(d) !== 0 && weekday(d) !== 6;
 const money = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+const SEED_DAY = SEED_TIME.slice(0, 10);
 const HOLIDAYS = new Set(["2026-01-01", "2026-01-19", "2026-02-16", "2026-05-25", "2026-06-19", "2026-07-03", "2026-09-07"]);
 
 /** Counts written by the layer, for the CLI log and the tests. */
@@ -335,19 +337,50 @@ async function numberRichEmployees(L: Layer): Promise<void> {
 
 // ---- time off history -----------------------------------------------------------------------------------------
 
+/** The day the time-off history starts: the opening balances imported from the previous provider are dated here. */
+const HISTORY_OPENS = "2026-01-01";
+
 async function seedTimeOffHistory(L: Layer, ws: W[]): Promise<void> {
   const rnd = prng(20261026);
   const asg = await L.tx.select().from(timeOffAssignments);
   const byWorker = new Map<string, typeof asg>();
   for (const a of asg) byWorker.set(a.workerId, [...(byWorker.get(a.workerId) ?? []), a]);
   const reasons = ["Family trip", "Long weekend", "Moving apartments", "Wedding in the family", "Rest day", "Visiting friends", "School event"];
+  // The base seed dates each opening balance on its import day (Oct 15), so with a year of usage before it an as-of
+  // balance read 0 or less all year. Here the history starts on Jan 1: the opening balance of everyone hired before
+  // then is dated Jan 1, held to the policy's balance cap (the base import gave three-year employees a 216 h cap the
+  // vacation policy does not have). Hires after Jan 1 keep the import day, their first accrual.
+  const caps = new Map((await L.tx.select().from(timeOffPolicies)).map((p) => [p.id, p.accrualCapMinutes]));
+  const opening = new Map<string, number>();
+  for (const row of await L.tx.select().from(timeOffLedger).where(and(eq(timeOffLedger.kind, "import"), eq(timeOffLedger.effectiveDate, IMPORT_DATE)))) {
+    const w = ws.find((x) => x.id === row.workerId);
+    const cap = caps.get(row.policyId) ?? null;
+    const minutes = cap === null ? row.minutes : Math.min(row.minutes, cap);
+    opening.set(row.assignmentId, minutes);
+    if (w && w.startDate < HISTORY_OPENS) await L.tx.update(timeOffLedger).set({ effectiveDate: HISTORY_OPENS, minutes }).where(eq(timeOffLedger.id, row.id));
+  }
+  // Each request is routed as time_off.submit routes it (core routeRequest), with the engine's reasons. The People
+  // admin's own leave would route back to the People admin, and time_off.decide refuses a self-approval, so it goes to
+  // the HR manager.
+  const logins = await L.tx.select().from(principals).where(eq(principals.companyId, CO));
+  const hr = logins.find((p) => p.role === "hr_manager" && p.kind === "human");
+  const routes = new Map<string, Awaited<ReturnType<typeof routeRequest>>>();
+  const routeOf = async (w: W) => {
+    const known = routes.get(w.id);
+    if (known) return known;
+    let r = await routeRequest(L.tx, CO, w);
+    if (hr && hr.workerId !== w.id && logins.find((p) => p.id === r.approver)?.workerId === w.id) {
+      r = { approver: hr.id, chain: [...r.chain.filter((s) => s.principalId !== r.approver), { principalId: null, why: `People admin ${name(w)} is the requester, skipped` }, { principalId: hr.id, why: `HR manager ${hr.display} decides` }] };
+    }
+    routes.set(w.id, r);
+    return r;
+  };
   for (const w of ws) {
     if (w.type !== "employee" || w.status !== "active") continue;
     const mine = byWorker.get(w.id) ?? [];
     const vac = mine.find((a) => a.policyId === "top_vac_us");
     const sick = mine.find((a) => a.policyId.startsWith("top_sick_"));
-    const usedBy = new Map<string, number>();
-    const firstUse = new Map<string, string>();
+    const usedOn = new Map<string, { date: string; minutes: number }[]>();
     const firstDay = w.startDate > "2026-01-05" ? addDays(w.startDate, 30) : "2026-01-05";
     const lastDay = "2026-10-09";
     if (firstDay > lastDay) continue;
@@ -370,14 +403,13 @@ async function seedTimeOffHistory(L: Layer, ws: W[]): Promise<void> {
       const minutes = days.length * 480;
       const roll = rnd();
       const status = roll < 0.08 ? "denied" : roll < 0.14 ? "cancelled" : "taken";
-      const approver = w.managerId === "wrk_0004" ? "usr_imani" : "usr_dana";
-      const why = approver === "usr_imani" ? "Manager Imani Ferreira decides" : "Vic Akisole decides for managers without a Weft login";
+      const { approver, chain } = await routeOf(w);
       const createdAt = pt(addDays(start, -14 - Math.floor(rnd() * 10)), 10);
       const id = await newId(L.tx, "tor_");
       await L.tx.insert(timeOffRequests).values({
         id, companyId: CO, workerId: w.id, policyId: a.policyId, status, startAt: start, endAt: days.at(-1)!.date, rangeType: "date", timeZone: w.timezone,
         requestedMinutes: minutes, daysJson: JSON.stringify(days), reason: isSick ? "Sick day" : reasons[Math.floor(rnd() * reasons.length)]!, approverPrincipalId: approver,
-        routingJson: JSON.stringify([{ principalId: approver, why }]), checksJson: "[]", decidedBy: approver, decidedAt: pt(addDays(createdAt.slice(0, 10), 1), 11),
+        routingJson: JSON.stringify(chain), checksJson: "[]", decidedBy: approver, decidedAt: pt(addDays(createdAt.slice(0, 10), 1), 11),
         decisionNote: status === "denied" ? "Coverage is thin that week; please pick other dates." : "", createdAt,
       });
       L.bump("time_off_requests");
@@ -390,19 +422,31 @@ async function seedTimeOffHistory(L: Layer, ws: W[]): Promise<void> {
             effectiveDate: x.date, sourceRef: id, note: "time off taken", createdAt: pt(x.date, 18) });
           L.bump("time_off_ledger");
         }
-        usedBy.set(a.id, (usedBy.get(a.id) ?? 0) + minutes);
-        firstUse.set(a.id, firstUse.has(a.id) && firstUse.get(a.id)! < start ? firstUse.get(a.id)! : start);
+        usedOn.set(a.id, [...(usedOn.get(a.id) ?? []), ...days]);
       }
     }
     // The imported opening balance is net of usage; itemizing the usage adds the same minutes back as accrued, so
-    // Available stays exactly what the base seed imported and caps still hold. It is dated on the first itemized use,
-    // so an as-of balance from January on never dips below what the person really had.
-    for (const [assignmentId, minutes] of usedBy) {
+    // Available stays exactly what the base seed imported. The accrual is dated with the opening balance, so an as-of
+    // balance any day of the year is the opening balance less what was used by then; the part that would take the
+    // balance over the policy's cap is dated on the days the usage makes room for it, so no as-of balance is ever over
+    // the cap or below zero.
+    for (const [assignmentId, used] of usedOn) {
       const a = mine.find((x) => x.id === assignmentId)!;
-      const on = firstUse.get(assignmentId)!;
-      await L.tx.insert(timeOffLedger).values({ id: await newId(L.tx, "tol_"), assignmentId, workerId: w.id, policyId: a.policyId, kind: "import", minutes,
-        effectiveDate: on, note: "accrued before the usage itemized above, imported from the previous provider", createdAt: pt(on, 6) });
-      L.bump("time_off_ledger");
+      const total = used.reduce((s, x) => s + x.minutes, 0);
+      const cap = caps.get(a.policyId) ?? null;
+      const room = cap === null ? total : Math.max(0, Math.min(total, cap - (opening.get(assignmentId) ?? 0)));
+      const rows: [string, number][] = room > 0 ? [[HISTORY_OPENS, room]] : [];
+      let left = total - room;
+      for (const x of [...used].sort((p, q) => (p.date < q.date ? -1 : 1))) {
+        if (left <= 0) break;
+        rows.push([x.date, Math.min(left, x.minutes)]);
+        left -= Math.min(left, x.minutes);
+      }
+      for (const [on, minutes] of rows) {
+        await L.tx.insert(timeOffLedger).values({ id: await newId(L.tx, "tol_"), assignmentId, workerId: w.id, policyId: a.policyId, kind: "import", minutes,
+          effectiveDate: on, note: "accrued before the usage itemized above, imported from the previous provider", createdAt: pt(on, 6) });
+        L.bump("time_off_ledger");
+      }
     }
   }
   // Out today (Mon Oct 26): an approved CA sick day and a NY vacation day, outside the hardware team. Approved the way
@@ -413,19 +457,35 @@ async function seedTimeOffHistory(L: Layer, ws: W[]): Promise<void> {
     const w = ws.find((x) => x.id === wid);
     if (!w) continue;
     const reqId = await newId(L.tx, "tor_");
+    const { approver, chain } = await routeOf(w);
     const a = (byWorker.get(wid) ?? []).find((x) => x.policyId === policy);
     if (a) {
       await L.tx.insert(timeOffLedger).values({ id: await newId(L.tx, "tol_"), assignmentId: a.id, workerId: wid, policyId: policy, kind: "use", minutes: -480,
         effectiveDate: "2026-10-26", sourceRef: reqId, note: null, createdAt: pt("2026-10-23", 11) });
       L.bump("time_off_ledger");
     }
-    L.action({ ts: pt("2026-10-23", 11), actorKind: "human", actorId: "usr_dana", command: "time_off.decide", args: { request_id: reqId, decision: "approve" },
+    L.action({ ts: pt("2026-10-23", 11), actorKind: "human", actorId: approver, command: "time_off.decide", args: { request_id: reqId, decision: "approve" },
       summary: `Approved 8 h of ${policy === "top_sick_ca" ? "sick leave" : "vacation"} for ${name(w)} (${reqId})`, reversible: "no" });
     await L.tx.insert(timeOffRequests).values({ id: reqId, companyId: CO, workerId: wid, policyId: policy, status: "approved", startAt: "2026-10-26", endAt: "2026-10-26",
       rangeType: "date", timeZone: w.timezone, requestedMinutes: 480, daysJson: JSON.stringify([{ date: "2026-10-26", minutes: 480, holiday: false }]), reason,
-      approverPrincipalId: "usr_dana", routingJson: JSON.stringify([{ principalId: "usr_dana", why: "Vic Akisole decides for managers without a Weft login" }]),
-      checksJson: "[]", decidedBy: "usr_dana", decidedAt: pt("2026-10-23", 11), decisionNote: "", createdAt: pt("2026-10-22", 9) });
+      approverPrincipalId: approver, routingJson: JSON.stringify(chain),
+      checksJson: "[]", decidedBy: approver, decidedAt: pt("2026-10-23", 11), decisionNote: "", createdAt: pt("2026-10-22", 9) });
     L.bump("time_off_requests");
+  }
+  // Lucy Harrow's Oct 23 vacation day (base tor_0006) was submitted and approved at the seed instant, three days after
+  // the day itself. Here it was asked for two weeks ahead and approved the next day, as the history's requests are, and
+  // it reads taken like every other past day off. Its hold, release and use rows carry those instants.
+  const [lucy] = await L.tx.select().from(timeOffRequests).where(eq(timeOffRequests.id, TIME_OFF_REQUESTS.lucy));
+  const lw = lucy ? ws.find((x) => x.id === lucy.workerId) : undefined;
+  if (lucy && lw && lucy.status === "approved" && lucy.endAt.slice(0, 10) < SEED_DAY) {
+    const asked = pt(addDays(lucy.startAt.slice(0, 10), -15), 10);
+    const decided = pt(addDays(lucy.startAt.slice(0, 10), -14), 11);
+    await L.tx.update(timeOffRequests).set({ status: "taken", createdAt: asked, decidedAt: decided }).where(eq(timeOffRequests.id, lucy.id));
+    for (const r of await L.tx.select().from(timeOffLedger).where(eq(timeOffLedger.sourceRef, lucy.id))) {
+      await L.tx.update(timeOffLedger).set({ createdAt: r.kind === "hold" ? asked : decided }).where(eq(timeOffLedger.id, r.id));
+    }
+    L.action({ ts: decided, actorKind: "human", actorId: lucy.decidedBy ?? "usr_dana", command: "time_off.decide", args: { request_id: lucy.id, decision: "approve" },
+      summary: `Approved ${lucy.requestedMinutes / 60} h of vacation for ${name(lw)} (${lucy.id})`, reversible: "no" });
   }
 }
 
