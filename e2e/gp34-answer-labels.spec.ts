@@ -101,6 +101,8 @@ async function reading(answer: Locator) {
 }
 
 test.describe("GP34 the answer's reading", () => {
+  // speakAs's trace route may still be fetching when a test ends; drop it quietly so it cannot fail the run afterwards.
+  test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.addInitScript(() => { try { localStorage.setItem("weft.agentOpen", "1"); } catch { /* storage blocked */ } });
