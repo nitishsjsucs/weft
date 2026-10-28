@@ -113,11 +113,15 @@ describe("on the Agent page, below", () => {
     // Elsewhere, the panel as before.
     expect(filedNotice(1)).toEqual({ voice: C.filedOne, pointer: C.waits(1) });
     expect(spokenLine({ shape: "long", summary: "", tainted: false, cards: 1 })).toBe(C.filedOne);
-    for (const l of [C.restBelow, C.untrustedVoiceBelow, C.filedOneBelow, C.filedManyBelow(4)]) expect(l).not.toMatch(new RegExp(`panel|[${String.fromCharCode(0x2013, 0x2014)}]`));
+    for (const l of [C.untrustedVoiceBelow, C.filedOneBelow, C.filedManyBelow(4)]) expect(l).not.toMatch(new RegExp(`panel|[${String.fromCharCode(0x2013, 0x2014)}]`));
+    // A tainted answer is never read, here or in the panel, and voice says only that, never where it is.
+    expect(C.untrustedVoice).toBe("This answer read untrusted text, so I won't read it aloud.");
+    expect(C.untrustedVoiceBelow).toBe(C.untrustedVoice);
+    for (const l of [C.untrustedVoice, C.untrustedVoiceBelow]) expect(l).not.toMatch(/panel|below|marked/);
   });
   it("the cursor passes the page to the voice line and the filed notice", () => {
     const assistant = srcOf("assist/assistant.tsx");
-    expect(assistant).toContain("const line = turnVoiceLine(t, shape, onAgentPage());");
+    expect(assistant).toContain("const line = turnVoiceLine(heard, shape, onAgentPage());");
     expect(assistant).toContain("const notice = filedNotice(n, onAgentPage());");
   });
 });

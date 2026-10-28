@@ -3,7 +3,7 @@
 // Worker's gates as an assist run (POST /api/v1/agent/runs); the instant resolver needs no model; navigate and show
 // land on the export's section shells (trailing slashes); without live speech recognition the hosted app offers the
 // recorded clip and its dictation route instead (a refused microphone is said plainly); the speak route answers through
-// the gate with audio; and, as the export ships the fixed voice file, the CSP lets the in-browser voice download from
+// the gate with audio (OpenAI's speech endpoint stood in by the fakes worker); and, as the export ships the fixed voice file, the CSP lets the in-browser voice download from
 // Hugging Face and compile its WebAssembly, and nothing more. Nothing here approves or submits anything.
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
@@ -109,7 +109,7 @@ test("the cursor assistant on a leased hosted world: resolver, go there, show, v
     await page.keyboard.press("Escape");
   });
 
-  await test.step("speak: Aura-2 through the gate answers with audio; an empty or a long text is refused", async () => {
+  await test.step("speak: OpenAI's voice through the gate answers with audio (the fakes worker stands in); an empty or a long text is refused", async () => {
     const origin = new URL(page.url()).origin;
     const say = (text: string) => operator.context.request.post("/api/_hosted/speak", { data: { text }, headers: { origin, "x-weft-principal": "usr_dana" } });
     const ok = await say("Four paychecks need review on this draft.");
@@ -119,7 +119,8 @@ test("the cursor assistant on a leased hosted world: resolver, go there, show, v
     const empty = await say("   ");
     expect(empty.status()).toBe(400);
     expect(((await empty.json()) as { code: string }).code).toBe("SPEECH_EMPTY");
-    const long = await say("word ".repeat(60));
+    // Over SPEECH_MAX_CHARS (600) once trimmed, and inside the body cap.
+    const long = await say("word ".repeat(130));
     expect(long.status()).toBe(413);
     expect(((await long.json()) as { code: string }).code).toBe("SPEECH_TOO_LONG");
   });

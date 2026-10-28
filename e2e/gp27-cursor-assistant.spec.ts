@@ -15,7 +15,8 @@
 // the panel (its cards, Show me in the Inbox, the task dot, Stop task), a choice, a walkthrough asked for (and the
 // same steps in words when it was not), view state kept in the link (tabs, the Time Off calendar's department and
 // month), an offer row tagged as its offer, the hidden-icon setting, a browser without a speech service (live
-// recognition fails with "network", so a clip goes to the local transcription route), and the phone layout. Every
+// recognition fails with "network", so a clip goes to the local transcription route), spoken answers by the local
+// speak route first when health says the API speaks (the route stubbed), and the phone layout. Every
 // check that matters for safety reads the API back: the assistant never decides, submits or changes anything.
 import type { Locator, Page } from "@playwright/test";
 import { eventually, expect, openApp, openWorkLine, SEED, setUntrustedFlagging, test, TID, tid, type WeftApi } from "./fixtures";
@@ -26,7 +27,8 @@ import { AGENT_PAGE_TID } from "../packages/contracts/src/ext/agent-page";
 import { W3_TOPBAR_SHELL_DOM as DOM } from "../packages/contracts/src/ext/w3-topbar-shell";
 import { W3_SHELL_TID as S } from "../packages/contracts/src/w3/testids-shell";
 import { W2_BENEFITS_TID, W2_OFFBOARDING_TID, W2_ONBOARDING_TID, W3_CHAT_TID, W3_SETTINGS, W3_SHELL_TID, W3_TIMEOFF_TID } from "../packages/contracts/src/index";
-import { answerActionsOn } from "./assist-stubs";
+import { silentMp3 } from "../packages/cf-extras/src/mp3";
+import { answerActionsOn, fakeVoiceOut } from "./assist-stubs";
 
 /**
  * A stand-in for the browser's speech recognition: it hears `window.__assistHeard` (partial words, then the whole) and
@@ -1151,6 +1153,56 @@ test.describe("GP27 the cursor assistant", () => {
       await page.getByTestId(A.mic).click();
       await expect(page.getByTestId(A.voiceNote)).toHaveText("This browser has no speech service, and this Weft is not set up to transcribe clips (that needs WEFT_LLM=openai and an OpenAI key). Type your question instead.");
       expect(clips).toHaveLength(1);
+    });
+  });
+
+  test("with the local API speaking, an answer is spoken by the server voice first; without it, by the device's voice", async ({ page }) => {
+    // The device's voice is a stand-in that records what it says; no WebGPU, so the in-browser voice never loads.
+    await fakeVoiceOut(page, { holdMs: 300 });
+    await page.addInitScript(() => { try { window.localStorage.setItem("weft.assist.voice", "on"); } catch { /* storage blocked */ } });
+    // The e2e API runs the scripted provider, so its health says no speech: here it says yes, and the speak route's
+    // answer is a stubbed silent MP3 (nothing reaches OpenAI in a test).
+    let speech = true;
+    await page.route("**/api/v1/health", async (route) => {
+      const res = await route.fetch();
+      await route.fulfill({ response: res, json: { ...((await res.json()) as object), speech } });
+    });
+    const asked: { text: string; principal: string | null }[] = [];
+    await page.route("**/api/_hosted/speak", async (route) => {
+      const req = route.request();
+      asked.push({ text: (JSON.parse(req.postData() ?? "{}") as { text: string }).text, principal: req.headers()["x-weft-principal"] ?? null });
+      await route.fulfill({ status: 200, contentType: "audio/mpeg", body: Buffer.from(silentMp3(0.5)) });
+    });
+    const spoken = () => page.evaluate(() => (window as unknown as { __spoken: string[] }).__spoken);
+    const askAuditLog = async () => {
+      await page.keyboard.press("ControlOrMeta+KeyJ");
+      await page.getByTestId(A.input).fill("Where is the audit log?");
+      await page.getByTestId(A.input).press("Enter");
+      const card = page.getByTestId(A.popover);
+      await expect(card.getByTestId(AM.summary)).toContainText("audit log");
+      return card;
+    };
+    await openApp(page, "/app");
+
+    await test.step("health says speech: the summary goes to the speak route and plays to its end, and the device's voice says nothing", async () => {
+      const card = await askAuditLog();
+      await expect.poll(() => asked.length).toBe(1);
+      expect(asked[0]!.text).toContain("audit log");
+      expect(asked[0]!.principal).toBe("usr_dana");
+      await expect(card.getByTestId(AM.readAloud)).toHaveAttribute("aria-pressed", "false");
+      expect(await spoken()).toEqual([]);
+      await dismiss(page);
+    });
+
+    await test.step("health says no speech: the device's voice says the summary and the speak route is not asked", async () => {
+      speech = false;
+      await page.reload();
+      await expect(page.getByTestId(TID.simClock)).toBeVisible();
+      const card = await askAuditLog();
+      await expect.poll(async () => (await spoken()).join(" ")).toContain("audit log");
+      await expect(card.getByTestId(AM.readAloud)).toHaveAttribute("aria-pressed", "false");
+      expect(asked).toHaveLength(1);
+      await dismiss(page);
     });
   });
 

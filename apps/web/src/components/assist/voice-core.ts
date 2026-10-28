@@ -4,13 +4,15 @@
 // stopgap where it exists and works; otherwise a 16 kHz WAV clip to the dictation route (Workers AI whisper on the
 // hosted app; on the local app OpenAI's transcription through the local API, when /v1/health says `dictation`); with
 // neither, live captions wait for their download; otherwise none, and a message that names the reason and what to do.
-// Voice out (off by default): Chatterbox Nano in the browser on WebGPU when it can run here; then, on
-// the hosted app, Deepgram Aura-2 through Weft's own speak route; then the browser's built-in speech synthesis with a
-// voice the device itself provides (localService), never one that sends the text to another service.
+// Voice out (off by default): the server voice first (OpenAI gpt-4o-mini-tts in marin through Weft's own speak route:
+// always on the hosted app, and on the local app when /v1/health says `speech`); then Chatterbox Nano in the browser on
+// WebGPU, only once its model is in the cache where the deployment has a server voice, even after it refused (its first
+// download is 396 MB), and downloaded once where it has none; then the browser's built-in speech synthesis with a voice
+// the device itself provides (localService), never one that sends the text to another service.
 import { endsOnContinuer, TURN } from "./turn-core";
 
 export type VoiceInMode = "local" | "live" | "record" | "none";
-export type VoiceOutEngine = "chatterbox" | "aura" | "browser";
+export type VoiceOutEngine = "server" | "chatterbox" | "browser";
 
 export interface VoiceInEnv {
   speechRecognition: boolean; mediaRecorder: boolean; getUserMedia: boolean; hosted: boolean;
@@ -157,7 +159,11 @@ export interface VoiceOutEnv {
   jspi: boolean;
   /** The fixed voice this server ships (public/assist/voice/weft-voice.bin). */
   voiceFile: boolean;
+  /** The in-browser voice's model is in Cache Storage already (chatterbox.ts voiceModelCached): no download. */
+  modelCached: boolean;
   hosted: boolean;
+  /** The local API speaks answers (/v1/health `speech`); the hosted app always has its own route. */
+  serverSpeech?: boolean;
   /** A speech synthesis voice the device provides itself. */
   localVoice: boolean;
   /** Engines that failed in this session (a failed download, a session that would not start). */
@@ -166,8 +172,12 @@ export interface VoiceOutEnv {
 /** The engines to try, in order; empty means no spoken answers here. */
 export function voiceOutChain(e: VoiceOutEnv): VoiceOutEngine[] {
   const out: VoiceOutEngine[] = [];
-  if (e.webgpu && e.shaderF16 && e.jspi && e.voiceFile && !e.failed.has("chatterbox")) out.push("chatterbox");
-  if (e.hosted && !e.failed.has("aura")) out.push("aura");
+  // This deployment has a server voice: the hosted app always, the local one when health says `speech`.
+  const serverVoice = e.hosted || e.serverSpeech === true;
+  if (serverVoice && !e.failed.has("server")) out.push("server");
+  // Where there is a server voice, the in-browser voice speaks only from the cache, even once the server voice refused
+  // (that falls to the browser's own voice): never a 396 MB download just to speak.
+  if (e.webgpu && e.shaderF16 && e.jspi && e.voiceFile && (e.modelCached || !serverVoice) && !e.failed.has("chatterbox")) out.push("chatterbox");
   if (e.localVoice && !e.failed.has("browser")) out.push("browser");
   return out;
 }
@@ -188,18 +198,18 @@ export function spokenText(answer: string, max: number): string {
 }
 
 /**
- * How long a refusal from the hosted speak route keeps Aura-2 out of the chain: the session for one that lasts
- * (spoken answers turned off, no lease, a session the Worker no longer knows), until 00:00 UTC for the day's spent
- * speech share, and only the answer at hand for anything passing (a rate limit shared with runs and dictation, a
- * check to pass, a short pause, one failed call, playback the browser held back). The next answer tries Aura again.
+ * How long a refusal from the speak route keeps the server voice out of the chain: the session for one that lasts
+ * (spoken answers turned off or not set up, no lease, a session the Worker no longer knows), until 00:00 UTC for a
+ * spent day cap, and only the answer at hand for anything passing (a rate limit, a check to pass, a short pause, one
+ * failed call, playback the browser held back). The next answer tries the server voice again.
  */
-export function auraRefusalSpan(code: string | null | undefined): "session" | "day" | "answer" {
+export function serverRefusalSpan(code: string | null | undefined): "session" | "day" | "answer" {
   if (code === "SPEECH_BUDGET") return "day";
-  if (code && ["SPEECH_DISABLED", "LEASE_REQUIRED", "LEASE_ENDED", "SESSION_INVALID", "ORIGIN_REFUSED", "NOT_CONFIGURED"].includes(code)) return "session";
+  if (code && ["SPEECH_DISABLED", "SPEECH_UNAVAILABLE", "LEASE_REQUIRED", "LEASE_ENDED", "SESSION_INVALID", "ORIGIN_REFUSED", "NOT_CONFIGURED", "UI_SESSION_REQUIRED"].includes(code)) return "session";
   return "answer";
 }
 
-/** The next 00:00 UTC after `now` (ms), when the hosted day's shares refill. */
+/** The next 00:00 UTC after `now` (ms), when the day's spend caps refill. */
 export function nextUtcMidnight(now: number): number {
   const d = new Date(now);
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);

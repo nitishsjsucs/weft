@@ -4,10 +4,14 @@
 import type { ApprovalCardW3, Proposal, RunStepRow, RunTrace } from "@weft/contracts";
 import { SCREEN_LIMITS, tierPlays, type AssistEffect, type AssistRunRequest, type AssistTraceExtras, type ScreenItem, type ShowTier } from "../../../../../packages/contracts/src/ext/assist";
 import type { AgentModeTraceExtras } from "../../../../../packages/contracts/src/ext/agent-mode";
+import type { SpokenTraceExtras } from "../../../../../packages/contracts/src/ext/spoken";
 import { priorityOf } from "./screen-map-core";
 
-/** What GET /v1/agent/runs/:id/trace returns for the cursor assistant: the trace plus cards, AssistTraceExtras and the dialogue's brief. */
-export type AssistTrace = RunTrace & Partial<AssistTraceExtras> & AgentModeTraceExtras & { cards?: ApprovalCardW3[]; proposals?: Proposal[] };
+/**
+ * What GET /v1/agent/runs/:id/trace returns for the cursor assistant: the trace plus cards, AssistTraceExtras, the
+ * dialogue's brief and the spoken summary.
+ */
+export type AssistTrace = RunTrace & Partial<AssistTraceExtras> & AgentModeTraceExtras & SpokenTraceExtras & { cards?: ApprovalCardW3[]; proposals?: Proposal[] };
 
 export interface PlayableEffect { n: number; tool: string; effect: AssistEffect }
 

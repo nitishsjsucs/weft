@@ -5,7 +5,8 @@
 // task dot on the panel toggle, and the stored conversation with the thread rebuilt from the runs list. No DOM here.
 import { answerForThread, isThreadId, type ConversationRunRow } from "../../../../../packages/contracts/src/ext/agent-page";
 import { ABBREVIATIONS, answerShape, assistPageName, SHORT_ANSWER, visibleAnswerText, type AnswerShape, type AssistClosing, type AssistEffect, type ClosingChip } from "../../../../../packages/contracts/src/ext/assist";
-import { dialogueSummary } from "../../../../../packages/contracts/src/ext/agent-mode";
+import { AGENT_BRIEF_COPY, dialogueSummary } from "../../../../../packages/contracts/src/ext/agent-mode";
+import type { SpokenTraceExtras } from "../../../../../packages/contracts/src/ext/spoken";
 import { ASSIST_COPY, CONVERSATION_COPY as C } from "./copy";
 
 /** A cursor question continues the active conversation when its last turn is under 10 minutes old. */
@@ -14,7 +15,7 @@ export const CONVERSATION_IDLE_MS = 600_000;
 export const TITLE_CHARS = 60;
 /** The one-line pointer to a long answer closes after this long. */
 export const POINTER_MS = 5_000;
-/** A task or handoff's "Working on it in the panel." stays on the card this long. */
+/** A task or handoff's working line stays on the card this long. */
 export const TASK_LINE_MS = 3_000;
 /** The opt-in follow-up window after a spoken answer. */
 export const KEEP_LISTENING_MS = 8_000;
@@ -283,26 +284,35 @@ export function dialogueLine(t: { brief?: string | null; run: { summary?: string
 
 /**
  * `cards`: the changes the run filed that wait for a decision (filedPending), never the cards it only showed. `brief`:
- * the dialogue's summary from the trace, when it carries one.
+ * the dialogue's summary from the trace, when it carries one. `spoken`: the trace's summary written to be heard
+ * (contracts ext/spoken.ts), when it carries one.
  */
-export interface SpokenInput { shape: AnswerShape; summary: string | null | undefined; tainted: boolean; cards: number; brief?: string | null }
+export interface SpokenInput { shape: AnswerShape; summary: string | null | undefined; tainted: boolean; cards: number; brief?: string | null; spoken?: string | null }
 /**
- * What voice out says once a run is over (never for an error or a background run): the dialogue's summary, never the
- * full answer the panel shows (Nitish, 2026-10-26), short or long alike; it says what waits for a decision when the
- * run filed changes (the brief adds that from the stored cards). Without a summary, filed changes say their count. A
- * tainted answer (untrusted-content flagging on) only says where it is. Null when there is nothing to say.
+ * What voice out says once a run is over (never for an error or a background run), short or long alike, and never the
+ * full answer the panel shows (Nitish, 2026-10-26): the run's spoken summary, written to be heard (the trace's
+ * `spoken`, Nitish 2026-10-27), with code's line about the changes the run filed that wait for a decision when it does
+ * not say so itself; without one, the dialogue's summary, which says that too (the brief adds it from the stored
+ * cards); without either, filed changes say their count. It never says that the agent is working on it or where the
+ * answer is. A tainted answer (untrusted-content flagging on) is never read: voice says only that it is not. Null when
+ * there is nothing to say.
  */
 export function spokenLine(x: SpokenInput & { agentPage?: boolean }): string | null {
   // The Agent page has no panel: the answer is in the page's feed, below.
   const below = !!x.agentPage;
   if (x.tainted) return below ? C.untrustedVoiceBelow : C.untrustedVoice;
   // What the person reads: no result ids, bracketed or in parentheses ("... in March. (res_0041)" is not read as "()").
+  const heard = (t: string) => visibleAnswerText(t).replace(/\s+/g, " ").trim() || null;
+  const spoken = x.spoken?.trim() ? heard(x.spoken) : null;
+  if (spoken) return x.cards > 0 && !SAYS_WAITING_RE.test(spoken) ? `${spoken} ${x.cards === 1 ? AGENT_BRIEF_COPY.waitsOneShort : AGENT_BRIEF_COPY.waitsMany(x.cards)}` : spoken;
   const line = dialogueLine({ brief: x.brief, run: { summary: x.summary } });
-  if (line && (x.cards === 0 || x.brief)) return visibleAnswerText(line).replace(/\s+/g, " ").trim() || null;
+  if (line && (x.cards === 0 || x.brief)) return heard(line);
   if (x.cards > 0) return filedVoice(x.cards, below);
   return null;
 }
 
+/** A line that already says something waits for the person (agentBrief's own test): approval, a decision, the Inbox. */
+const SAYS_WAITING_RE = /\b(?:approv\w*|waits? for (?:you|your)|your decision|inbox)\b/i;
 const filedVoice = (n: number, below: boolean): string => (below ? (n === 1 ? C.filedOneBelow : C.filedManyBelow(n)) : n === 1 ? C.filedOne : C.filedMany(n));
 
 /** What a task or a handoff says once it settles waiting on the changes it filed: the voice line and the pointer's, or null. */
@@ -312,7 +322,7 @@ export function filedNotice(n: number, agentPage = false): { voice: string; poin
 
 /**
  * When the card's pointer (5 s) or a task's line (3 s) closes on its own: never while Weft is speaking, so the spoken
- * lead and "The rest is in the panel." are heard to the end; the countdown starts once speech ends. Null: no timer.
+ * line is heard to the end; the countdown starts once speech ends. Null: no timer.
  */
 export function autoCloseMs(view: string, talking: boolean): number | null {
   if (talking) return null;
@@ -436,9 +446,24 @@ export function taskStateLine(x: { status: string | undefined; state?: string | 
 export const LIVE_LINES = 4;
 export const liveFieldHeight = (scrollHeight: number, linePx = 24, padPx = 8): number => Math.min(Math.max(scrollHeight, linePx + padPx), LIVE_LINES * linePx + padPx);
 
-/** What voice out says for a finished turn, from its trace: the filed count is the run's own (filedPending). */
-export function turnVoiceLine(t: FiledTrace & { brief?: string | null; run: { summary?: string | null; tainted?: boolean | null } }, shape: AnswerShape, agentPage = false): string | null {
-  return spokenLine({ shape, summary: t.run.summary, tainted: !!t.run.tainted, cards: filedPending(t), agentPage, brief: t.brief ?? null });
+/**
+ * Whether voice must ask for a finished turn's spoken words before it says it (contracts ext/spoken.ts, POST
+ * SPOKEN_PATH): a chat run that answered, whose trace says it has none yet (`spoken: null`; a server before them sends
+ * none at all), and whose answer may be read aloud (a tainted one never is). Only voice asks, so an answer nobody hears
+ * costs no call.
+ */
+export function needsSpoken(t: (SpokenTraceExtras & { run: { status?: string; trigger?: string; terminalReason?: string | null; tainted?: boolean | null; summary?: string | null } }) | null | undefined): boolean {
+  if (!t || t.spoken !== null || t.run.tainted || !t.run.summary?.trim()) return false;
+  return (t.run.status === "done" || t.run.status === "waiting") && t.run.terminalReason !== "HANDED_OFF" && (t.run.trigger ?? "chat") === "chat";
+}
+
+/**
+ * What voice out says for a finished turn, from its trace (spokenLine): its `spoken` summary when it has one, and the
+ * filed count is the run's own (filedPending). The cursor's voice out, the card's Read aloud and the panel's spoken
+ * answers all say this line.
+ */
+export function turnVoiceLine(t: FiledTrace & SpokenTraceExtras & { brief?: string | null; run: { summary?: string | null; tainted?: boolean | null } }, shape: AnswerShape, agentPage = false): string | null {
+  return spokenLine({ shape, summary: t.run.summary, tainted: !!t.run.tainted, cards: filedPending(t), agentPage, brief: t.brief ?? null, spoken: t.spoken ?? null });
 }
 
 /** The pointer the cursor shrinks to once a long answer is in the panel (on the Agent page: below it). */

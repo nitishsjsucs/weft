@@ -2,10 +2,11 @@
 // One chat turn's parts (UI revamp features 2 and 4), shared by the docked panel and the Agent page so the two never
 // disagree: the person's question as a soft grey bubble (a small red-orange arrow inside when it was asked at the
 // cursor), the one quiet work line that opens to the steps, up to four outline action buttons under the answer (the
-// rest in More), Copy and Retry as quiet icons, a citation chip named for its source that opens it with its hover card,
-// and the quiet note a turn ends on when it did not finish. Built from the shadcn-derived primitives in @weft/ui (MIT; NOTICE).
+// rest in More), Copy and Retry as quiet icons, a citation chip named for its source that opens it with its hover card
+// (and a labelled item's bold label as the link to its source, with the same card), and the quiet note a turn ends on
+// when it did not finish. Built from the shadcn-derived primitives in @weft/ui (MIT; NOTICE).
 import Link from "next/link";
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Check, Copy, Ellipsis, Mic, MousePointer2, RotateCcw } from "lucide-react";
 import {
   Bubble, BubbleContent, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, HoverCard, HoverCardContent, HoverCardTrigger,
@@ -25,6 +26,8 @@ export const TURN_COPY = {
   more: "More",
   open: "Open",
   sourceAria: (label: string, where: string) => `Source: ${label}. ${where}`,
+  /** A labelled item's label link: its own words first, so the name a person sees is the name they say. */
+  labelAria: (text: string, where: string) => `${text}. ${where}`,
 } as const;
 
 /** A quiet hint on hover (and keyboard focus) for an icon or a control; the control keeps its own aria-label. */
@@ -211,37 +214,74 @@ export function AnswerFooter({ text, onRetry, quiet = false }: { text: string; o
   );
 }
 
-// ---- citation chips --------------------------------------------------------------------------------------------
+// ---- citation chips and label links ----------------------------------------------------------------------------
+
+/** The test id of a labelled item's bold label once it is the link to the item's source. */
+export const ANSWER_LABEL_TID = "agent-answer-label";
+
+/** A press opens the source in this tab (`onOpen`); a new tab or window from the link keeps the browser's own way. */
+const openOnPress = (onOpen: () => void) => (e: React.MouseEvent<HTMLAnchorElement>) => {
+  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  onOpen();
+};
 
 /**
- * A cited result as a small gray chip in the answer, named for the thing its line is about (answer sources, Nitish
- * 2026-10-27: "Ruth Okoro's time off", "8 approvals"). Pressed, it opens that thing's own page in this tab with the
- * thing ringed (`onOpen`, the bridge's openSource); its link is that page too, so a new tab or window keeps the
- * browser's own way. Hovering or focusing it opens a card with the record's kind and up to 150 characters of what the
- * step returned, where the chip goes, and Open, which goes there as well. A citation with no source is no chip.
+ * The card a source's link opens on hover or keyboard focus, a chip's or a label's alike: the record's kind and up to
+ * 150 characters of what the step returned, where the link goes, and Open, which goes there as well. `children` is the
+ * link, given the press that opens the source. The press closes the card, and it stays closed until the person comes
+ * back to the link (the pointer onto it, or focus), so a card opened by keyboard focus or left under the pointer never
+ * stays over the page they went to.
  */
-export function CitationChip({ source, href, info, onOpen }: { source: AnswerSource; href: string; info: CiteInfo | null; onOpen: () => void }) {
-  const go = (e: React.MouseEvent<HTMLAnchorElement>) => {
-    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    e.preventDefault();
-    onOpen();
-  };
-  const chip = (
-    <Link href={href} onClick={go} data-testid="agent-answer-cite" data-cite={source.cite} data-route={source.route} aria-label={TURN_COPY.sourceAria(source.label, source.where)}
-      className="mr-px ml-0.5 inline-flex h-5 max-w-[14rem] -translate-y-px items-center rounded-md bg-gray-a3 px-1.5 align-middle text-1 leading-none font-medium text-gray-11 no-underline transition-colors duration-150 outline-none hover:bg-gray-a4 hover:text-foreground focus-visible:ring-2 focus-visible:ring-[var(--blue-9)]">
-      <span className="truncate">{source.label}</span>
-    </Link>
-  );
+function SourceCard({ source, href, info, onOpen, children }: { source: AnswerSource; href: string; info: CiteInfo | null; onOpen: () => void; children: (press: (e: React.MouseEvent<HTMLAnchorElement>) => void) => ReactElement }) {
+  const [shown, setShown] = useState(false);
+  const went = useRef(false);
+  const press = openOnPress(() => { went.current = true; setShown(false); onOpen(); });
+  const back = () => { went.current = false; };
   return (
-    <HoverCard>
-      <HoverCardTrigger asChild>{chip}</HoverCardTrigger>
+    <HoverCard open={shown} onOpenChange={(open) => { if (!open || !went.current) setShown(open); }}>
+      <HoverCardTrigger asChild onPointerEnter={back} onFocus={back}>{children(press)}</HoverCardTrigger>
       <HoverCardContent data-testid={CHAT_TURN_TID.citeCard} data-agent-panel-overlay="" className="flex w-64 flex-col gap-1">
         {info ? <span className="text-0 font-medium tracking-wide text-gray-10 uppercase">{info.kind}</span> : null}
         {info ? <span className="text-[13px] leading-5 break-words text-gray-12">{info.detail}</span> : null}
         <span data-testid={CHAT_TURN_TID.citeWhere} className="text-1 text-gray-10">{source.where}</span>
-        <Link href={href} onClick={go} className="mt-1 w-fit text-1 font-medium text-gray-11 underline underline-offset-3 hover:text-foreground">{TURN_COPY.open}</Link>
+        <Link href={href} onClick={press} className="mt-1 w-fit text-1 font-medium text-gray-11 underline underline-offset-3 hover:text-foreground">{TURN_COPY.open}</Link>
       </HoverCardContent>
     </HoverCard>
+  );
+}
+
+/**
+ * A cited result as a small gray chip in the answer, named for the thing its line is about (answer sources, Nitish
+ * 2026-10-27: "Ruth Okoro's time off", "8 approvals"). Pressed, it opens that thing's own page in this tab with the
+ * thing ringed (`onOpen`, the bridge's openSource); its link is that page too. Its hover card says where it goes. A
+ * line keeps one chip at most, and a labelled item none (its label is the link: SourceLabel).
+ */
+export function CitationChip({ source, href, info, onOpen }: { source: AnswerSource; href: string; info: CiteInfo | null; onOpen: () => void }) {
+  return (
+    <SourceCard source={source} href={href} info={info} onOpen={onOpen}>
+      {(press) => <Link href={href} onClick={press} data-testid="agent-answer-cite" data-cite={source.cite} data-route={source.route} aria-label={TURN_COPY.sourceAria(source.label, source.where)}
+        className="mr-px ml-0.5 inline-flex h-5 max-w-[14rem] -translate-y-px items-center rounded-md bg-gray-a3 px-1.5 align-middle text-1 leading-none font-medium text-gray-11 no-underline transition-colors duration-150 outline-none hover:bg-gray-a4 hover:text-foreground focus-visible:ring-2 focus-visible:ring-[var(--blue-9)]">
+        <span className="truncate">{source.label}</span>
+      </Link>}
+    </SourceCard>
+  );
+}
+
+/**
+ * A labelled item's **bold label** as the link to the item's source (Nitish, 2026-10-27): it goes where the item's
+ * chip would (this tab, the panel left open, the thing ringed) with the same hover card, and the item shows no chip.
+ * It reads as the bold text it is, with a quiet underline on hover and the focus ring from the keyboard; a screen
+ * reader hears the label, then where it goes. A label whose item has no source with a page stays plain bold.
+ */
+export function SourceLabel({ text, source, href, info, onOpen }: { text: string; source: AnswerSource; href: string; info: CiteInfo | null; onOpen: () => void }) {
+  return (
+    <SourceCard source={source} href={href} info={info} onOpen={onOpen}>
+      {(press) => <Link href={href} onClick={press} data-testid={ANSWER_LABEL_TID} data-cite={source.cite} data-route={source.route} aria-label={TURN_COPY.labelAria(text, source.where)}
+        className="-mx-0.5 rounded-sm px-0.5 text-inherit no-underline decoration-gray-8 underline-offset-[3px] outline-none hover:underline focus-visible:ring-2 focus-visible:ring-[var(--blue-9)]">
+        <strong className="font-semibold">{text}</strong>
+      </Link>}
+    </SourceCard>
   );
 }
 

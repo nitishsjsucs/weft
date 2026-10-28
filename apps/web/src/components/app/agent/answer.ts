@@ -7,7 +7,8 @@
 import { bracketedIds, CODE_WORDS, humanDateText, humanLine, sentenceCase } from "../copy";
 
 export type AnswerSpan = { t: "text"; s: string } | { t: "b"; s: string } | { t: "code"; s: string } | { t: "cite"; n: number };
-export interface AnswerBlock { kind: "p" | "ul"; items: AnswerSpan[][] }
+/** `head`: a group label, a bold line on its own that heads the list after it ("**Waiting for you**"). */
+export interface AnswerBlock { kind: "p" | "ul"; items: AnswerSpan[][]; head?: boolean }
 export interface ParsedAnswer { blocks: AnswerBlock[]; cites: string[] }
 
 /** A cited result or saved artifact: `res_0001`, art_ab12. */
@@ -333,17 +334,21 @@ function inline(line: string): AnswerSpan[] {
 }
 
 const BULLET = /^\s*(?:[-*•]|\d+[.)])\s+/;
+/** A bold line on its own ("**Waiting for you**", "**On file:**"). */
+const BOLD_LINE = /^\s*\*\*[^*\n]+\*\*\s*:?\s*$/;
 
 /**
  * The answer as blocks of spans; `cites` lists the cited ids in chip order (chip n is cites[n - 1]). `names`: what the
- * run's results call its records (recordNames), so an id in the prose reads as its record.
+ * run's results call its records (recordNames), so an id in the prose reads as its record. A bold line on its own
+ * right before a list is that list's group label, a block of its own even with no blank line before it.
  */
 export function parseAnswer(raw: string, names?: RecordNames): ParsedAnswer {
   const { text, cites } = extractCites(itemRuns(dropLineLabels(raw.replace(/\r\n/g, "\n"), names)));
   const lines = tidy(dashes(wordsOnly(text, names))).split("\n").map((l) => l.replace(/^\s{0,3}#{1,6}\s+/, "").trimEnd());
   const blocks: AnswerBlock[] = [];
-  for (const l of lines) {
+  for (const [i, l] of lines.entries()) {
     if (!l.trim()) { blocks.push({ kind: "p", items: [] }); continue; }
+    if (BOLD_LINE.test(l) && BULLET.test(lines.slice(i + 1).find((n) => n.trim()) ?? "")) { blocks.push({ kind: "p", items: [inline(l)], head: true }); continue; }
     if (BULLET.test(l)) {
       const last = blocks[blocks.length - 1];
       const item = inline(l.replace(BULLET, ""));

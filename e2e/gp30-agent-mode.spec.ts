@@ -678,9 +678,11 @@ test.describe("GP30 agent mode at the cursor", () => {
     });
   });
 
-  test("the answer card: the conversation's title, the question on one line, and one action row whose Copy copies and whose Read aloud starts and stops", async ({ page }) => {
+  test("the answer card: the conversation's title, the question on one line, and one action row whose Copy copies and whose Read aloud starts and stops", async ({ page, weft }) => {
     // The archived answer actions on: a follow-up's Take me there is checked here.
     await answerActionsOn(page);
+    const asked: Promise<string>[] = [];
+    page.on("response", (r) => { if (isAsk(r.request())) asked.push(r.json().then((b: { runId: string }) => b.runId)); });
     await panelClosed(page);
     await fakeVoiceOut(page);
     // A recognizer that keeps listening and hears nothing, for the follow-up field's mic.
@@ -742,7 +744,7 @@ test.describe("GP30 agent mode at the cursor", () => {
       await expect(page.getByTestId(A.composer), "in agent mode the press was Copy's, not a question").toHaveCount(0);
     });
 
-    await test.step("Read aloud speaks the answer's voice line with Speak answers off; while it speaks it is a pressed Stop square, and a press stops it", async () => {
+    await test.step("Read aloud speaks the answer's voice line, the run's spoken summary, with Speak answers off; while it speaks it is a pressed Stop square, and a press stops it", async () => {
       expect(await page.evaluate(() => window.localStorage.getItem("weft.assist.voice")), "Speak answers is off").toBeNull();
       expect(await spoken(), "nothing was said on its own").toEqual([]);
       const read = card.getByTestId(AM.readAloud);
@@ -752,7 +754,10 @@ test.describe("GP30 agent mode at the cursor", () => {
       await expect(read).toHaveAttribute("aria-pressed", "true");
       await expect(read).toHaveAttribute("title", "Stop reading aloud");
       await expect(read.locator("svg.lucide-square")).toHaveCount(1);
-      await expect.poll(spoken).toEqual([`${SEED.needsReview} paychecks need review on this draft.`]);
+      // The voice line is the trace's spoken summary (Nitish, 2026-10-27), written for the ear, not the card's words.
+      const said = (await weft.get<{ spoken: string | null }>(`/v1/agent/runs/${await asked[0]!}/trace`)).spoken;
+      expect(said, "the run has a spoken summary").toMatch(/paychecks need review/);
+      await expect.poll(spoken).toEqual([said]);
       await read.click();
       await expect(read).toHaveAttribute("aria-pressed", "false");
       await expect(read.locator("svg.lucide-volume-2")).toHaveCount(1);

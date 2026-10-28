@@ -240,7 +240,7 @@ export function RunFeed({ runId, label, latest = true, background = false, ownTa
           keeps the ids for the graders. */}
       {answer ? (
         w.run!.routineRunId
-          ? <p data-testid={background ? "agent-background-answer" : TID.agentAnswer} data-assist-untrusted={w.run!.tainted ? "" : undefined} className={cn("leading-[22px] whitespace-pre-wrap text-gray-12", reading ? "max-w-[68ch] text-[15px] leading-6" : "text-2", fresh && "animate-fade-in")}>{routineSummaryText(answer)}</p>
+          ? <p data-testid={background ? "agent-background-answer" : TID.agentAnswer} data-assist-untrusted={w.run!.tainted ? "" : undefined} className={cn("max-w-[68ch] whitespace-pre-wrap text-gray-12", reading ? "text-[15px]" : "text-2", "leading-[1.5]", fresh && "animate-fade-in")}>{routineSummaryText(answer)}</p>
           : <AnswerView testId={TID.agentAnswer} text={answer} runId={runId} untrusted={!!w.run!.tainted} sources={trace?.sources} citeOf={(id) => citeInfo(w.steps, id)} names={names} reading={reading} animate={fresh} />
       ) : ended ? <EndedRow ended={ended} reason={w.run?.terminalReason ?? null} onRetry={retry} /> : null}
       {reports.map((r) => <StepReport key={r.stepN} runId={runId} item={r} />)}

@@ -1,7 +1,8 @@
 // Stopping the cursor assistant's voice, mocked: a clip cancelled while it is being written down is never asked, an
-// answer interrupted while Aura-2 is fetching does not mark Aura failed for the rest of the session, an answer
-// stopped while the in-browser voice downloads is never spoken once the download finishes, and a long answer is said
-// in utterances, with only the unsaid rest left to Aura-2 when the in-browser voice fails part way.
+// answer interrupted while the server voice is fetching does not mark it failed for the rest of the session, an
+// answer stopped while the in-browser voice loads is never spoken once it has loaded, and a long answer is said in
+// utterances, with only the unsaid rest left to the device's voice when the in-browser voice fails part way. This is
+// the hosted app, which has a server voice, so the in-browser voice speaks here only with its model in the cache.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const dictation = vi.hoisted(() => ({ release: null as ((t: string) => void) | null }));
@@ -15,6 +16,7 @@ vi.mock("@/lib/api/client", () => ({ apiFetch: (_p: string, init: RequestInit) =
 const cb = vi.hoisted(() => ({ release: null as (() => void) | null, progress: null as ((p: { loaded: number; total: number }) => void) | null, synthesize: 0, play: 0, texts: [] as string[], failAt: 0 }));
 vi.mock("../src/components/assist/chatterbox", () => ({
   voiceFileAvailable: async () => true,
+  voiceModelCached: async () => true,
   loadChatterbox: (onProgress: (p: { loaded: number; total: number }) => void) => new Promise((resolve) => { cb.progress = onProgress; cb.release = () => resolve({}); }),
   synthesize: async (_m: unknown, text: string) => { cb.synthesize++; cb.texts.push(text); if (cb.synthesize === cb.failAt) throw new Error("the device was lost"); return new Float32Array(4); },
   playWave: async () => { cb.play++; },
@@ -117,7 +119,7 @@ describe("voice in, record mode (mocked)", () => {
 describe("voice out, stopped (mocked)", () => {
   afterEach(() => { vi.unstubAllGlobals(); delete (WebAssembly as { Suspending?: unknown }).Suspending; });
 
-  it("an answer interrupted while Aura-2 is fetching leaves Aura in the chain for the next answer", async () => {
+  it("an answer interrupted while the server voice is fetching leaves it in the chain for the next answer", async () => {
     vi.stubGlobal("navigator", {});
     // Playback was unlocked by the person's gesture (voice-out.ts primeVoice); without it the route is never asked.
     vi.stubGlobal("Audio", class { src = ""; onended: (() => void) | null = null; onerror: (() => void) | null = null; play() { return Promise.resolve(); } pause() {} });
@@ -131,7 +133,7 @@ describe("voice out, stopped (mocked)", () => {
     c.abort();
     expect(await first).toBeNull();
     expect(api.calls).toBe(1);
-    // The next answer still goes to Aura (a real failure would have dropped it from the chain).
+    // The next answer still goes to the server voice (a real failure would have dropped it from the chain).
     const c2 = new AbortController();
     const second = speak("The audit log is here.", { signal: c2.signal });
     await tick();
@@ -140,9 +142,17 @@ describe("voice out, stopped (mocked)", () => {
     await second;
   });
 
-  it("an answer stopped while the in-browser voice downloads is never spoken, and its progress stops", async () => {
+  it("an answer stopped while the in-browser voice loads is never spoken, and its progress stops", async () => {
     vi.stubGlobal("navigator", { gpu: { requestAdapter: async () => ({ features: new Set(["shader-f16"]) }) } });
     (WebAssembly as { Suspending?: unknown }).Suspending = function Suspending() {};
+    // Spoken answers switched off at the speak route take the server voice out for the session, so the in-browser
+    // voice speaks from its cached model (where a server voice exists, an uncached model is never downloaded).
+    api.impl = async () => new Response(JSON.stringify({ code: "SPEECH_DISABLED", message: "off" }), { status: 503, headers: { "content-type": "application/json" } });
+    const first = speak("Hello.");
+    for (let i = 0; i < 5 && !cb.release; i++) await tick();
+    cb.release!();
+    expect(await first).toBe("chatterbox");
+    cb.release = null; cb.progress = null; cb.synthesize = 0; cb.play = 0;
     const onProgress = vi.fn();
     const c = new AbortController();
     const done = speak("Four paychecks need review.", { signal: c.signal, onProgress });
@@ -158,7 +168,7 @@ describe("voice out, stopped (mocked)", () => {
     expect(cb.play).toBe(0);
   });
 
-  it("says a long answer in utterances, and leaves Aura-2 only the rest when the in-browser voice fails part way", async () => {
+  it("says a long answer in utterances, and leaves the device's voice only the rest when the in-browser voice fails part way", async () => {
     vi.stubGlobal("navigator", { gpu: { requestAdapter: async () => ({ features: new Set(["shader-f16"]) }) } });
     (WebAssembly as { Suspending?: unknown }).Suspending = function Suspending() {};
     const answer = "Requests are on the Time Off page. A new hire asks from the portal; each request runs its checks before it reaches the manager.";
@@ -170,18 +180,19 @@ describe("voice out, stopped (mocked)", () => {
     expect(cb.texts).toEqual(["Requests are on the Time Off page.", "A new hire asks from the portal; each request runs its checks before it reaches the manager."]);
     expect(cb.play).toBe(2);
 
-    // The second utterance fails: the first was said, so Aura-2 is asked for the second only.
+    // The second utterance fails: the first was said, so the device's own voice says the second only.
+    const spoken: string[] = [];
+    vi.stubGlobal("speechSynthesis", {
+      getVoices: () => [{ localService: true, lang: "en-US", default: true, name: "Local" }], cancel: () => undefined,
+      speak: (u: { text: string; onend?: () => void }) => { spoken.push(u.text); setTimeout(() => u.onend?.(), 0); },
+    });
+    vi.stubGlobal("SpeechSynthesisUtterance", class { voice: unknown = null; onend?: () => void; constructor(public text: string) {} });
     cb.texts = []; cb.synthesize = 0; cb.play = 0; cb.failAt = 2; cb.release = null;
-    let body = "";
-    api.impl = (init) => { body = String(init.body); return new Promise((_r, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")))); };
-    const c = new AbortController();
-    const second = speak(answer, { signal: c.signal });
+    const second = speak(answer);
     for (let i = 0; i < 5 && !cb.release; i++) await tick();
     cb.release!();
-    for (let i = 0; i < 10 && !body; i++) await tick();
+    expect(await second).toBe("browser");
     expect(cb.play).toBe(1);
-    expect(JSON.parse(body)).toEqual({ text: "A new hire asks from the portal; each request runs its checks before it reaches the manager." });
-    c.abort();
-    expect(await second).toBeNull();
+    expect(spoken).toEqual(["A new hire asks from the portal; each request runs its checks before it reaches the manager."]);
   });
 });

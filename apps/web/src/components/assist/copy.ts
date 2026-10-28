@@ -81,19 +81,16 @@ export const CONVERSATION_COPY = {
   /** Focus already moved to the answer in the panel: no key to press. */
   srInPanelHere: "The answer is in the Weft agent panel.",
   srAsked: (q: string) => `You asked: ${q}`,
-  working: "Working on it in the panel.",
-  /** The Agent page has no panel: the task's turn is in the page's feed. */
-  workingBelow: "Working on it below.",
   morePanel: "More in the panel",
-  restInPanel: "The rest is in the panel.",
-  untrustedVoice: "Its answer is in the panel, marked as untrusted.",
-  filedOne: "I filed one change for your approval. It is in the panel. Nothing changes until you approve.",
-  filedMany: (n: number) => `I filed ${n} changes for your approval. They are in the panel. Nothing changes until you approve.`,
+  // Spoken lines never say where the answer is (Nitish, 2026-10-27): the change itself is the news, and an answer that
+  // read untrusted text is never read aloud, only said not to be.
+  untrustedVoice: "This answer read untrusted text, so I won't read it aloud.",
+  filedOne: "I filed one change for your approval. Nothing changes until you approve.",
+  filedMany: (n: number) => `I filed ${n} changes for your approval. Nothing changes until you approve.`,
   /** The Agent page has no panel: what voice out and the pointer say there, where the answer is in the page's feed. */
-  restBelow: "The rest is below.",
-  untrustedVoiceBelow: "Its answer is below, marked as untrusted.",
-  filedOneBelow: "I filed one change for your approval. It is below. Nothing changes until you approve.",
-  filedManyBelow: (n: number) => `I filed ${n} changes for your approval. They are below. Nothing changes until you approve.`,
+  untrustedVoiceBelow: "This answer read untrusted text, so I won't read it aloud.",
+  filedOneBelow: "I filed one change for your approval. Nothing changes until you approve.",
+  filedManyBelow: (n: number) => `I filed ${n} changes for your approval. Nothing changes until you approve.`,
   waitsBelow: (n: number) => (n === 1 ? "1 change waits for your decision below." : `${n} changes wait for your decision below.`),
   waiting: "Waiting for your decision. Approve or Deny on each card.",
   showInbox: "Show me in the Inbox",
@@ -211,6 +208,8 @@ export const AGENT_MODE_COPY = {
   /** An answer with no prose of its own (it only moved the page); on the Agent page its steps are below. */
   noWords: "Done. Open in panel shows the steps it took.",
   noWordsBelow: "Done. The steps it took are below.",
+  /** What Read aloud says for such an answer: voice never says where an answer or its steps are. */
+  noWordsVoice: "Done.",
   speakNow: "Speak now.",
   handsFree: "Listening hands-free. Pauses never send: double right-click or press Enter to send, Esc to cancel.",
   holdHint: "Talking. Release the right button to send.",

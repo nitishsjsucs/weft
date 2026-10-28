@@ -315,16 +315,16 @@ describe("spoken answers on a task", () => {
     expect(spokenAnswer({ summary: null, tainted: true })).toBeNull();
     expect(spokenAnswer(null)).toBeNull();
     // Every place the assistant speaks after a run says a code-chosen line: turnVoiceLine (spokenLine over the trace,
-    // which never reads a tainted answer), the filed notice's fixed words, the task's fixed "Working on it in the
-    // panel." (below, on the Agent page) (conversation-core.ts), or, on the card's Read aloud, the same line for the
-    // turn it shows (cardVoice: turnVoiceLine over its trace, or the notice's line, else the card's own code words).
+    // which never reads a tainted answer), the filed notice's fixed words (conversation-core.ts), or, on the card's
+    // Read aloud, the same line for the turn it shows (cardVoice: turnVoiceLine over its trace, or the notice's line,
+    // else the card's own code words). Nothing says that the agent is working on it (Nitish, 2026-10-27).
     // An answer the pill flies into the panel with says, on its turn there, that this browser cannot speak (`unavailable`).
     const src = srcOf("assist/assistant.tsx");
     const calls = [...src.matchAll(/void say\(([^)]*\)?)\)/g)].map((m) => m[1]!.trim());
     expect(calls.length).toBeGreaterThanOrEqual(4);
-    for (const a of calls) expect(a, a).toMatch(/^(?:line|notice\.voice|C\.working|taskLine\(\)|turnVoiceLine\(t, shape\)|turnVoiceLine\(t, "long", onAgentPage\(\)|cardVoice)(?:, \{ unavailable \})?$/);
-    expect(src).toContain("const line = turnVoiceLine(t, shape, onAgentPage());");
-    expect(src).toContain('const cardVoice = (view === "answer" && finalT ? turnVoiceLine(finalT, exchange?.shape ?? "short", agentPage) : exchange?.voice) || summary;');
+    for (const a of calls) expect(a, a).toMatch(/^(?:line|notice\.voice|turnVoiceLine\(t, shape\)|turnVoiceLine\(t, "long", onAgentPage\(\)|cardVoice)(?:, \{ unavailable \})?$/);
+    expect(src).toContain("const line = turnVoiceLine(heard, shape, onAgentPage());");
+    expect(src).toContain('const cardVoice = (view === "answer" && finalT ? turnVoiceLine(finalT, exchange?.shape ?? "short", agentPage) : exchange?.voice) || (summary === M.noWords || summary === M.noWordsBelow ? M.noWordsVoice : summary);');
     // A notice's line is the one voice out said (or would say) for it.
     expect(src).toContain('voice: t ? turnVoiceLine(t, "long", onAgentPage()) : null');
     expect(src).toContain("const said = { summary: line, answer: t?.run.summary ?? null, voice: notice.voice };");

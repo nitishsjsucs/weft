@@ -40,6 +40,7 @@ import {
 import { AGENT_MODE_TID, DIALOGUE_SUMMARY, fitDialogue } from "../../../../../packages/contracts/src/ext/agent-mode";
 import type { Scene } from "../../../../../packages/contracts/src/ext/present";
 import type { AnswerSource } from "../../../../../packages/contracts/src/ext/chat-turn";
+import type { SpokenReply } from "../../../../../packages/contracts/src/ext/spoken";
 import { client, errorText, getPrincipal, invalidate, mountedQueries, PRINCIPALS, rawFetch, usePrincipal } from "@/lib/api/hooks";
 import { isTerminal, watchRun, type RunWatch } from "@/lib/api/sse";
 import { HOSTED } from "@/lib/hosted/flags";
@@ -86,7 +87,7 @@ import { landingOf, PillFlight, type FlightPlan } from "./flight";
 import { useAddAssistNote, useRegisterAssistOwner, useRequestFollowWindow, type AskOptions } from "./bridge";
 import { cardTitleFor,
   answerHome, chipsFor, chipText, continuesConversation, cursorShape, deicticChips, deicticPlan, dialogueLine, DOCK_MIN_PX, draftTurn, escapeLayer, filedNotice, filedPending, FOLLOW_WINDOW_LISTEN, followWindowListens, heldEnd,
-  KEEP_LISTENING_MS, keepTalkingLine, listenCopy, liveFieldHeight, pageOfRoute, panelOverlays, pickOptions, readsDeictic, readsNewQuestion, readsStopWord, runErrorLine, turnVoiceLine, type HeldEnd, type TurnChips,
+  KEEP_LISTENING_MS, keepTalkingLine, listenCopy, liveFieldHeight, pageOfRoute, panelOverlays, pickOptions, readsDeictic, readsNewQuestion, readsStopWord, runErrorLine, needsSpoken, turnVoiceLine, type HeldEnd, type TurnChips,
 } from "./conversation-core";
 
 /** Open layers that close on Escape themselves (a drawer, the command menu, a menu, a popover, a listbox). */
@@ -164,6 +165,8 @@ interface Exchange {
   /** Such a run's full answer (what Copy copies) and the line voice out says for it (what Read aloud says). */
   answer?: string | null;
   voice?: string | null;
+  /** The trace that line was said from, so Read aloud can ask for its spoken words when voice was off then. */
+  voiceTrace?: AssistTrace | null;
   /**
    * At the desk, the hand-off's or the task's run whose answer is the panel's (from the moment it is known), and how it
    * ended (null while it works): the cursor shows the status pill for it until it flies into the panel.
@@ -599,6 +602,27 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     } catch { return null; }
   };
 
+  /** Spoken words asked for, by run (withSpoken): each run's are asked for once, unless the ask failed. */
+  const spokenAsks = useRef(new Map<string, Promise<string | null>>());
+  /**
+   * The trace with its spoken words (contracts ext/spoken.ts), asked for only when voice is about to say a finished
+   * answer whose trace has none yet (`need`: voice is on, or Read aloud was pressed; needsSpoken): POST
+   * /v1/agent/runs/:id/spoken settles them once on the server (one small call on a live provider, else code's summary)
+   * and keeps them. A failed ask leaves the trace as it was, so voice says the dialogue's summary.
+   */
+  const withSpoken = async (t: AssistTrace | null, need: boolean = voiceRef.current): Promise<AssistTrace | null> => {
+    if (!t || !need || !needsSpoken(t)) return t;
+    const id = t.run.id;
+    let ask = spokenAsks.current.get(id);
+    if (!ask) {
+      ask = (client.post("/v1/agent/runs/:id/spoken", { params: { id } }) as Promise<SpokenReply>).then((r) => r.spoken ?? null, () => null);
+      spokenAsks.current.set(id, ask);
+      void ask.then((v) => { if (v === null) spokenAsks.current.delete(id); });
+    }
+    const spoken = await ask;
+    return spoken ? { ...t, spoken } : t;
+  };
+
   /** Where a finished answer belongs: the server's shape, and for a short one the DOM measure at the card's text width. */
   const shapeOf = (t: AssistTrace): "short" | "long" => {
     const width = sheetRef.current ? Math.max(200, window.innerWidth - 32 - 24) : SHORT_ANSWER.cardTextPx;
@@ -678,29 +702,34 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
       // opens the follow-up window after it: on the card's follow-up field, or, for an answer the panel holds (the
       // pill has no field, and that conversation's follow-ups are the panel's), on the mic of the composer that holds
       // the conversation, once the pill has flown in and nothing else was asked since.
-      const line = turnVoiceLine(t, shape, onAgentPage());
       const spoken = !!exRef.current?.spoken;
       const unavailable = panelHome ? () => addPanelNote(t.run.id, ASSIST_COPY.voiceUnavailable) : undefined;
-      void say(line, { unavailable }).then((done) => {
-        if (!done || !spoken) return;
-        if (!panelHome) { if (exRef.current?.id === exId) openFollowWindow(exId, exRef.current.threadId); return; }
-        if (keepRef.current) void queue.current.then(() => { if (landed.current?.runId === t.run.id && landed.current.seq === seq.current) requestFollow(); });
-      });
+      const sayTurn = (heard: AssistTrace) => {
+        const line = turnVoiceLine(heard, shape, onAgentPage());
+        void say(line, { unavailable }).then((done) => {
+          if (!done || !spoken) return;
+          if (!panelHome) { if (exRef.current?.id === exId) openFollowWindow(exId, exRef.current.threadId); return; }
+          if (keepRef.current) void queue.current.then(() => { if (landed.current?.runId === t.run.id && landed.current.seq === seq.current) requestFollow(); });
+        });
+      };
+      // With no spoken words in its trace yet, they are asked for first; the answer is still the one to say once they
+      // come if nothing else was asked meanwhile (its card is still up, or its pill landed in the panel and stayed).
+      const still = () => seq.current === exId || (landed.current?.runId === t.run.id && landed.current.seq === seq.current);
+      if (!needsSpoken(t)) sayTurn(t);
+      else void withSpoken(t).then((heard) => { if (heard && still()) sayTurn(heard); });
     }
   };
-
-  /** "Working on it in the panel." (on the Agent page, which has no panel: below). */
-  const taskLine = () => (onAgentPage() ? C.workingBelow : C.working);
 
   /**
    * A task or handoff that settles waiting on the changes it filed says so: voice out speaks the filed line (when it is
    * on and the tab is visible), and, from the pointer, the dialogue shows the run's summary (its trace's brief, which
    * names what waits) in place of its "Working on" line, or on its own when nothing else is open. Counts are the run's
    * own filed cards, still pending. A task from the pointer that ends done shows its summary in the dialogue too, if
-   * the dialogue still shows it. `lead`: a panel turn that handed off, whose answer nobody hears otherwise: when the
-   * chat run ends done, voice out says its summary (on and visible only, as for the filed line). At the desk the
-   * pointer's pill for the run shows the step it is on from this watch, and once the run settles the pill flies into
-   * the panel (a stopped one says so in the pill: heldEnd), and nothing opens at the pointer once it closed.
+   * the dialogue still shows it. `lead`: a panel turn that handed off or a task asked in the panel, whose answer
+   * nobody hears otherwise (nothing is said while it works): when the chat run ends done, voice out says its spoken
+   * line (on and visible only, as for the filed line). At the desk the pointer's pill for the run shows the step it is
+   * on from this watch, and once the run settles the pill flies into the panel (a stopped one says so in the pill:
+   * heldEnd), and nothing opens at the pointer once it closed.
    */
   const announceFiled = (runId: string, opts: { pointer: boolean; lead?: boolean }) => {
     let settled = false;
@@ -734,7 +763,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
         if (!voiceRef.current || document.visibilityState !== "visible") return;
         void (async () => {
           const seen = traceOf(w);
-          const t = seen?.run?.summary ? seen : (await readTrace(runId)) ?? seen;
+          const t = await withSpoken(seen?.run?.summary ? seen : (await readTrace(runId)) ?? seen);
           if (t && voiceRef.current) void say(turnVoiceLine(t, "long", onAgentPage()));
         })();
         return;
@@ -742,13 +771,13 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
       if (status === "done" && opts.pointer) {
         void (async () => {
           const seen = traceOf(w);
-          const t = seen?.brief || seen?.run?.summary ? seen : (await readTrace(runId)) ?? seen;
+          const t = await withSpoken(seen?.brief || seen?.run?.summary ? seen : (await readTrace(runId)) ?? seen);
           // A done task with no prose of its own still stops saying it works.
           const line = (t ? dialogueLine(t) : null) ?? (onAgentPage() ? M.noWordsBelow : M.noWords);
           if (!shown) return;
           // Below the docked width the card says it; at the desk the pill has flown into the panel, where it is.
           const x = exRef.current;
-          if (x && showsTask()) setExchange((e) => (e && e.id === x.id ? { ...e, summary: line, answer: t?.run.summary ?? null, voice: t ? turnVoiceLine(t, "long", onAgentPage()) : null } : e));
+          if (x && showsTask()) setExchange((e) => (e && e.id === x.id ? { ...e, summary: line, answer: t?.run.summary ?? null, voice: t ? turnVoiceLine(t, "long", onAgentPage()) : null, voiceTrace: t } : e));
           if (t && voiceRef.current && document.visibilityState === "visible") void say(turnVoiceLine(t, "long", onAgentPage()));
         })();
         return;
@@ -860,13 +889,13 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
    * panel stays as the person has it (Nitish 2026-10-27): closed, or open and following the turn (the Agent page's feed
    * too). Once it settles the pill flies into the panel (announceFiled). Below the docked width the card says what it
    * works on, and its "Open in panel" opens the panel on it; the panel is scrolled to the task's turn, and focus moves
-   * into it only when it is already open as a modal overlay.
+   * into it only when it is already open as a modal overlay. Voice out says nothing while it works (Nitish 2026-10-27),
+   * only what it settled on.
    */
   const toPanel = (runId: string) => {
     const a = agentRef.current;
     if (deskNow()) { if (onAgentPage() || a.open) a.requestFocus(runId, false); }
     else a.requestFocus(runId, a.open && !onAgentPage() && window.innerWidth < DOCK_MIN_PX);
-    if (voiceRef.current) void say(taskLine());
     announceFiled(runId, { pointer: true });
   };
 
@@ -1161,7 +1190,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     const tier = isShowTier(res.show) ? res.show : null;
     const runThread = res.threadId || threadId;
     agentRef.current.addRun(runId, { task: res.lane === "task", source: "panel", threadId: runThread, label: q });
-    if (res.lane === "task") { if (voiceRef.current) void say(C.working); announceFiled(runId, { pointer: false }); return; }
+    if (res.lane === "task") { announceFiled(runId, { pointer: false, lead: true }); return; }
     followTurn(runId, { question: q, threadId: runThread, spoken: !!opts.spoken, tier, registry: built.registry, signal, gone });
   };
 
@@ -1197,8 +1226,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
       done = true;
       invalidate();
       if (t.run.terminalReason === "HANDED_OFF") {
-        // Asked by voice (or with voice on), the handoff says where its answer is, as the task lane and the cursor do.
-        if (voiceRef.current) void say(C.working);
+        // Nothing is said while the chat run works (Nitish, 2026-10-27): its answer is said once it is done (lead).
         void (async () => {
           let tr: AssistTrace | null = t;
           for (let i = 0; tr && !tr.handoff?.to && i < 6; i++) {
@@ -1216,7 +1244,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
       if (t.run.status !== "done" && t.run.status !== "waiting") return;
       const shape = shapeOf(t);
       agentRef.current.setShape(runId, shape);
-      if (voiceRef.current) void say(turnVoiceLine(t, shape));
+      if (voiceRef.current) void withSpoken(t).then((t) => { if (t && !gone()) void say(turnVoiceLine(t, shape)); });
       // Once the effects have played: if they closed the overlay, the answer is shown at the pointer (screen 9).
       void queue.current.then(() => { if (cleared && !gone()) shownAt = answerAtPointer({ question: q, threadId: runThread, spoken: x.spoken, runId, watch: w, tier, shape, notes: cardNotes }); });
     });
@@ -1837,8 +1865,16 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
   const answerNames = useMemo(() => recordNames(answerSteps ?? []), [answerSteps]);
   const copied = answerText ? answerCopyText(parseAnswer(answerText, answerNames).blocks) || summary : summary;
   // Voice out's own line for the turn (turnVoiceLine over its trace, or the notice's line), else the card's own words
-  // when it has none (a run with no prose, a choice, a task that ended without an answer).
-  const cardVoice = (view === "answer" && finalT ? turnVoiceLine(finalT, exchange?.shape ?? "short", agentPage) : exchange?.voice) || summary;
+  // when it has none (a choice, a task that ended without an answer); a run with no prose says only that it is done,
+  // never where its steps are.
+  const cardVoice = (view === "answer" && finalT ? turnVoiceLine(finalT, exchange?.shape ?? "short", agentPage) : exchange?.voice) || (summary === M.noWords || summary === M.noWordsBelow ? M.noWordsVoice : summary);
+  /** What Read aloud says: cardVoice, or, for an answer whose trace has no spoken words yet, the line with them. */
+  const cardLine = async (): Promise<string> => {
+    const t = view === "answer" ? finalT : exchange?.voiceTrace ?? null;
+    if (!t || !needsSpoken(t)) return cardVoice;
+    const heard = await withSpoken(t, true);
+    return (heard && turnVoiceLine(heard, view === "answer" ? exchange?.shape ?? "short" : "long", agentPage)) || cardVoice;
+  };
   /** Read aloud: this answer's voice line, through voice out whether or not Speak answers is on; pressed again, it stops. */
   const readAloud = () => {
     if (talkingRef.current) { quiet(); return; }
@@ -1850,7 +1886,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
       setVoice("idle"); setTail(""); setLevel(null); setFollowUntil((f) => (f === null ? f : "ended"));
     }
     primeVoice();
-    void say(cardVoice);
+    void cardLine().then((line) => say(line));
   };
   const replyThread = exchange?.threadId || undefined;
   const working = phase === "card" && (view === "working" || (view === "task" && !exchange?.summary) || (view === "held" && !heldNow));

@@ -181,6 +181,22 @@ describe("record ids in an answer (Nitish, 2026-10-27)", () => {
   });
 });
 
+describe("group labels and labelled items (Nitish, 2026-10-27)", () => {
+  it("a bold line on its own that heads a list is the list's group label, a block of its own, with or without a blank line", () => {
+    const p = parseAnswer("Two things need you today.\n**Waiting for you**\n- **Ruth Okoro's time off**: her request waits [res_1].\n- **Recent pay runs**: all on record [res_2].\n\n**On file:**\n\n- **Tax rates**: as filed [res_3].");
+    expect(p.blocks.map((b) => [b.kind, !!b.head])).toEqual([["p", false], ["p", true], ["ul", false], ["p", true], ["ul", false]]);
+    expect(flat(p)).toBe("Two things need you today.\n\n<b>Waiting for you</b>\n\n- <b>Ruth Okoro's time off</b>: her request waits [1].\n- <b>Recent pay runs</b>: all on record [2].\n\n<b>On file:</b>\n\n- <b>Tax rates</b>: as filed [3].");
+    // Each labelled item starts with its bold label, the span the answer view makes its source's link.
+    expect(p.blocks[2]!.items.map((spans) => spans[0])).toEqual([{ t: "b", s: "Ruth Okoro's time off" }, { t: "b", s: "Recent pay runs" }]);
+  });
+
+  it("a bold line that heads no list stays a line of its paragraph, and bold in prose is no group label", () => {
+    expect(parseAnswer("**Ruth Okoro** waits for you.\n**Lena Brooks** too.").blocks.map((b) => [b.kind, !!b.head])).toEqual([["p", false]]);
+    expect(parseAnswer("The intro.\n**Note**\nNothing else changed.").blocks.map((b) => [b.kind, !!b.head])).toEqual([["p", false]]);
+    expect(parseAnswer("**Waiting for you** are these:\n- one\n- two").blocks.map((b) => [b.kind, !!b.head])).toEqual([["p", false], ["ul", false]]);
+  });
+});
+
 describe("untrusted content as copy", async () => {
   const { instructionLines, taintText } = await import("../src/components/app/agent/untrusted");
   it("names where a run's untrusted content came from, never the row id", () => {

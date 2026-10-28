@@ -164,6 +164,84 @@ describe("citation chips", () => {
   });
 });
 
+// Bold labels are the links to sources (Nitish, 2026-10-27): the agent writes several items as bullets, each starting
+// with a bold label naming it; that label goes where the bullet's chip would, and the bullet shows no chip.
+describe("label links and the answer's reading", () => {
+  const REQUEST = { cite: "res_0007", nth: 0, label: "Ruth Okoro's time off", where: "Opens Time Off at this request", route: "/app/time-off?request=tor_0003", intent: "timeOff.openRequest", params: [{ name: "requestId", value: "tor_0003" }], outline: { kind: "record" as const, id: "tor_0003" } };
+  const RUNS = { cite: "res_0008", nth: 0, label: "3 pay runs", where: "Opens Payroll", route: "/app/payroll", intent: null, params: [], outline: null };
+  const LIST = "Here is what needs you:\n- **Ruth Okoro's request**: November 23 to 27 waits for a decision [res_0007].\n- **Recent pay runs**: all three are on record [res_0008].\n- **Tax rates**: the employer rates are the ones on file [res_0009].";
+  const links = (html: string) => [...html.matchAll(/<a [^>]*data-testid="agent-answer-label"[^>]*>/g)].map((m) => m[0]);
+
+  it("a labelled bullet's bold label is a real link to its source, with no chip, named for a screen reader by its words and where it goes", async () => {
+    const { AnswerView } = await import("../src/components/app/agent/answer-view");
+    const html = renderToStaticMarkup(<AnswerView text={LIST} runId="run_0001" sources={[REQUEST, RUNS]} />);
+    expect(html).not.toContain('data-testid="agent-answer-cite"');
+    const [ruth, runs, ...rest] = links(html);
+    expect(rest).toEqual([]);
+    expect(ruth).toContain('href="/app/time-off?request=tor_0003"');
+    expect(ruth).toContain('data-cite="res_0007"');
+    expect(ruth).toContain('aria-label="Ruth Okoro&#x27;s request. Opens Time Off at this request"');
+    expect(runs).toContain('href="/app/payroll"');
+    expect(html).toMatch(/<li><a [^>]*data-testid="agent-answer-label"[^>]*><strong class="font-semibold">Ruth Okoro&#x27;s request<\/strong><\/a>: November 23 to 27 waits for a decision\.<\/li>/);
+    // It reads as text: no chip colours, a quiet underline on hover and the focus ring from the keyboard.
+    expect(ruth).toMatch(/class="[^"]*\btext-inherit\b[^"]*\bno-underline\b[^"]*\bhover:underline\b[^"]*\bfocus-visible:ring-2\b/);
+    expect(ruth).not.toContain("bg-gray-a3");
+  });
+
+  it("an item of two sentences whose citation sits on the second: its label links to the source code built for the whole item", async () => {
+    // The live answer's shape (2026-10-27): each card's facts, then a sentence that cites the cards read. Code builds
+    // each item's source from its label (packages/agent sources.ts), one per item even when two in a row are the same.
+    const { AnswerView } = await import("../src/components/app/agent/answer-view");
+    const card = (nth: number, label: string, id: string) => ({ cite: "res_0003", nth, label, where: "Opens the Inbox at this card", route: `/app/inbox?proposal=${id}`, intent: "approval.card", params: [{ name: "proposalId", value: id }], outline: { kind: "anchor" as const, anchor: "inbox-proposal" } });
+    const text = "Two cards wait for you.\n- **CA EDD response**: due November 20. It needs a signed reply [res_0003].\n- **Ruth Okoro's time off**: November 23 to 27. It waits for a decision [res_0003].\n- **Still the CA EDD response**: its notice. It is the same card [res_0003].";
+    const html = renderToStaticMarkup(<AnswerView text={text} runId="run_0001" sources={[card(0, "CA EDD response", "prp_0015"), card(1, "Ruth Okoro's time off", "prp_0016"), card(2, "CA EDD response", "prp_0015")]} />);
+    const hrefs = links(html).map((a) => /href="([^"]+)"/.exec(a)![1]);
+    expect(hrefs).toEqual(["/app/inbox?proposal=prp_0015", "/app/inbox?proposal=prp_0016", "/app/inbox?proposal=prp_0015"]);
+    expect(html).not.toContain('data-testid="agent-answer-cite"');
+    expect(html).toMatch(/<li><a [^>]*data-testid="agent-answer-label"[^>]*><strong class="font-semibold">CA EDD response<\/strong><\/a>: due November 20\. It needs a signed reply\.<\/li>/);
+  });
+
+  it("a label with no source with a page stays plain bold, and its bullet has no chip", async () => {
+    const { AnswerView } = await import("../src/components/app/agent/answer-view");
+    const html = renderToStaticMarkup(<AnswerView text={LIST} runId="run_0001" sources={[REQUEST, RUNS]} />);
+    expect(html).toContain('<li><strong class="font-semibold">Tax rates</strong>: the employer rates are the ones on file.</li>');
+    // A source whose route does not validate in the browser is no link either.
+    const bad = renderToStaticMarkup(<AnswerView text={LIST} runId="run_0001" sources={[{ ...REQUEST, route: "/app/nowhere" }]} />);
+    expect(links(bad)).toEqual([]);
+    expect(bad).toContain('<strong class="font-semibold">Ruth Okoro&#x27;s request</strong>');
+  });
+
+  it("a line that is not one labelled item keeps one chip at most, for its first source", async () => {
+    const { AnswerView } = await import("../src/components/app/agent/answer-view");
+    const both = { ...RUNS, nth: 0 };
+    const one = renderToStaticMarkup(<AnswerView text="Ruth's request and the recent pay runs need you [res_0007] [res_0008]." runId="run_0001" sources={[REQUEST, both]} />);
+    expect(one.match(/data-testid="agent-answer-cite"/g)).toHaveLength(1);
+    expect(one).toContain('href="/app/time-off?request=tor_0003"');
+    expect(one).not.toContain('href="/app/payroll"');
+    // A bullet with no bold label at its start keeps its chip, and bold later in it is plain.
+    const bullet = renderToStaticMarkup(<AnswerView text={"Waiting:\n- Ruth's request is **pending** [res_0007].\n- The runs are on record [res_0008]."} runId="run_0001" sources={[REQUEST, RUNS]} />);
+    expect(bullet.match(/data-testid="agent-answer-cite"/g)).toHaveLength(2);
+    expect(links(bullet)).toEqual([]);
+    // Each line of a paragraph keeps its own one chip.
+    const lines = renderToStaticMarkup(<AnswerView text={"Ruth's request waits [res_0007].\nThe runs are on record [res_0008]."} runId="run_0001" sources={[REQUEST, RUNS]} />);
+    expect(lines.match(/data-testid="agent-answer-cite"/g)).toHaveLength(2);
+  });
+
+  it("prose and list items read at a line height of 1.5 with 0.75em between them, in a column near 68 characters, in the panel and on the Agent page", async () => {
+    const { AnswerView } = await import("../src/components/app/agent/answer-view");
+    for (const reading of [false, true]) {
+      const html = renderToStaticMarkup(<AnswerView text={"Two things need you.\n**Waiting for you**\n- one\n- two"} runId="run_0001" reading={reading} />);
+      const root = /^<div class="([^"]+)"/.exec(html)![1]!.split(" ");
+      expect(root).toEqual(expect.arrayContaining(["leading-[1.5]", "gap-[0.75em]", "*:max-w-[68ch]", reading ? "text-[15px]" : "text-2"]));
+      expect(html).toContain('<ul class="flex list-disc flex-col gap-[0.75em] pl-5">');
+      // The group label (a bold line that heads a list) has a little more room above it.
+      expect(html).toContain('<p data-answer-head="" class="whitespace-pre-wrap mt-[0.5em]"><strong class="font-semibold">Waiting for you</strong></p>');
+    }
+    // A group label that opens the answer has nothing above it to keep apart from.
+    expect(renderToStaticMarkup(<AnswerView text={"**Waiting for you**\n- one"} runId="run_0001" />)).toContain('<p data-answer-head="" class="whitespace-pre-wrap">');
+  });
+});
+
 describe("the turn's parts", () => {
   it("the question: a heading in a soft grey bubble; asked at the cursor, the red-orange arrow names the page", async () => {
     const { QuestionBubble } = await import("../src/components/app/agent/turn");

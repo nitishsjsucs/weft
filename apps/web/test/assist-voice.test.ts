@@ -186,16 +186,29 @@ describe("listen (live recognition, mocked)", () => {
 });
 
 describe("voice out", () => {
-  const env = (over: Partial<VoiceOutEnv>): VoiceOutEnv => ({ webgpu: true, shaderF16: true, jspi: true, voiceFile: true, hosted: true, localVoice: true, failed: new Set(), ...over });
-  it("tries the in-browser voice, then Aura-2 on the hosted app, then the device's own voice", () => {
-    expect(voiceOutChain(env({}))).toEqual(["chatterbox", "aura", "browser"]);
-    expect(voiceOutChain(env({ webgpu: false }))).toEqual(["aura", "browser"]);
+  const env = (over: Partial<VoiceOutEnv>): VoiceOutEnv => ({ webgpu: true, shaderF16: true, jspi: true, voiceFile: true, modelCached: true, hosted: true, localVoice: true, failed: new Set(), ...over });
+  it("tries the server voice first, then the in-browser voice from its cache, then the device's own voice", () => {
+    expect(voiceOutChain(env({}))).toEqual(["server", "chatterbox", "browser"]);
+    // While the server voice works, the in-browser voice never starts its 396 MB download just to speak.
+    expect(voiceOutChain(env({ modelCached: false }))).toEqual(["server", "browser"]);
+    // On the local app the server voice is there when health says the API speaks.
+    expect(voiceOutChain(env({ hosted: false, serverSpeech: true }))).toEqual(["server", "chatterbox", "browser"]);
+    expect(voiceOutChain(env({ hosted: false, serverSpeech: true, modelCached: false }))).toEqual(["server", "browser"]);
+    // Without a server voice the in-browser voice comes first and may download, as before.
+    expect(voiceOutChain(env({ hosted: false, modelCached: false }))).toEqual(["chatterbox", "browser"]);
+    expect(voiceOutChain(env({ hosted: false, serverSpeech: false, modelCached: false }))).toEqual(["chatterbox", "browser"]);
+    // A deployment with a server voice that refused (for the session, or until the day's caps refill) falls to the
+    // device's own voice: the in-browser one still speaks only from its cache, and never downloads.
+    expect(voiceOutChain(env({ failed: new Set(["server"]), modelCached: false }))).toEqual(["browser"]);
+    expect(voiceOutChain(env({ hosted: false, serverSpeech: true, failed: new Set(["server"]), modelCached: false }))).toEqual(["browser"]);
+    expect(voiceOutChain(env({ failed: new Set(["server"]) }))).toEqual(["chatterbox", "browser"]);
+    expect(voiceOutChain(env({ webgpu: false }))).toEqual(["server", "browser"]);
     // The language model's key and value cache is float16: an adapter without shader-f16 cannot run it.
-    expect(voiceOutChain(env({ shaderF16: false }))).toEqual(["aura", "browser"]);
-    expect(voiceOutChain(env({ voiceFile: false }))).toEqual(["aura", "browser"]);
+    expect(voiceOutChain(env({ shaderF16: false }))).toEqual(["server", "browser"]);
+    expect(voiceOutChain(env({ voiceFile: false }))).toEqual(["server", "browser"]);
     expect(voiceOutChain(env({ hosted: false, webgpu: false }))).toEqual(["browser"]);
-    expect(voiceOutChain(env({ failed: new Set(["chatterbox"]) }))).toEqual(["aura", "browser"]);
-    expect(voiceOutChain(env({ failed: new Set(["chatterbox", "aura"]) }))).toEqual(["browser"]);
+    expect(voiceOutChain(env({ failed: new Set(["chatterbox"]) }))).toEqual(["server", "browser"]);
+    expect(voiceOutChain(env({ failed: new Set(["chatterbox", "server"]) }))).toEqual(["browser"]);
     expect(voiceOutChain(env({ webgpu: false, hosted: false, localVoice: false }))).toEqual([]);
   });
   it("picks a voice the device provides, never a network one", () => {

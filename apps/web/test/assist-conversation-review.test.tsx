@@ -149,11 +149,11 @@ describe("a panel question in flight through a Viewing as switch", () => {
 });
 
 describe("a spoken panel question that hands off", () => {
-  it("says it is working on it in the panel, and the lead sentence once the chat run is done", () => {
+  it("says nothing while the chat run works (Nitish, 2026-10-27), and its spoken line once it is done", () => {
     const assistant = srcOf("assist/assistant.tsx");
     const askPanel = between(assistant, "const askPanel = async", "const answerAtPointer = ");
     const loop = between(askPanel, 'if (t.run.terminalReason === "HANDED_OFF")', "rememberChips(t, runThread);");
-    expect(loop).toContain("if (voiceRef.current) void say(C.working);");
+    expect(loop).not.toContain("void say(");
     expect(loop).toContain("announceFiled(tr.handoff.to, { pointer: false, lead: true });");
     const filed = between(assistant, "const announceFiled = ", "const toPanel = ");
     expect(filed).toMatch(/if \(status === "done" && opts\.lead\) \{\s*if \(!voiceRef\.current \|\| document\.visibilityState !== "visible"\) return;/);

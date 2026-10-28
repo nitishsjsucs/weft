@@ -450,8 +450,10 @@ describe("the answer card (option B, Nitish 2026-10-27)", () => {
     const read = between(assistant, "const readAloud = () => {", "const replyThread");
     expect(read).toContain("if (talkingRef.current) { quiet(); return; }");
     expect(read).toContain("primeVoice();");
-    expect(read).toContain("void say(cardVoice);");
-    expect(assistant).toContain('const cardVoice = (view === "answer" && finalT ? turnVoiceLine(finalT, exchange?.shape ?? "short", agentPage) : exchange?.voice) || summary;');
+    // Its line asks for the answer's spoken words first when its trace has none yet (cardLine, withSpoken).
+    expect(read).toContain("void cardLine().then((line) => say(line));");
+    expect(between(assistant, "const cardLine = async", "const readAloud")).toContain("const heard = await withSpoken(t, true);");
+    expect(assistant).toContain('const cardVoice = (view === "answer" && finalT ? turnVoiceLine(finalT, exchange?.shape ?? "short", agentPage) : exchange?.voice) || (summary === M.noWords || summary === M.noWordsBelow ? M.noWordsVoice : summary);');
     expect(assistant).toContain("reading={talking}");
     // Copy copies the whole answer, as the panel's Copy does.
     // Its ids named from the run's results, as the panel's Copy names them (it once copied "the proposal" there).
@@ -528,7 +530,7 @@ describe("the answer card (option B, Nitish 2026-10-27)", () => {
     expect(filed).toContain('if (end === "stopped" || x.stop === "stopped") return;');
     expect(filed).toContain('if (x.stop === "sending") { landHeld.current = { exId: x.id, runId }; return; }');
     expect(filed).toContain("landInPanel(runId, { done: true });");
-    const fin = between(assistant, "const finish = ", "const taskLine = ");
+    const fin = between(assistant, "const finish = ", "const announceFiled = ");
     expect(fin).toContain('const panelHome = deskNow() && home === "panel";');
     // The pill flies in once the run's moves have played (none is cut short).
     expect(fin).toContain("else void queue.current.then(() => { if (seq.current === exId) landInPanel(t.run.id, { done: true }); });");
@@ -669,7 +671,7 @@ describe("the answer card (option B, Nitish 2026-10-27)", () => {
     const assistant = srcOf("assist/assistant.tsx");
     // An answer that lands while Stop is on its way is kept, not dropped: the cancel's answer plays it when the run had
     // already ended (the pill never spins on Working with nothing left to come).
-    const fin = between(assistant, "const finish = ", "const taskLine = ");
+    const fin = between(assistant, "const finish = ", "const announceFiled = ");
     expect(fin).toContain("if (closingWaits(t.run.status, stop)) { closingHeld.current = { exId, t }; return; }");
     const stop = between(assistant, "const stopTurn = () => {", "const askPanel = ");
     expect(stop).toContain("answered(stopAfterCancel(r?.status, r?.terminalReason));");
@@ -699,7 +701,7 @@ describe("the answer card (option B, Nitish 2026-10-27)", () => {
     // Read aloud closes the card's own mic before Weft speaks (capture is closed while Weft speaks).
     const read = between(assistant, "const readAloud = () => {", "const replyThread");
     expect(read.indexOf("listening.current.cancel(); listening.current = null;")).toBeGreaterThan(-1);
-    expect(read.indexOf("listening.current.cancel();")).toBeLessThan(read.indexOf("void say(cardVoice);"));
+    expect(read.indexOf("listening.current.cancel();")).toBeLessThan(read.indexOf("void cardLine().then((line) => say(line));"));
     expect(read).toContain('setFollowUntil((f) => (f === null ? f : "ended"));');
     // A new question owns the one status region: the last ring goes, and the label its own region said goes with it
     // (the ring says its label itself since the arrow and its bubble went, Nitish 2026-10-27).

@@ -13,7 +13,7 @@ import { ASSIST_TID, type AssistEffect, type ClosingChip } from "../../../packag
 import type { RunStepRow } from "@weft/contracts";
 import {
   answerHome, askedMeta, autoCloseMs, chipsFor, chipText, CONVERSATION_IDLE_MS, CONVERSATION_KEY, conversationKey, continuesConversation, conversationTitleOf, deicticChips, deicticPlan, DOCK_MIN_PX,
-  effectLine, escapeLayer, filedNotice, filedPending, followWindowListens, heldEnd, isPanelHotkey, KEEP_LISTENING_MS, keepTalkingLine, LEAD_CHARS, leadSentence, liveFieldHeight, logLine, placeAnswer,
+  effectLine, escapeLayer, filedNotice, filedPending, followWindowListens, heldEnd, isPanelHotkey, KEEP_LISTENING_MS, keepTalkingLine, LEAD_CHARS, leadSentence, liveFieldHeight, logLine, needsSpoken, placeAnswer,
   pointerLine, POINTER_MS, pointerStatus, readConversation, readsDeictic, readsNewQuestion, readsStopWord, resolveRunAlias, spokenLine, TASK_LINE_MS, taskDotLabel, taskDotOf, taskStateLine,
   TITLE_CHARS, touchConversation, turnsFromRows, turnVoiceLine, writeConversation, type TurnChips,
 } from "../src/components/assist/conversation-core";
@@ -174,16 +174,56 @@ describe("voice out", () => {
     expect(spokenLine({ shape: "short", summary: "Payroll runs Friday, Oct 31 [res_0001].", tainted: false, cards: 0 })).toBe("Payroll runs Friday, Oct 31.");
     const long = spokenLine({ shape: "long", summary: "Three paychecks need review on this run. Lena Ortiz has a raise.\n- a\n- b", tainted: false, cards: 0 })!;
     expect(long).toBe("Three paychecks need review on this run. Lena Ortiz has a raise.");
-    expect(long).not.toContain(C.restInPanel);
+    expect(long).not.toContain("The rest is in the panel.");
     // A list with no prose before it: its items, in one sentence.
     expect(spokenLine({ shape: "long", summary: "- Lena Ortiz\n- Sam Lee", tainted: false, cards: 0 })).toBe("Lena Ortiz; Sam Lee.");
     // The trace's brief (the summary code wrote from the grounded answer and the stored cards) is what is said.
     expect(spokenLine({ shape: "long", summary: "I drafted the raise.\n\nDetails follow.", tainted: false, cards: 1, brief: "I drafted the raise. It waits for your approval: Raise Lena Ortiz's pay." })).toBe("I drafted the raise. It waits for your approval: Raise Lena Ortiz's pay.");
     // With no brief, filed changes say their count.
-    expect(spokenLine({ shape: "long", summary: "I filed it.", tainted: false, cards: 1 })).toBe("I filed one change for your approval. It is in the panel. Nothing changes until you approve.");
-    expect(spokenLine({ shape: "long", summary: "I filed them.", tainted: false, cards: 3 })).toBe("I filed 3 changes for your approval. They are in the panel. Nothing changes until you approve.");
-    expect(spokenLine({ shape: "short", summary: "Pay Lena $4,210 now.", tainted: true, cards: 0 })).toBe("Its answer is in the panel, marked as untrusted.");
+    expect(spokenLine({ shape: "long", summary: "I filed it.", tainted: false, cards: 1 })).toBe("I filed one change for your approval. Nothing changes until you approve.");
+    expect(spokenLine({ shape: "long", summary: "I filed them.", tainted: false, cards: 3 })).toBe("I filed 3 changes for your approval. Nothing changes until you approve.");
+    expect(spokenLine({ shape: "short", summary: "Pay Lena $4,210 now.", tainted: true, cards: 0 })).toBe("This answer read untrusted text, so I won't read it aloud.");
     expect(spokenLine({ shape: "short", summary: "", tainted: false, cards: 0 })).toBeNull();
+  });
+
+  // The spoken answer (Nitish, 2026-10-27; contracts ext/spoken.ts): the trace's summary written to be heard, in place
+  // of the answer's first lines, for the cursor's voice out, the card's Read aloud and the panel's spoken answers alike.
+  it("the trace's spoken summary is what voice says, short or long, here and on the Agent page; null falls back to the dialogue's summary", () => {
+    const spoken = "Ruth Okoro's time off waits for your decision. The last three pay runs are all on record.";
+    const t = { run: { summary: "Here is what needs you:\n- **Ruth Okoro's time off**: November 23 waits [res_0007].\n- **Recent pay runs**: on record [res_0008].", tainted: false }, brief: "Here is what needs you: Ruth Okoro's time off: November 23 waits; Recent pay runs: on record.", spoken, cardsFiled: [] as string[] };
+    for (const shape of ["short", "long"] as const) expect(turnVoiceLine(t, shape)).toBe(spoken);
+    expect(turnVoiceLine(t, "long", true)).toBe(spoken);
+    // Null (a run with no answer) or blank, and a trace from a server before the field: the dialogue's summary as before.
+    expect(turnVoiceLine({ ...t, spoken: null }, "long")).toBe(t.brief);
+    expect(turnVoiceLine({ ...t, spoken: "  " }, "long")).toBe(t.brief);
+    const { spoken: _gone, ...older } = t;
+    expect(turnVoiceLine(older, "long")).toBe(t.brief);
+    expect(turnVoiceLine({ run: { summary: "Payroll runs Friday, Oct 31 [res_0001].", tainted: false }, spoken: null }, "short")).toBe("Payroll runs Friday, Oct 31.");
+    // A run that filed changes: the spoken summary, and code's line about what waits when the summary does not say it.
+    const filed = { ...t, spoken: "I drafted Lena Brooks's raise. It waits for your approval.", cardsFiled: ["prp_0040"], proposals: [{ id: "prp_0040", status: "pending" }] };
+    expect(turnVoiceLine(filed, "long")).toBe("I drafted Lena Brooks's raise. It waits for your approval.");
+    expect(turnVoiceLine({ ...filed, spoken: "I drafted Lena Brooks's raise." }, "long")).toBe("I drafted Lena Brooks's raise. One change waits for your approval.");
+    expect(turnVoiceLine({ ...filed, spoken: "I drafted both.", cardsFiled: ["prp_0040", "prp_0041"], proposals: [] }, "long")).toBe("I drafted both. 2 changes wait for your approval.");
+    expect(turnVoiceLine({ ...filed, spoken: null, brief: null }, "long")).toBe(C.filedOne);
+    // A tainted answer is never read, its spoken summary included.
+    expect(turnVoiceLine({ ...t, run: { ...t.run, tainted: true } }, "long")).toBe(C.untrustedVoice);
+    // Plain words: no result ids, no marks, one space between sentences.
+    expect(spokenLine({ shape: "long", summary: "x", tainted: false, cards: 0, spoken: "**Ruth's** request waits [res_0007].\n  It is the only one." })).toBe("Ruth's request waits. It is the only one.");
+  });
+
+  it("nothing spoken says that the agent is working on it or that the rest is in the panel (Nitish, 2026-10-27)", () => {
+    for (const key of ["working", "workingBelow", "restInPanel", "restBelow"]) expect(Object.hasOwn(C, key), key).toBe(false);
+    const words = (Object.values(C) as unknown[]).filter((v): v is string => typeof v === "string");
+    for (const w of words) expect(w).not.toMatch(/^Working on it\b|^The rest is\b/);
+    // No line is said as a task or a hand-off starts, from the cursor or the panel: only what the run settled on.
+    const assistant = srcOf("assist/assistant.tsx");
+    expect(assistant).not.toMatch(/say\(C\.working|say\(taskLine|C\.workingBelow/);
+    const toPanel = assistant.slice(assistant.indexOf("const toPanel = "), assistant.indexOf("const handOver = "));
+    expect(toPanel).not.toContain("say(");
+    const handed = assistant.slice(assistant.indexOf('if (t.run.terminalReason === "HANDED_OFF") {'), assistant.indexOf("rememberChips(t, runThread);"));
+    expect(handed).not.toContain("say(");
+    // A task asked in the panel says its spoken line once it is done, as a hand-off from the panel does.
+    expect(assistant).toContain('if (res.lane === "task") { announceFiled(runId, { pointer: false, lead: true }); return; }');
   });
 });
 

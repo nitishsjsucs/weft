@@ -1,10 +1,16 @@
 // Spoken answers through the browser's own speech, mocked (the only engine on the local app where the in-browser voice
-// cannot run): the first answer waits for a voice list that has not loaded yet instead of saying spoken answers are
-// unavailable, and one failed utterance stays that answer's, so the next answer speaks.
+// cannot run and the API does not speak): the first answer waits for a voice list that has not loaded yet instead of
+// saying spoken answers are unavailable, and one failed utterance stays that answer's, so the next answer speaks.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/hosted/flags", () => ({ HOSTED: false }));
-vi.mock("@/lib/api/client", () => ({ apiFetch: () => { throw new Error("no hosted speak route on the local app"); } }));
+// Health says the API does not speak (the scripted provider), so the speak route is never asked.
+vi.mock("@/lib/api/client", () => ({
+  apiFetch: async (path: string) => {
+    if (path === "/api/v1/health") return new Response(JSON.stringify({ ok: true, speech: false }), { headers: { "content-type": "application/json" } });
+    throw new Error("the speak route is not asked when health says the API does not speak");
+  },
+}));
 
 import { primeVoice, speak } from "../src/components/assist/voice-out";
 
