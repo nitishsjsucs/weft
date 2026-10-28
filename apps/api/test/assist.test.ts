@@ -20,7 +20,8 @@ const fc = (name: string, args: unknown) => ({ type: "function_call" as const, n
 const show = (x: Record<string, unknown>) => ({ intent: null, params: null, target: null, action: null, label: null, ...x });
 // Inline scripts beside the repo's scenarios/ (they win over files of the same name).
 const INLINE: Record<string, Script> = {
-  assist_zz_other_tool: { match: "^zz registrations", agents: { main: [{ output: [fc("tax__list_registrations", {})] }] } },
+  // A model step that calls a read the assist run lacks (a question about rates, so the resolver leaves it to the model).
+  assist_zz_other_tool: { match: "^zz rates", agents: { main: [{ output: [fc("tax__list_registrations", {})] }] } },
   assist_zz_walk_figures: { match: "^zz, walk me through figures", agents: { main: Array.from({ length: 3 }, () => ({
     output: [fc("ui__steps", { steps: [{ route: "/app/payroll/pay_2026_10_30", target: "#payroll-needs-review", label: "Needs review", text: "17 paychecks need review, $12,345.67 in all. " }] })],
   })) } },
@@ -294,6 +295,22 @@ describe("the handoff to the full agent", () => {
     for (const c of chat.closing!.chips) expect(c).toMatchObject({ intent: "payroll.open", route: expect.stringMatching(/^\/app\/payroll\/pay_/) });
   });
 
+  it("a question on a page whose data the cursor cannot list is handed off by code, and the task reads that page's data", async () => {
+    // Audit 2026-10-28: asked on IT, the cursor had no read of devices and the full agent had none either.
+    const t = await ask("Which ones are still unassigned?", assist("/app/it"));
+    expect(t.run).toMatchObject({ model: "resolver", costUsdMicros: 0 });
+    expect(t.handoff).toMatchObject({ reason: "analysis", forced: true });
+    const chat = await handedTo(t);
+    const frozen = JSON.parse((await weft.db.all<{ allowlist_json: string }>(sql`SELECT allowlist_json FROM exec_runs WHERE id = ${chat.run.id}`))[0]!.allowlist_json) as string[];
+    expect(frozen).toEqual(expect.arrayContaining(["it.list_devices", "it.list_accounts"]));
+    expect(frozen).not.toContain("comms.post_update");
+    expect(frozen.filter((n) => n !== "tasks.brief" && n !== "proposals.get").length).toBeLessThanOrEqual(16);
+    // Who is out, asked on Home: the words route the team calendar in.
+    const out = await handedTo(await ask("Who is out today?", assist("/app")));
+    const outList = JSON.parse((await weft.db.all<{ allowlist_json: string }>(sql`SELECT allowlist_json FROM exec_runs WHERE id = ${out.run.id}`))[0]!.allowlist_json) as string[];
+    expect(outList).toContain("time_off.team_calendar");
+  });
+
   it("an assist run at its step cap with reads still pending continues as a chat run on its own", async () => {
     const t = await ask("Read every run and tell me everything", assist("/app/payroll"));
     expect(t.run.stepsUsed).toBe(4);
@@ -321,7 +338,7 @@ describe("the handoff to the full agent", () => {
   });
 
   it("a tool the assist run does not have hands the request to the full agent by code", async () => {
-    const t = await ask("zz registrations for California", assist("/app/compliance"));
+    const t = await ask("zz rates for California", assist("/app/compliance?tab=rates"));
     expect(t.handoff).toMatchObject({ reason: "multi_part", forced: true });
     expect(calls(t)).toHaveLength(0);
     const chat = await handedTo(t);

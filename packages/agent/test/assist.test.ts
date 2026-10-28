@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SimClock, ToolOutcome } from "@weft/contracts";
 import { agentRuns as agentRunsTable, closeDb, migrate, openDb, runSteps as runStepsTable, type Db } from "@weft/db";
-import { ASSIST_COPY, ASSIST_TIER_TOOLS, ASSIST_TOOLS, EMPTY_CURSOR, type AssistInput, type ScreenItem, type ShowTier } from "../../contracts/src/ext/assist";
+import { ASSIST_COPY, ASSIST_TIER_TOOLS, ASSIST_TOOLS, EMPTY_CURSOR, type AssistCursor, type AssistInput, type ScreenItem, type ShowTier } from "../../contracts/src/ext/assist";
 import { approxTokens, ASSIST_BUDGET_TOKENS, assistPack, assistUntrustedSource, createAgentRuntime, earlierConversationBlock, createSpendLedger, frozenPrompt, readsAsChange, readsAsOverview, resolveAssist as resolveAssistAt, scriptedProvider, type ChatContextSource, type Script, type WeftAgentRuntime } from "../src/index";
 import { check, runEvidence } from "@weft/grounding";
 import { EMPTY_ANSWER_NOTICE, presentationText, SAY_HELD, SAY_NOT_SHOWN } from "../src/loop";
@@ -735,6 +735,20 @@ describe("assist runs", () => {
     await rt.idle();
   });
 
+  it("a question its reads cannot list is handed off by the resolver with no model step, and the handoff names the page it was asked on", async () => {
+    const got: { question: string; route: string | null | undefined; forced: boolean | undefined }[] = [];
+    const source: ChatContextSource = {
+      chat: async () => ({ actingFor: "Vic Akisole (usr_dana)", grants: {}, companySummary: "x", openLoops: [] }),
+      handoff: async (i) => { got.push({ question: i.question, route: i.route, forced: i.forced }); return "run_9999"; },
+    };
+    const rt = runtime(executor(), SCRIPTS, source);
+    const { row, steps } = await ask(rt, "Which ones are still unassigned?", input({ route: "/app/it" }), "none");
+    expect(row).toMatchObject({ status: "done", terminalReason: "HANDED_OFF", model: "resolver", costUsdMicros: 0 });
+    expect(handoffOf(steps)).toMatchObject({ to: "run_9999", reason: "analysis" });
+    expect(got).toEqual([{ question: "Which ones are still unassigned?", route: "/app/it", forced: true }]);
+    await rt.idle();
+  });
+
   it("a tool the assist run does not have hands the request off by code, without running it", async () => {
     const { source } = handoffSource();
     const rt = runtime(executor(), SCRIPTS, source);
@@ -755,7 +769,8 @@ describe("assist runs", () => {
     ref.rt = rt;
     const h = handle();
     ref.runId = h.runId;
-    await rt.startChat(h, { text: "list the tax registrations", recipe: "assist", pageContext: null, assist: input() });
+    // Under the show tier, as ask() sends it: a registrations question asked with show none is the resolver's to hand off, before any model step.
+    await rt.startChat(h, { text: "list the tax registrations", recipe: "assist", pageContext: null, assist: input(), show: "show" });
     const row = await rt.settled(h.runId);
     expect(row).toMatchObject({ status: "cancelled", terminalReason: "CANCELLED" });
     expect(asked).toEqual([]);
@@ -885,6 +900,58 @@ describe("an overview of an area goes to the full agent", () => {
       "Explain this to me",
       "What's waiting?",
     ]) expect(readsAsOverview(q), q).toBe(false);
+  });
+
+  it("on Home or the Inbox an overview needs no area word: those pages gather them all", () => {
+    for (const q of ["What needs my attention today?", "What's waiting for me?", "Is there anything I should look at?", "What's due this week?"]) {
+      for (const route of ["/app", "/app/inbox", "/app/inbox?tab=pending"]) expect(readsAsOverview(q, route), `${q} ${route}`).toBe(true);
+      expect(readsAsOverview(q, "/app/people/wrk_0026"), q).toBe(false);
+      expect(readsAsOverview(q), q).toBe(false);
+    }
+    expect(readsAsOverview("What is the due date of the EDD notice?", "/app")).toBe(false);
+  });
+});
+
+describe("a question the assist reads cannot answer goes to the full agent", () => {
+  const at = (route: string, cursor = EMPTY_CURSOR) => input({ route }, cursor);
+  const handedOff = (q: string, i: AssistInput) => resolveAssistAt(q, i, { show: "none" });
+  it("hands off the audit's questions, asked on Home: data no assist read lists", () => {
+    // Audit 2026-10-28: each of these stayed with the assist model, which can read none of it.
+    for (const q of [
+      "What needs my attention today?", "What's waiting for me?", "Who is out today?", "Which laptops are still unassigned?", "Who hasn't elected benefits yet?",
+      "What's overdue on the compliance calendar?", "Which offers are still open?", "Are there any open sync conflicts?", "What is pending in IT?",
+      "What's pending in the inbox?", "Is there anything important in benefits?", "What is waiting in hiring?",
+      "Which registrations are still pending?", "Is the Q3 941 filed?", "Who can approve payroll?", "Which offboarding cases are open?", "What is Ruth Okoro's vacation balance?",
+    ]) {
+      expect(handedOff(q, at("/app")), q).toMatchObject({ via: "handoff", calls: [{ name: "ui__handoff", args: { reason: "analysis", task: q } }] });
+    }
+  });
+
+  it("hands off an ordinary data question on a page whose data the assist reads cannot list", () => {
+    for (const [q, route] of [
+      ["Which ones are still unassigned?", "/app/it"], ["Who approved Ruth's request?", "/app/time-off"], ["How many are waiting?", "/app/expenses"],
+      ["Who hasn't finished yet?", "/app/compliance?tab=training"], ["Which ones are pending?", "/app/compliance"], ["What failed last night?", "/app/routines"],
+      ["Which are still open?", "/app/hiring"], ["Anything stuck?", "/app/integrations"], ["What's the total this month?", "/app/contractors"],
+    ] as const) expect(handedOff(q, at(route)), `${q} ${route}`).toMatchObject({ via: "handoff", id: "beyond" });
+  });
+
+  it("keeps what the assist lane answers: a person's details, a pay run, a tax rate or notice, a decision, the page itself, a record under the pointer", () => {
+    const tor: AssistCursor = { ...EMPTY_CURSOR, under: { entity: "tor_0003", kind: "time_off_request", label: "Ruth Okoro's vacation" } };
+    for (const [q, i] of [
+      ["What is Priya Raman's current salary?", at("/app/people/wrk_0003")], ["What is Lena Brooks's title?", at("/app")], ["Who is Lena's manager?", at("/app/time-off")],
+      ["How many paychecks need review?", at("/app")], ["Why is Lena flagged?", at("/app/payroll/pay_2026_10_30")], ["Which day is the approval deadline on the draft pay run?", at("/app")],
+      ["When is the next payday?", at("/app/expenses")], ["What's the CA SUI rate?", at("/app/compliance?tab=rates")], ["What's the Texas SUI rate?", at("/app")],
+      ["Which notices are open?", at("/app/compliance?tab=notices")], ["Who approved the last payroll?", at("/app")], ["Is Imani's offboarding done?", at("/app")],
+      ["Approve Ruth's time off", at("/app")], ["Approve everything in my Inbox", at("/app/inbox")], ["Approve this", at("/app/inbox", tor)],
+      ["Explain this to me.", at("/app/inbox", tor)], ["Is this request approved?", at("/app/time-off", tor)], ["What is this page for?", at("/app/benefits")],
+      ["What does accrued locked mean?", at("/app/time-off")], ["Thanks!", at("/app/expenses")], ["What is going on?", at("/app")],
+    ] as const) expect(handedOff(q, i), q).toBeNull();
+    // A request to be shown moves the page: the assist's own job.
+    expect(resolveAssistAt("Show me the laptops", at("/app"), { show: "show" })).toBeNull();
+    // "this" on a record no read covers (a device) is handed off: the full agent reads the page's own list.
+    expect(handedOff("Explain this", at("/app/it", { ...EMPTY_CURSOR, under: { entity: "dev_0050", kind: "device", label: "MacBook" } }))).toMatchObject({ via: "handoff", id: "beyond" });
+    // "it" is everyday English; "IT" in capitals names the page.
+    expect(handedOff("Is it done?", at("/app"))).toBeNull();
   });
 });
 
