@@ -20,6 +20,12 @@ export const DIRECTORY_FIELDS = ["name", "title", "department", "work_state", "m
 /** The private fields a narrowed read leaves out for a worker outside the viewer's reports. */
 export const WITHHELD_FIELDS = ["pay", "bank account", "W-4", "benefits elections", "ID numbers"] as const;
 
+/**
+ * What a directory row leaves out about a worker outside the viewer's reports: the employment facts as well as the
+ * private fields. One rule for people.search (withheld_for_others) and GET /v1/workers (those fields null).
+ */
+export const DIRECTORY_WITHHELD = ["status", "start date", "end date", "employee number", ...WITHHELD_FIELDS] as const;
+
 export interface ReadScope {
   viewerId: string;
   display: string;
@@ -82,6 +88,15 @@ export function inScope(scope: ReadScope | null, workerId: string | null | undef
   if (!scope) return true;
   if (!workerId) return false;
   return workerId === scope.selfWorkerId || scope.reports.has(workerId);
+}
+
+/**
+ * True when a narrowed viewer's directory lists this worker: their own record and reports always, anyone else while
+ * they still work here (someone outside their reports who has left is not in it). people.search and GET /v1/workers
+ * list by this rule, so the People screen and the agent name the same people.
+ */
+export function inDirectory(scope: ReadScope | null, w: { id: string; status: string }): boolean {
+  return inScope(scope, w.id) || w.status !== "inactive";
 }
 
 /** True when the viewer holds view (or better) on a domain. */

@@ -109,6 +109,38 @@ describe("offers", () => {
   });
 });
 
+describe("the People list", () => {
+  it("one directory rule with people.search: outside her reports no status, dates or employee number, nobody who has left, and a status filter covers only her reports", async () => {
+    type W = { id: string; status: string | null; startDate: string | null; endDate: string | null; employeeNumber: string | null; ssnMasked: string | null };
+    const every = rowsOf<W>(await json("usr_dana", "/v1/workers?limit=100"));
+    const hers = rowsOf<W>(await json(IMANI, "/v1/workers?limit=100"));
+    expect(every.filter((w) => w.status === "inactive" && !mine.has(w.id)).length, "people outside her chain who have left").toBeGreaterThan(0);
+    expect(hers.map((w) => w.id)).toEqual(every.filter((w) => mine.has(w.id) || w.status !== "inactive").map((w) => w.id));
+    for (const w of hers) {
+      if (mine.has(w.id)) expect(w.status, w.id).not.toBeNull();
+      else expect([w.status, w.startDate, w.endDate, w.employeeNumber, w.ssnMasked], w.id).toEqual([null, null, null, null, null]);
+    }
+    const session = { principalId: IMANI, companyId: "cmp_larkspur", via: "ui", keyScope: null } as HumanSession;
+    const search = data<{ total: number; workers: { id: string; directory_only?: boolean }[]; access: { withheld_for_others: string[] } }>(await weft.executor.human.exec(session, "people.search", { limit: 50 }));
+    expect(search.total).toBe(hers.length);
+    expect(search.access.withheld_for_others).toEqual(expect.arrayContaining(["status", "start date", "end date", "employee number"]));
+    for (const w of search.workers) expect(w.directory_only === true, w.id).toBe(!mine.has(w.id));
+    const active = rowsOf<W>(await json(IMANI, "/v1/workers?status=active&limit=100"));
+    for (const w of active) expect(mine.has(w.id), w.id).toBe(true);
+    const searchActive = data<{ workers: { id: string }[] }>(await weft.executor.human.exec(session, "people.search", { status: "active", limit: 50 }));
+    expect(active.map((w) => w.id)).toEqual(searchActive.workers.map((w) => w.id));
+    // An outsider's record reads the same directory fields; the People and payroll roles read every full row.
+    const one = await json<{ worker: W; access?: { scope: string } }>(IMANI, `/v1/workers/${outsider}`);
+    expect(one.access?.scope).toBe("directory");
+    expect([one.worker.status, one.worker.startDate, one.worker.endDate, one.worker.employeeNumber]).toEqual([null, null, null, null]);
+    for (const who of ["usr_theo", "usr_sam"]) {
+      const rows = rowsOf<W>(await json(who, "/v1/workers?limit=100"));
+      expect(rows.length, who).toBe(every.length);
+      expect(rows.every((w) => w.status !== null && w.startDate !== null), who).toBe(true);
+    }
+  });
+});
+
 describe("time off", () => {
   it("requests: only her reports' and those routed to her, with the reason; the rest are counted in access", async () => {
     const reqs = rowsOf<{ workerId: string; approverPrincipalId: string | null }>(await json(IMANI, "/v1/time-off/requests?limit=100"));

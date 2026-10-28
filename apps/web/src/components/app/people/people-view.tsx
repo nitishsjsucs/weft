@@ -24,8 +24,11 @@ const DEPT: Record<string, string> = { dpt_engineering: "Engineering", dpt_hardw
 const deptName = (id: string | null) => (id ? (DEPT[id] ?? id) : "-");
 export const STATUS_CLASS: Record<Worker["status"], string> = { active: "text-green-11", onboarding: "text-blue-11", offboarding: "text-amber-11", invited: "text-blue-11", draft: "text-gray-10", inactive: "text-gray-10" };
 
+/** A People row. Outside a manager's reports the API sends a directory row: status, dates and employee number are null. */
+type PersonRow = Omit<Worker, "status"> & { status: Worker["status"] | null };
+
 const features = tableFeatures({});
-const h = createColumnHelper<typeof features, Worker>();
+const h = createColumnHelper<typeof features, PersonRow>();
 const columns = h.columns([
   h.accessor("displayName", { header: "Name" }),
   h.accessor("title", { header: "Title" }),
@@ -37,7 +40,7 @@ const columns = h.columns([
 /** Columns that step aside in a narrow content column; name and status always show. */
 const COL_CLASS: Record<string, string> = { title: "hidden @min-[32rem]:table-cell", department: "hidden @min-[44rem]:table-cell", state: "hidden @min-[38rem]:table-cell" };
 
-function PeopleTable({ data }: { data: Worker[] }) {
+function PeopleTable({ data }: { data: PersonRow[] }) {
   const table = useTable({ features, columns, data });
   return (
     // Columns follow the content column (container queries): on a phone the title reads under the name and the
@@ -59,7 +62,8 @@ function PeopleTable({ data }: { data: Worker[] }) {
                       </Link>
                     </TD>
                   ) : cell.column.id === "status" ? (
-                    <TD key={cell.id} className={`font-medium capitalize ${STATUS_CLASS[w.status]}`}>{w.status}</TD>
+                    w.status ? <TD key={cell.id} className={`font-medium capitalize ${STATUS_CLASS[w.status]}`}>{w.status}</TD>
+                      : <TD key={cell.id} className="text-gray-10" title="Shared only for your own record and your reports">-</TD>
                   ) : (
                     <TD key={cell.id} className={`text-gray-11 ${COL_CLASS[cell.column.id] ?? ""}`}><table.FlexRender cell={cell} /></TD>
                   ),
