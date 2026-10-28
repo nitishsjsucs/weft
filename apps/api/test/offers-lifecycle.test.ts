@@ -50,6 +50,27 @@ describe("offer builder", () => {
     expect(docs.json.data.documents.map((d: { kind: string }) => d.kind).sort()).toEqual(["confidentiality_agreement", "offer_letter"]);
   });
 
+  it("offers.list reads every offer the Hiring screen shows, with the base pay only where documents.get_offer shows it", async () => {
+    const id = (await call("usr_dana", "POST", "/v1/offers", { ...OFFER, candidateEmail: "iris.four@candidate.example" })).json.data.offer_id as string;
+    type Listed = { ok: boolean; tainted: boolean; data: { total: number; by_status: Record<string, number>; offers: { id: string; status: string; candidate_name: string; base_cents?: number }[]; access?: { withheld_pay: number } } };
+    const screen = (await call("usr_dana", "GET", "/v1/offers?limit=100")).json.data as { id: string }[];
+    const all = (await call("usr_dana", "POST", "/v1/tools/offers.list", { limit: 50 })).json as Listed;
+    expect(all.ok).toBe(true);
+    expect(all.data.offers.map((o) => o.id)).toEqual(screen.map((o) => o.id));
+    expect(all.data.offers.find((o) => o.id === id)).toMatchObject({ status: "draft", candidate_name: "Iris Vane", base_cents: 10_400_000 });
+    expect(all.data).not.toHaveProperty("access");
+    const drafts = (await call("usr_dana", "POST", "/v1/tools/offers.list", { status: "draft" })).json as Listed;
+    expect(drafts.data.offers.every((o) => o.status === "draft")).toBe(true);
+    // Imani manages Hardware: Noor's offer (hers) shows its pay; the Operations offer does not, as documents.get_offer reads it.
+    const imani = (await call("usr_imani", "POST", "/v1/tools/offers.list", { limit: 50 })).json as Listed;
+    expect(imani.data.offers.find((o) => o.id === "offr_0001")).toMatchObject({ base_cents: 16_800_000 });
+    expect(imani.data.offers.find((o) => o.id === id)).not.toHaveProperty("base_cents");
+    expect(imani.data.access!.withheld_pay).toBeGreaterThan(0);
+    const one = (await call("usr_imani", "POST", "/v1/tools/documents.get_offer", { offer_id: id })).json as { data: { offer: Record<string, unknown> } };
+    expect(one.data.offer).not.toHaveProperty("base_cents");
+    expect(findCommand("offers.list")).toMatchObject({ mcp: "hidden", sandbox: "hidden", effect: "read", tiers: { main: "executable", task: "executable" }, untrustedFields: ["offers.*.candidate_name"] });
+  });
+
   it("the seeded wave 1 offer can be voided but not sent again", async () => {
     expect((await call("usr_dana", "POST", "/v1/offers/offr_0001/send")).json.code).toBe("DOMAIN_ILLEGAL_TRANSITION");
   });
