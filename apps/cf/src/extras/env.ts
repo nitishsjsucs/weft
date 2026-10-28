@@ -3,12 +3,13 @@
 // enabled), and the factories that turn them into the queue consumers' and HostedExtras' dependencies. A binding
 // that is absent switches its extra off instead of failing the Worker. Track cf6-extras.
 import {
-  buildPlatformReadout, COMPARE_MEMO_MS, createFlagReader, createHelpSearch, createRunCatalog, d1JobLedger, gatewayOption, lobbyCounters, messageOf, neuronBudgetFromLedger,
-  PLATFORM_MEMO_MS, puppeteerLauncher, selectMetricsSink,
-  type AiSearchLike, type AnalyticsEngineLike, type D1Like, type ExtrasFlags, type ImagesLike, type KvLike, type PlatformReadout, type R2BucketLike, type RunCatalog, type VectorizeLike,
-  type WorkersAiBindingLike,
+  buildPlatformReadout, collectLogFrom, COMPARE_MEMO_MS, createFlagReader, createHelpSearch, createRunCatalog, d1JobLedger, gatewayOption, lobbyCounters, messageOf, neuronBudgetFromLedger,
+  OPENAI_API_BASE, openAiTransport, PLATFORM_MEMO_MS, puppeteerLauncher, selectMetricsSink,
+  type AiSearchLike, type AnalyticsEngineLike, type D1Like, type ExtrasFlags, type ImagesLike, type KvLike, type OpenAiTransport, type PlatformReadout, type R2BucketLike,
+  type RunCatalog, type VectorizeLike, type WorkersAiBindingLike,
 } from "@weft/cf-extras";
-import { DO_NAMES } from "../../../../packages/contracts/src/ext/cf-hosted";
+import type { AigMetadata } from "../../../../packages/contracts/src/ext/cf-agent";
+import { DO_NAMES, HOSTED_CONFIG_KEYS, HOSTED_SETTINGS } from "../../../../packages/contracts/src/ext/cf-hosted";
 import type { HostedExtrasDeps } from "./hosted";
 import type { DurableNamespaceLike, LobbyExtrasRpc, SlotExtrasPort, SpendExtrasRpc } from "./ports";
 import type { ExtrasJobDeps } from "./queues";
@@ -27,6 +28,15 @@ export interface ExtrasEnv {
   LOBBY: DurableNamespaceLike<LobbyExtrasRpc>;
   SPEND: DurableNamespaceLike<SpendExtrasRpc>;
   WEFT_AIG_GATEWAY?: string;
+  WEFT_AIG_ACCOUNT_ID?: string;
+  CF_AIG_TOKEN?: string;
+  /** Spoken answers call OpenAI with weft-core's key (design 9.3), through the gateway when it is named. */
+  OPENAI_API_KEY?: string;
+  /**
+   * Local runs only (the Miniflare suite and pnpm cf:dev, scripts/cf/lib/configs.ts): the fakes worker stands in for
+   * OpenAI's speech endpoint, so no key is needed and nothing leaves the machine. Never bound when deployed.
+   */
+  OPENAI_STANDIN?: { fetch(request: Request): Promise<Response> };
   WEFT_SEMANTIC_RECALL?: string;
   /** Verifies the front's x-weft-ctx on forwarded /api/_hosted/* requests. */
   WEFT_CTX_SECRET?: string;
@@ -90,6 +100,36 @@ export function jobDepsFromEnv(env: ExtrasEnv, ctx: ExecutionContextLike, log: E
   };
 }
 
+const collectLogs = new WeakMap<object, () => Promise<false | null>>();
+/**
+ * KV `aig.collect_log` (design 5.1, an operations lever), one memoized read per KV binding (per isolate), as the
+ * agent's own transport reads it: false turns the gateway's log off for the extras' OpenAI calls too, so a spoken
+ * answer's text is never in the gateway's logs then. A KV error keeps the last value, or no override.
+ */
+export function collectLogFor(env: Pick<ExtrasEnv, "CONFIG">, opts: { now?: () => number } = {}): () => Promise<false | null> {
+  const kv = env.CONFIG;
+  if (!kv) return async () => null;
+  let r = collectLogs.get(kv);
+  if (!r) {
+    const now = opts.now ?? Date.now;
+    let cached: { at: number; v: false | null } | null = null;
+    r = async () => {
+      if (cached && now() - cached.at < HOSTED_SETTINGS.configMemoMs) return cached.v;
+      try { cached = { at: now(), v: collectLogFrom(await kv.get(HOSTED_CONFIG_KEYS.aigCollectLog)) }; } catch { cached = { at: now(), v: cached?.v ?? null }; }
+      return cached.v;
+    };
+    collectLogs.set(kv, r);
+  }
+  return r;
+}
+
+/** OpenAI for one of the extras' calls: through the gateway with weft-core's key, or the local stand-in when bound. */
+async function openAiFor(env: ExtrasEnv, meta: AigMetadata): Promise<OpenAiTransport | null> {
+  const standin = env.OPENAI_STANDIN;
+  if (standin) return { baseURL: OPENAI_API_BASE, apiKey: null, fetch: (input, init) => standin.fetch(new Request(input, init)) };
+  return openAiTransport(env as unknown as Record<string, unknown>, meta, { collectLog: await collectLogFor(env)() });
+}
+
 export function hostedDepsFromEnv(env: ExtrasEnv, ctx: ExecutionContextLike, log: ExtrasLog = consoleLog): HostedExtrasDeps {
   const flags = flagsFor(env);
   const counters = lobbyCounters(lobby(env));
@@ -97,6 +137,8 @@ export function hostedDepsFromEnv(env: ExtrasEnv, ctx: ExecutionContextLike, log
     help: createHelpSearch({ search: env.HELP ?? null, counters, enabled: async () => (await flags()).help, onError: (e) => log({ evt: "extras.help", outcome: "search_failed", message: messageOf(e) }) }),
     ai: env.AI ?? null,
     neurons: neuronBudgetFromLedger(spend(env)),
+    spend: spend(env),
+    openaiFor: (meta) => openAiFor(env, meta),
     dictationEnabled: async () => (await flags()).dictation,
     speechEnabled: async () => (await flags()).speech,
     catalog: catalogFor(env.OPS),

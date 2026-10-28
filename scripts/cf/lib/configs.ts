@@ -5,8 +5,8 @@
 //   relative paths still hold.
 // - local: for the Miniflare suite and pnpm cf:dev. weft-core points at the real entry or the suite's fake-engine
 //   entry, the bindings Miniflare does not emulate locally (Workers AI, Vectorize, Browser Run) become service
-//   bindings to a fakes worker, the origin and pool size are local, and the KV memo is short. Everything else is the
-//   deploy config unchanged.
+//   bindings to a fakes worker, which also stands in for OpenAI's speech endpoint (OPENAI_STANDIN, spoken answers),
+//   the origin and pool size are local, and the KV memo is short. Everything else is the deploy config unchanged.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseJsonc } from "./jsonc";
@@ -115,6 +115,7 @@ export function writeLocalConfigs(o: LocalConfigOptions): { core: string; front:
     { binding: "AI", service: "weft-fakes", entrypoint: "FakeAi" },
     { binding: "MEMVEC", service: "weft-fakes", entrypoint: "FakeVectorize" },
     { binding: "BROWSER", service: "weft-fakes", entrypoint: "FakeBrowser" },
+    { binding: "OPENAI_STANDIN", service: "weft-fakes", entrypoint: "FakeOpenAi" },
   ];
   (core.d1_databases as { migrations_dir?: string }[])[0]!.migrations_dir = join(APPS_CF, "d1");
   const memo = String(o.configMemoMs ?? 1000);

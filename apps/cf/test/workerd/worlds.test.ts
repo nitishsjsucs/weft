@@ -113,12 +113,15 @@ describe("hosted routes", () => {
     expect((await h.visitor().json("/api/_hosted/help?q=payroll")).body).toMatchObject({ ok: false, code: "HELP_DISABLED" });
   });
 
-  it("gates dictation and PDFs as mutations", async () => {
+  it("gates dictation, spoken answers and PDFs as mutations", async () => {
     expect((await h.visitor().fetch("/api/_hosted/dictate", { method: "POST", body: "x" })).status).toBe(409);
+    expect((await h.visitor().fetch("/api/_hosted/speak", { method: "POST", body: JSON.stringify({ text: "Hi." }) })).status).toBe(409);
     expect((await h.visitor().fetch("/api/_hosted/pdf/offer_letter/off_1")).status).toBe(409);
     const v = h.visitor();
     await v.lease();
     expect((await v.json("/api/_hosted/dictate", { method: "POST", body: "x" })).body).toMatchObject({ ok: false, code: "DICTATION_DISABLED" });
+    // This suite's weft-core has the extras off (ExtrasFallback); engine-real.test.ts speaks through the real ones.
+    expect((await v.json("/api/_hosted/speak", { method: "POST", body: JSON.stringify({ text: "Hi." }) }))).toMatchObject({ status: 503, body: { ok: false, code: "SPEECH_DISABLED" } });
   });
 
   it("switches the world's model and mints the lease's MCP key in the slot", async () => {

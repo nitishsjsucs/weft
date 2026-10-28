@@ -8,7 +8,8 @@
 // execution; GP5 taint; an alarm-driven run with an SSE subscriber; PROCESS_RESTART at boot; alarms replayed while a
 // run is queued and after it execute nothing twice (exec_calls unchanged, one proposal per command); a
 // showcase cold start plus GET sweep writes 0 rows; ETag 304s read 0 rows; a warm tick writes 0 rows; the fetch
-// counter stays at or under 40; /mcp lists 122 tools and refuses approve, rollback and vault; agent_ask over /mcp
+// counter stays at or under 40; a spoken answer through the real extras, OpenAI stood in by the fakes worker and charged
+// in USD; /mcp lists 122 tools and refuses approve, rollback and vault; agent_ask over /mcp
 // settles through the ?wait=25 long poll while alarms run the run; the deployed cron handler sweeps and sends a due
 // parked job again; the seed memory index runs from the admin route, metered and resumed; clean stamped worlds pass
 // the full verify and the weekly sweep restores none of them; 4 slots in one isolate stay under 100 MB
@@ -17,7 +18,8 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { d1JobLedger, seedNamespace, type D1Like, type HostedJob } from "@weft/cf-extras";
+import { d1JobLedger, mp3Seconds, seedNamespace, type D1Like, type HostedJob } from "@weft/cf-extras";
+import { SPEECH_MODEL, SPEECH_VOICE } from "../../../../packages/contracts/src/ext/assist-speech";
 import { ROUTES } from "../../../../packages/contracts/src/api";
 import { DO_NAMES, MAX_FETCHES_PER_ALARM, type SeedIndexProgress } from "../../src/shared/contracts";
 import { exportObjectKey } from "../../src/extras/queues";
@@ -205,9 +207,9 @@ describe.skipIf(!realEngine.run)("real engine in workerd", () => {
     expect((await (await company(l.slot!)).alarmFetches()).peak).toBeLessThanOrEqual(MAX_FETCHES_PER_ALARM);
   });
 
-  it("answers the cursor assistant through the front: the resolver's instant answer in a minted thread, and a change opened as a task there", async () => {
+  it("answers the cursor assistant through the front: the resolver's instant answer in a minted thread, a change opened as a task there, and an answer spoken", async () => {
     const v = h.visitor();
-    await v.lease();
+    const l = await v.lease();
     const screen = { route: "/app", title: "Home", tab: null, items: [], intents: [], truncated: false, viewport: [1440, 900] };
     const input = { screen, cursor: { under: null, trail: [], selection: null, focused: null, layer: null, view: { tab: null, filters: [], selected: null } }, records: [], trail: [] };
     const ask = (text: string) => v.json<{ runId: string; chatMode: string; threadId: string; lane?: string }>("/api/v1/agent/runs", { method: "POST", body: JSON.stringify({ text, recipe: "assist", pageContext: null, assist: input }), headers: { "x-weft-principal": "usr_dana" } });
@@ -236,6 +238,25 @@ describe.skipIf(!realEngine.run)("real engine in workerd", () => {
     // Bounds well above the estimate (about 1k to 2k read and 15 to 40 written a segment), so a regression shows.
     expect(used.rowsRead).toBeLessThan(20_000);
     expect(used.rowsWritten).toBeLessThan(400);
+
+    // The answer spoken through the gate by the real extras: OpenAI's voice (the fakes worker stands in), one MP3,
+    // reserved and settled in USD in SpendDO for the visitor, with no run and no neurons.
+    const text = "Four paychecks need review before Friday.";
+    const spoken = await v.fetch("/api/_hosted/speak", { method: "POST", body: JSON.stringify({ text }) });
+    expect(spoken.status).toBe(200);
+    expect(spoken.headers.get("content-type")).toBe("audio/mpeg");
+    expect(mp3Seconds(new Uint8Array(await spoken.arrayBuffer()))).toBeGreaterThan(2);
+    const env = await h.coreEnv();
+    const mine = (await env.SPEND.get(env.SPEND.idFromName(DO_NAMES.spend)).entries()).filter((e) => e.model === SPEECH_MODEL);
+    expect(mine.map((e) => e.kind)).toEqual(["reserve", "settle"]);
+    expect(mine[0]).toMatchObject({ run_id: null, live: 1, neurons: 0, product: null, world: `${l.slot}:gen-${l.gen}` });
+    expect(mine[0]!.visitor).toMatch(/^vis_/);
+    expect(mine[1]!.usd_micros).toBeGreaterThan(0);
+    expect(mine[1]!.usd_micros).toBeLessThan(mine[0]!.usd_micros);
+    // The stand-in was asked for the model, the voice and MP3 (it records no text).
+    const fakes = (await (await h.server.getWorker("weft-fakes").fetch("http://fakes.local/")).json()) as { calls: { binding: string; args: Record<string, unknown> }[] };
+    expect(fakes.calls.filter((c) => c.binding === "OPENAI").at(-1)?.args).toEqual({ path: "/v1/audio/speech", model: SPEECH_MODEL, voice: SPEECH_VOICE, format: "mp3", chars: text.length, instructions: true });
+    expect(await v.json("/api/_hosted/speak", { method: "POST", body: JSON.stringify({ text: "   " }) })).toMatchObject({ status: 400, body: { ok: false, code: "SPEECH_EMPTY" } });
   });
 
   it("fails a run left running with PROCESS_RESTART when the object restarts", async () => {

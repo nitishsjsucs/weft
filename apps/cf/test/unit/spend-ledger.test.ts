@@ -245,27 +245,27 @@ describe("SpendDO ledger", () => {
     const n = (neurons: number, product: "agent" | "ocr" | "embeddings" | "dictation" | "speech", runId: string | null = null) =>
       l.reserve({ runId, usdMicros: 0, model: "@cf/openai/gpt-oss-120b", live: true, neurons, product, world: "slot-1:gen-1" });
     expect(n(3400, "agent", "run_0001").ok).toBe(true);
-    expect(n(200, "agent", "run_0002")).toMatchObject({ ok: false, hostedCap: "neurons", cap: "day" });
+    expect(n(700, "agent", "run_0002")).toMatchObject({ ok: false, hostedCap: "neurons", cap: "day" });
     expect(n(480, "ocr").ok).toBe(true);
     expect(n(30, "ocr")).toMatchObject({ ok: false, hostedCap: "neurons" });
     l.recordNeurons({ product: "dictation", model: "@cf/openai/whisper-large-v3-turbo", neurons: 290 });
     expect(l.neuronsLeft("dictation")).toEqual({ product: 10, day: 5000 - 3400 - 480 - 290 });
     expect(l.status({}).neurons).toEqual({ used: 4170, byProduct: { agent: 3400, ocr: 480, embeddings: 0, dictation: 290, speech: 0 } });
-    // Speech has its own share of 500 (taken from the agent's), inside the same 5,000 day cap.
-    expect(l.neuronsLeft("speech")).toEqual({ product: 500, day: 830 });
-    expect(n(501, "speech")).toMatchObject({ ok: false, hostedCap: "neurons" });
-    expect(n(491, "speech").ok).toBe(true);
-    expect(l.status({}).neurons.byProduct.speech).toBe(491);
+    // Speech has no share since 2026-10-27 (spoken answers are OpenAI's, charged in USD): the agent has its 4,000 again.
+    expect(l.neuronsLeft("speech")).toEqual({ product: 0, day: 830 });
+    expect(n(1, "speech")).toMatchObject({ ok: false, hostedCap: "neurons" });
     // The shares partition the cap: every product at its share is the whole day.
     expect(Object.values(NEURON_SHARES).reduce((a, b) => a + b, 0)).toBe(5000);
   });
 
-  it("caps speech at its own share on a quiet day", () => {
-    const { l } = ledger({ neuronsDay: 5000 });
-    const speak = (neurons: number) => l.reserve({ runId: null, usdMicros: 0, model: "@cf/deepgram/aura-2-en", live: true, neurons, product: "speech", world: "slot-1:gen-1" });
-    expect(speak(491).ok).toBe(true);
-    expect(speak(491)).toMatchObject({ ok: false, hostedCap: "neurons" });
-    expect(l.neuronsLeft("speech")).toEqual({ product: 9, day: 5000 - 491 });
+  it("charges a spoken answer in USD against the day and visitor caps, with no run and no neurons", () => {
+    const { l } = ledger({ dayUsd: 0.05, visitorDayUsd: 0.03, neuronsDay: 5000 });
+    const speak = (usd: number) => l.reserve({ runId: null, usdMicros: usd * 1e6, model: "gpt-4o-mini-tts", live: true, world: "slot-1:gen-1", visitor: "vis_1", ipHash: "ip_1" });
+    const a = speak(0.02);
+    expect(a.ok).toBe(true);
+    expect(speak(0.02)).toMatchObject({ ok: false, hostedCap: "visitor", cap: "day" });
+    if (a.ok) l.settle(a.reservationId, 8_000);
+    expect(l.status({ visitor: "vis_1" })).toMatchObject({ spentMicros: { day: 8_000, visitor: 8_000 }, neurons: { used: 0 } });
   });
 
   it("a schema 3 ledger from before the speech column gains it on its next start: every total kept, nothing rebuilt, the schema row unchanged so the code before it still reads it", () => {

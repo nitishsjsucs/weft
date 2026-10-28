@@ -1,7 +1,7 @@
 // Where the visitor-facing extras plug into weft-core (design 3.1, 5.4 and 7.1; track cf6-extras). Two seams:
 //
 // - HostedExtras, the WorkerEntrypoint the front Worker reaches over the CORE service binding for
-//   /api/_hosted/{platform,models,help,dictate,pdf/...}. The front forwards the request with its x-weft-ctx; the
+//   /api/_hosted/{platform,models,help,dictate,speak,pdf/...}. The front forwards the request with its x-weft-ctx; the
 //   entrypoint answers it. src/core/index.ts exports cf6's entrypoint once it lands, and this file's
 //   ExtrasFallback until then: every extra is off (each answers its *_DISABLED code) and the Platform readout comes
 //   from the Lobby and SpendDO.
@@ -85,6 +85,7 @@ export class ExtrasFallback extends WorkerEntrypoint<CoreEnv> implements HostedE
       const body: DictationResult = { ok: false, code: "DICTATION_DISABLED", message: "Dictation is off on this deployment" };
       return json(body);
     }
+    if (path === HOSTED_PATHS.speak) return json({ ok: false, _tag: "SpeechRefusal", code: "SPEECH_DISABLED", message: "Spoken answers are off on this deployment" }, { status: 503 });
     if (path.startsWith(`${HOSTED_PATHS.pdf}/`)) return plainError(404, "NotFound", "PDF_DISABLED", "PDF rendering is off on this deployment");
     return plainError(404, "NotFound", "NOT_FOUND", "No such hosted route");
   }

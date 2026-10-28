@@ -6,7 +6,7 @@
 // key as the slot's agent runs (design 6.3). PDFs
 // go to the visitor's slot instead (CompanyDO answers /_hosted/pdf/...). It never evaluates @weft/* (design 3.2).
 import { HOSTED_PATHS } from "../../../../packages/contracts/src/ext/cf-hosted";
-import { SPEECH_BODY_BYTES } from "../../../../packages/contracts/src/ext/assist-speech";
+import { SPEECH_BODY_BYTES, SPEECH_STATUS } from "../../../../packages/contracts/src/ext/assist-speech";
 import { readCtx } from "../shared/tokens";
 import type { HostedExtrasApi } from "./ports";
 
@@ -25,14 +25,11 @@ export function runLimitKey(c: { visitor: string | null; smoke: boolean; ipHash:
   return c.visitor ? `run:${c.visitor}` : c.smoke ? "run:smoke" : `run:ip:${c.ipHash ?? "-"}`;
 }
 
-/** RL_RUN for a model call the extras make; a binding that fails lets it through (the neuron cap is the real one). */
+/** RL_RUN for a model call the extras make; a binding that fails lets it through (the spend caps are the real ones). */
 async function runLimited(env: ExtrasHttpEnv, c: { visitor: string | null; smoke: boolean; ipHash: string | null }): Promise<boolean> {
   if (!env.RL_RUN) return false;
   try { return !(await env.RL_RUN.limit({ key: runLimitKey(c) })).success; } catch { return false; }
 }
-
-/** The status of a refused spoken answer: the caller's own mistake, the day's budget, or switched off. */
-const SPEECH_STATUS: Record<string, number> = { SPEECH_EMPTY: 400, SPEECH_TOO_LONG: 413, SPEECH_BUDGET: 429, SPEECH_DISABLED: 503, SPEECH_FAILED: 502 };
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 const refused = (status: number, tag: string, code: string, message: string) => json({ _tag: tag, code, message }, status);
@@ -75,7 +72,8 @@ export async function extrasFetch(request: Request, api: HostedExtrasApi, env: E
     let text: unknown;
     try { text = (JSON.parse(raw) as { text?: unknown } | null)?.text; } catch { return refused(400, "ValidationError", "SPEECH_EMPTY", "The body is JSON: { text }"); }
     if (typeof text !== "string") return refused(400, "ValidationError", "SPEECH_EMPTY", "The body is JSON: { text }");
-    const r = await api.speak({ text, slot: c.slot, gen: c.gen, visitor: c.visitor, ipHash: c.ipHash });
+    // The request's signal aborts when the person goes away (enable_request_signal): the OpenAI call stops with it.
+    const r = await api.speak({ text, slot: c.slot, gen: c.gen, visitor: c.visitor, ipHash: c.ipHash, signal: request.signal });
     if (!r.ok) return json({ _tag: "SpeechRefusal", ...r }, SPEECH_STATUS[r.code] ?? 400);
     return new Response(r.audio as Uint8Array<ArrayBuffer>, { headers: { "content-type": r.contentType, "cache-control": "no-store", "x-content-type-options": "nosniff" } });
   }

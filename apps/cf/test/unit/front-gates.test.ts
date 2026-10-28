@@ -8,6 +8,7 @@ import type { FrontEnv } from "../../src/shared/env";
 import { grantToken, ipHash, readSession, sessionToken, signAdmin, signSmoke } from "../../src/shared/tokens";
 import { utcDay } from "../../src/shared/http";
 import { formatHostedMcpKey, HOSTED_RATE_LIMITS, HUMAN_GRANT_COOKIE, SESSION_COOKIE } from "../../src/shared/contracts";
+import { SPEECH_BODY_BYTES } from "../../../../packages/contracts/src/ext/assist-speech";
 
 export interface FakeFront {
   env: FrontEnv;
@@ -299,7 +300,7 @@ describe("spoken answers (POST /api/_hosted/speak)", () => {
   it("caps the body from its Content-Length, needs one, and pauses with the agent", async () => {
     const f = fakeFront();
     const cookie = await leased(f);
-    expect((await speak(f, { cookie }, JSON.stringify({ text: "y".repeat(3_000) }))).status).toBe(413);
+    expect((await speak(f, { cookie }, JSON.stringify({ text: "y".repeat(SPEECH_BODY_BYTES) }))).status).toBe(413);
     const chunked = await call(f, "/api/_hosted/speak", { method: "POST", body: stalling(10), duplex: "half", headers: { cookie, origin: "https://weft.test", "content-type": "application/json" } } as RequestInit);
     expect(chunked.status).toBe(411);
     expect((await call(f, "/api/_hosted/speak", { method: "GET", headers: { cookie } })).status).toBe(405);

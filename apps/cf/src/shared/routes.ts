@@ -8,6 +8,8 @@ export const MODEL_ADMISSION_ROUTES: readonly RegExp[] = [
   /^\/v1\/agent\/runs$/,
   // A narrated task's Continue now: it starts the task's next segment (a model step) for the same person.
   /^\/v1\/agent\/runs\/[^/]+\/continue$/,
+  // A chat answer's spoken words on demand (ext/spoken.ts): one small model call when the answer has none yet.
+  /^\/v1\/agent\/runs\/[^/]+\/spoken$/,
   /^\/v1\/portal\/agent\/runs$/,
   /^\/v1\/routines\/draft$/,
   /^\/v1\/routines\/[^/]+\/trigger$/,

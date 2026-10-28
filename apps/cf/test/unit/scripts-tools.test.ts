@@ -44,6 +44,8 @@ describe("config rendering", () => {
     expect((c.core.d1_databases as { database_id: string }[])[0]!.database_id).toBe("d1-id");
     expect((c.front.vars as Record<string, string>).TURNSTILE_SITEKEY).toBe("0x4AAA");
     expect((c.core.vars as Record<string, string>).WEFT_AIG_ACCOUNT_ID).toBe("acct");
+    // The local stand-in for OpenAI's speech endpoint is never part of what is deployed.
+    expect(JSON.stringify(c.core)).not.toContain("OPENAI_STANDIN");
     expect((c.front.assets as { directory: string }).directory).toBe("/tmp/out");
     const f = join(dir, "resources.json");
     writeFileSync(f, JSON.stringify(r));
@@ -52,14 +54,14 @@ describe("config rendering", () => {
     expect(readResources(f)).toBeNull();
   });
 
-  it("makes the local configs: fakes for AI, Vectorize and Browser Run, everything else as deployed", () => {
+  it("makes the local configs: fakes for AI, Vectorize, Browser Run and OpenAI's speech endpoint, everything else as deployed", () => {
     const p = writeLocalConfigs({ dir: join(dir, "local"), engine: "fake", origin: "http://localhost:5780", assetsDir: "/tmp/a", poolSize: 3 });
     const core = JSON.parse(readFileSync(p.core, "utf8")) as Record<string, unknown>;
     const front = JSON.parse(readFileSync(p.front, "utf8")) as Record<string, unknown>;
     expect(core).not.toHaveProperty("ai");
     expect(core).not.toHaveProperty("vectorize");
     expect(core).not.toHaveProperty("browser");
-    expect((core.services as { binding: string }[]).map((s) => s.binding)).toEqual(["AI", "MEMVEC", "BROWSER"]);
+    expect((core.services as { binding: string }[]).map((s) => s.binding)).toEqual(["AI", "MEMVEC", "BROWSER", "OPENAI_STANDIN"]);
     expect(core.main).toMatch(/test\/support\/core-entry\.ts$/);
     expect(core.workflows).toEqual([{ name: "weft-reseed", binding: "RESEED", class_name: "ReseedWorkflow" }]);
     expect(core).toHaveProperty("queues");

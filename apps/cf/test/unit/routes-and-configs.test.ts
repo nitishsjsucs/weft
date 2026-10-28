@@ -19,6 +19,8 @@ describe("route classes", () => {
     // A narrated task's Continue now starts a model step, so it is admitted like a new run.
     expect(isModelAdmission("POST", "/v1/agent/runs/run_1/continue")).toBe(true);
     expect(isModelAdmission("POST", "/v1/agent/runs/run_1/continue/x")).toBe(false);
+    // So does an answer's spoken words on demand: one small model call (contracts ext/spoken.ts).
+    expect(isModelAdmission("POST", "/v1/agent/runs/run_1/spoken")).toBe(true);
     expect(isModelAdmission("POST", "/v1/sim/notices/deliver")).toBe(false);
   });
 
@@ -65,7 +67,7 @@ describe("wrangler configs (design 9.4, section 0)", () => {
   const vars = core.vars as Record<string, string>;
 
   it("keeps weft-core off the public internet and binds what the design lists", () => {
-    expect(core).toMatchObject({ name: "weft-core", main: "src/core/index.ts", compatibility_date: "2026-10-01", compatibility_flags: ["nodejs_compat"], workers_dev: false, preview_urls: false });
+    expect(core).toMatchObject({ name: "weft-core", main: "src/core/index.ts", compatibility_date: "2026-10-01", compatibility_flags: ["nodejs_compat", "enable_request_signal"], workers_dev: false, preview_urls: false });
     expect((core.durable_objects as { bindings: { name: string; class_name: string }[] }).bindings.map((b) => `${b.name}=${b.class_name}`)).toEqual(["COMPANY=CompanyDO", "LOBBY=LobbyDO", "SPEND=SpendDO"]);
     expect(core.migrations).toEqual([{ tag: "v1", new_sqlite_classes: ["CompanyDO", "LobbyDO", "SpendDO"] }]);
     expect(core.workflows).toEqual([{ name: "weft-reseed", binding: "RESEED", class_name: "ReseedWorkflow" }]);

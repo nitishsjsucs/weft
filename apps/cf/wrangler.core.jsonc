@@ -6,12 +6,14 @@
 // Invocation logs are off because they store each request's headers (the trust headers, cookies, Authorization); Workers
 // Logs keeps Weft's redacted console lines, and CPU comes from GraphQL and these traces (design 10). The logs block repeats
 // the sampling rate because the most specific setting wins and wrangler's own default for it is 1.
+// enable_request_signal: a request's signal aborts when the person goes away (the front passes its own on), so a
+// spoken answer's OpenAI call stops with them.
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "weft-core",
   "main": "src/core/index.ts",
   "compatibility_date": "2026-10-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
   "workers_dev": false,
   "preview_urls": false,
   "durable_objects": {

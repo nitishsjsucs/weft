@@ -240,7 +240,8 @@ async function hosted(req: Request, env: FrontEnv, url: URL, v: Visit): Promise<
 async function forwardToExtras(req: Request, env: FrontEnv, url: URL, ctx: ReturnType<typeof ctxOf>): Promise<Response> {
   const headers = stripTrust(req.headers);
   headers.set("x-weft-ctx", await signCtx(secrets(env).ctx, { ...ctx, iat: Math.floor(Date.now() / 1000) }));
-  const init: RequestInit & { duplex?: "half" } = { method: req.method, headers };
+  // The visitor's own signal goes along, so weft-core sees them go away (a spoken answer's OpenAI call stops then).
+  const init: RequestInit & { duplex?: "half" } = { method: req.method, headers, signal: req.signal };
   if (req.body && req.method !== "GET" && req.method !== "HEAD") { init.body = req.body; init.duplex = "half"; }
   return env.CORE.fetch(new Request(url.toString(), init));
 }

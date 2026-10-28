@@ -31,11 +31,15 @@ export interface WorkersAiBindingLike {
 
 /** Worker env names the gateway transport reads. The gateway name is a secret while the gateway is unauthenticated. */
 export const AIG_ENV = { accountId: "WEFT_AIG_ACCOUNT_ID", gateway: "WEFT_AIG_GATEWAY", token: "CF_AIG_TOKEN" } as const;
-export const AIG_HEADERS = { metadata: "cf-aig-metadata", authorization: "cf-aig-authorization", cacheStatus: "cf-aig-cache-status" } as const;
+/** `collectLog`: sent as "false" only when KV `aig.collect_log` turns the gateway's log off (design 5.1). */
+export const AIG_HEADERS = { metadata: "cf-aig-metadata", authorization: "cf-aig-authorization", cacheStatus: "cf-aig-cache-status", collectLog: "cf-aig-collect-log" } as const;
 /** The value of `cf-aig-cache-status` on a cache hit; the provider settles that call at $0. */
 export const AIG_CACHE_HIT = "HIT";
-/** `assist`: a cursor assistant question (attended), apart from the unattended routine runs. */
-export type AigCallKind = "chat" | "assist" | "routine" | "draft" | "embed" | "ocr" | "dictation" | "speech" | "smoke";
+/**
+ * `assist`: a cursor assistant question (attended), apart from the unattended routine runs. `spoken`: the one small
+ * call that writes a chat answer's spoken words on demand (ext/spoken.ts); `speech` is the audio made from them.
+ */
+export type AigCallKind = "chat" | "assist" | "routine" | "draft" | "embed" | "ocr" | "dictation" | "speech" | "spoken" | "smoke";
 /** `cf-aig-metadata`: at most 5 keys. */
 export interface AigMetadata { slot: string; gen: number; run: string | null; kind: AigCallKind; visitor: string | null }
 export interface AiGatewayConfig { accountId: string; gateway: string; token?: string | null }
@@ -70,13 +74,14 @@ export const HOSTED_CAP_DEFAULTS: HostedCaps = { runUsd: 0.1, dayUsd: 2, liveUsd
 
 /**
  * Workers AI neurons Weft may use per UTC day, by product: the shares partition the day cap, 5,000 of the account's
- * 10,000 (design 5.2: half, the rest for the other apps on the account). `speech` (the cursor assistant's spoken
- * answers on Deepgram Aura-2, the fallback when the browser cannot speak them itself) has 500 since 2026-10-24, taken
- * from the agent's 4,000, so the day cap is unchanged; KV `caps.neurons_day` (and the Worker var WEFT_NEURON_DAY_CAP)
- * still override it.
+ * 10,000 (design 5.2: half, the rest for the other apps on the account); KV `caps.neurons_day` (and the Worker var
+ * WEFT_NEURON_DAY_CAP) still override it. `speech` had 500 from 2026-10-24, taken from the agent's 4,000, for the
+ * cursor assistant's spoken answers on Deepgram Aura-2; since 2026-10-27 they are OpenAI gpt-4o-mini-tts, charged in
+ * USD (ext/assist-speech.ts), so the agent has its 4,000 again. The product stays, with no share, so SpendDO's
+ * `speech_neurons` column and older entries still read.
  */
 export type NeuronProduct = "agent" | "ocr" | "embeddings" | "dictation" | "speech";
-export const NEURON_SHARES: Record<NeuronProduct, number> = { agent: 3500, ocr: 500, embeddings: 200, dictation: 300, speech: 500 };
+export const NEURON_SHARES: Record<NeuronProduct, number> = { agent: 4000, ocr: 500, embeddings: 200, dictation: 300, speech: 0 };
 
 /** A run's reservation as the agent loop makes it, plus who it is charged to. Background runs carry the lease's visitor and IP hash. */
 export interface HostedReserveInput {

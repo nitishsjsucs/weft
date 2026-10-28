@@ -1063,7 +1063,7 @@ export const ASSIST_TID = {
   /** The card's one polite status region (what was asked, Working, the short answer or where the long one is). */
   pointed: "assist-pointed",
   toggle: "assist-toggle",
-  /** The card's "Working on it in the panel." line for a task or a handoff, and the working card's Stop. */
+  /** The working pill's line for a task or a handoff, and its Stop. */
   progress: "assist-progress",
   stop: "assist-stop",
   stopFailed: "assist-stop-failed",

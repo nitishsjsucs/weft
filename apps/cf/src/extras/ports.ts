@@ -68,7 +68,7 @@ export interface LobbyExtrasRpc {
   extrasRecordVectors(slot: string, gen: number, ids: string[]): Promise<void>;
 }
 
-/** SpendDO's RPC methods the extras use. */
+/** SpendDO's RPC methods the extras use: neurons for the Workers AI extras, USD for spoken answers. */
 export type SpendExtrasRpc = Pick<HostedSpendLedger, "reserve" | "settle" | "status">;
 
 export interface DurableNamespaceLike<T> {
@@ -89,5 +89,8 @@ export interface HostedExtrasApi {
 }
 /** The front has already applied the mutation gate (lease, human grant, RL_RUN) before it calls dictate. */
 export interface DictateInput { audio: Uint8Array | ArrayBuffer; contentType: string; slot: string | null; gen: number | null; visitor: string | null; ipHash: string | null }
-/** The front has applied the same mutation gate (lease, human grant and Turnstile) and the route RL_RUN before speak. */
-export interface SpeakInput { text: string; slot: string | null; gen: number | null; visitor: string | null; ipHash: string | null }
+/**
+ * The front has applied the same mutation gate (lease, human grant and Turnstile) and the route RL_RUN before speak.
+ * `signal`: the forwarded request's, which aborts when the person goes away (extras http.ts; never over RPC).
+ */
+export interface SpeakInput { text: string; slot: string | null; gen: number | null; visitor: string | null; ipHash: string | null; signal?: AbortSignal }

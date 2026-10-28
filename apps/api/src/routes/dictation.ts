@@ -49,7 +49,7 @@ const windows = new WeakMap<Weft, Window>();
 const windowFor = (weft: Weft) => { let w = windows.get(weft); if (!w) { w = new Window(LOCAL_DICTATION_PER_MINUTE); windows.set(weft, w); } return w; };
 
 /** The body's bytes, or null once more than `max` arrive (the reader is cancelled then; as integrations.ts reads webhooks). */
-async function readCapped(body: ReadableStream<Uint8Array> | null, max: number): Promise<Uint8Array | null> {
+export async function readCapped(body: ReadableStream<Uint8Array> | null, max: number): Promise<Uint8Array | null> {
   if (!body) return new Uint8Array(0);
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];

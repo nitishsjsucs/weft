@@ -39,6 +39,7 @@ import { handoffsRoutes } from "./routes/handoffs";
 import { agentSurfacesRoutes } from "./routes/agent-surfaces";
 import { adminRoutes } from "./routes/admin";
 import { dictationRoutes } from "./routes/dictation";
+import { speechRoutes } from "./routes/speech";
 
 export const ROUTE_MODULES = [
     healthRoutes,
@@ -77,6 +78,7 @@ export const ROUTE_MODULES = [
     agentSurfacesRoutes,
     adminRoutes,
     dictationRoutes,     // the cursor assistant's voice in on Node (POST /_hosted/dictate, outside /v1; its own auth)
+    speechRoutes,        // its spoken answers on Node (POST /_hosted/speak, outside /v1; its own auth)
 ] as const;
 
 export function buildApp(weft: Weft): Hono<WeftEnv> {

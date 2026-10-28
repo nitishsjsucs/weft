@@ -15,6 +15,7 @@ export * from "./gateway";
 export * from "./help";
 export * from "./jobs";
 export * from "./metrics";
+export * from "./mp3";
 export * from "./neurons";
 export * from "./ocr";
 export * from "./pdf";

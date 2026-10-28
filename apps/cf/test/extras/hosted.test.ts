@@ -1,10 +1,11 @@
 // HostedExtras' logic and its wiring from weft-core's bindings (design 3.1, 6.3 and 10): Help search at 30 a day,
-// dictation inside its neuron share, the Platform readout, the model comparison and run catalog writes, and export
+// dictation inside its neuron share, spoken answers through OpenAI (faked) charged in USD to the visitor's world, the
+// Platform readout, the model comparison and run catalog writes, and export
 // downloads that stay inside their world and generation. The bindings are fakes shaped like the real ones: the
 // Lobby counters run over DO SQLite semantics, SpendDO's ledger over the neuron budget.
-import { describe, expect, it } from "vitest";
-import { createHelpSearch, createRunCatalog, DICTATION_MODEL, memoryDailyCounters, memoryNeuronBudget, refreshComparison, type LobbyReadout } from "@weft/cf-extras";
-import { SPEECH_MODEL, speechNeurons } from "../../../../packages/contracts/src/ext/assist-speech";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHelpSearch, createRunCatalog, DICTATION_MODEL, memoryDailyCounters, memoryNeuronBudget, refreshComparison, mp3Seconds, silentMp3, type LobbyReadout, type SpeechSpend } from "@weft/cf-extras";
+import { SPEECH_MODEL, SPEECH_VOICE, speechReserveMicros, speechUsdMicros } from "../../../../packages/contracts/src/ext/assist-speech";
 import type { HostedSpendStatus } from "../../../../packages/contracts/src/ext/cf-agent";
 import { HOSTED_SETTINGS } from "../../../../packages/contracts/src/ext/cf-hosted";
 import { createHostedExtras } from "../../src/extras/hosted";
@@ -21,18 +22,41 @@ const wav = (seconds: number) => {
   return b;
 };
 const status: HostedSpendStatus = { day: "2026-10-26", caps: { runUsd: 0.1, dayUsd: 2, liveUsd: null, visitorDayUsd: 2, ipDayUsd: 2, neuronsDay: 5000 }, spentMicros: { day: 12_000, visitor: null, ip: null, live: 0 }, neurons: { used: 40, byProduct: { agent: 0, ocr: 22, embeddings: 0, dictation: 18, speech: 0 } }, openReservations: 0 };
+/** SpendDO's USD side as the extras see it: what was reserved and settled, and for whom. */
+function usdSpend(): SpeechSpend & { entries: { kind: string; usdMicros: number; input?: Record<string, unknown> }[] } {
+  const entries: { kind: string; usdMicros: number; input?: Record<string, unknown> }[] = [];
+  let n = 0;
+  return {
+    entries,
+    async reserve(input) { entries.push({ kind: "reserve", usdMicros: input.usdMicros, input }); return { ok: true, reservationId: `rsv_${++n}` }; },
+    async settle(_id, usd) { entries.push({ kind: "settle", usdMicros: usd }); },
+  };
+}
+/** OpenAI's speech endpoint, faked: a 2 s MP3, and what it was asked for (never a real call). */
+function fakeSpeechApi() {
+  const asked: { url: string; auth: string | null; body: Record<string, unknown> }[] = [];
+  const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input, init);
+    asked.push({ url: req.url, auth: req.headers.get("authorization"), body: (await req.json()) as Record<string, unknown> });
+    return new Response(silentMp3(2) as Uint8Array<ArrayBuffer>, { headers: { "content-type": "audio/mpeg" } });
+  }) as typeof globalThis.fetch;
+  return { asked, fetch };
+}
 const readout: LobbyReadout = { day: "2026-10-26", level: 0, restoresLeft: 3, leases: { active: 1, pool: 2, waitlist: 0 }, lastSweepAt: "2026-10-26T15:15:00.000Z", shares: {} };
 
 function deps(o: Partial<Parameters<typeof createHostedExtras>[0]> = {}) {
   const counters = memoryDailyCounters();
   const db = d1Shim();
   const metrics = captureMetrics();
+  const speechApi = fakeSpeechApi();
+  const spend = usdSpend();
   return {
-    db, metrics, counters,
+    db, metrics, counters, speechApi, spend,
     api: createHostedExtras({
       help: createHelpSearch({ search: fakeAiSearch(chunks), counters, enabled: () => true }),
-      ai: fakeAi({ [DICTATION_MODEL]: () => ({ text: "Show payroll cost by month", transcription_info: { duration: 2.5 } }), [SPEECH_MODEL]: () => new Uint8Array([0xff, 0xfb, 1, 2]) }),
-      neurons: memoryNeuronBudget(), dictationEnabled: async () => true, speechEnabled: async () => true, catalog: createRunCatalog(db),
+      ai: fakeAi({ [DICTATION_MODEL]: () => ({ text: "Show payroll cost by month", transcription_info: { duration: 2.5 } }) }),
+      neurons: memoryNeuronBudget(), spend, openaiFor: () => ({ baseURL: "https://api.openai.com/v1", apiKey: "sk-test", fetch: speechApi.fetch }),
+      dictationEnabled: async () => true, speechEnabled: async () => true, catalog: createRunCatalog(db),
       platform: async () => ({ day: "2026-10-26", level: 0, dollars: { spentUsd: 0, dayCapUsd: 2, runCapUsd: 0.1 }, neurons: { used: 0, cap: 5000 }, restoresLeft: 3, leases: readout.leases, deadLetters: 0, lastSweepAt: null, shares: {} }),
       files: memoryR2(), metrics, gatewayFor: () => null, ...o,
     }),
@@ -59,15 +83,25 @@ describe("HostedExtras", () => {
     expect(await deps({ ai: null }).api.dictate({ audio: wav(1), contentType: "audio/wav", slot: null, gen: null, visitor: null, ipHash: null })).toMatchObject({ ok: false, code: "DICTATION_DISABLED" });
   });
 
-  it("speaks an answer inside the speech share, charged to the visitor's world, and not when switched off", async () => {
+  it("speaks an answer with OpenAI's voice, charged in USD to the visitor's world, and not when switched off or without a key", async () => {
     const neurons = memoryNeuronBudget();
-    const { api, metrics } = deps({ neurons });
-    const r = await api.speak({ text: "Four paychecks need review.", slot: "slot-1", gen: 3, visitor: "v_1", ipHash: "ip_1" });
-    expect(r).toMatchObject({ ok: true, contentType: "audio/mpeg", chars: 27, neurons: speechNeurons(27) });
-    expect(neurons.used("speech")).toBe(speechNeurons(27));
+    const { api, metrics, speechApi, spend } = deps({ neurons });
+    const text = "Four paychecks need review.";
+    const r = await api.speak({ text, slot: "slot-1", gen: 3, visitor: "v_1", ipHash: "ip_1" });
+    expect(r).toMatchObject({ ok: true, contentType: "audio/mpeg", chars: 27, usdMicros: speechUsdMicros(text, mp3Seconds(silentMp3(2))!) });
+    expect(speechApi.asked).toMatchObject([{ url: "https://api.openai.com/v1/audio/speech", auth: "Bearer sk-test", body: { model: SPEECH_MODEL, voice: SPEECH_VOICE, input: text, response_format: "mp3" } }]);
+    expect(spend.entries).toEqual([
+      { kind: "reserve", usdMicros: speechReserveMicros(text), input: { runId: null, usdMicros: speechReserveMicros(text), model: SPEECH_MODEL, live: true, world: "slot-1:gen-3", visitor: "v_1", ipHash: "ip_1" } },
+      { kind: "settle", usdMicros: speechUsdMicros(text, mp3Seconds(silentMp3(2))!) },
+    ]);
+    // No neurons: the speech share was Aura-2's.
+    expect(neurons.used("speech") + neurons.open()).toBe(0);
     expect(metrics.points).toEqual([{ name: "job.done", value: 27, slot: "slot-1", tags: { kind: "speech" } }]);
-    expect(await deps({ speechEnabled: async () => false }).api.speak({ text: "Hi.", slot: null, gen: null, visitor: null, ipHash: null })).toMatchObject({ ok: false, code: "SPEECH_DISABLED" });
-    expect(await deps({ ai: null }).api.speak({ text: "Hi.", slot: null, gen: null, visitor: null, ipHash: null })).toMatchObject({ ok: false, code: "SPEECH_DISABLED" });
+    const off = deps({ speechEnabled: async () => false });
+    expect(await off.api.speak({ text: "Hi.", slot: null, gen: null, visitor: null, ipHash: null })).toMatchObject({ ok: false, code: "SPEECH_DISABLED" });
+    const keyless = deps({ openaiFor: () => null });
+    expect(await keyless.api.speak({ text: "Hi.", slot: null, gen: null, visitor: null, ipHash: null })).toMatchObject({ ok: false, code: "SPEECH_DISABLED" });
+    expect([...off.speechApi.asked, ...keyless.speechApi.asked, ...off.spend.entries, ...keyless.spend.entries]).toEqual([]);
   });
 
   it("refuses a compressed clip before any model call, since its length cannot be checked first", async () => {
@@ -107,6 +141,7 @@ describe("HostedExtras", () => {
 const ns = <T>(make: (name: string) => T) => ({ idFromName: (name: string) => ({ name }), get: (id: unknown) => make((id as { name: string }).name) });
 
 describe("wiring from weft-core's bindings", () => {
+  afterEach(() => vi.unstubAllGlobals());
   function env(o: Partial<ExtrasEnv> = {}): ExtrasEnv & { calls: string[] } {
     const calls: string[] = [];
     const counters = memoryDailyCounters();
@@ -140,6 +175,38 @@ describe("wiring from weft-core's bindings", () => {
     expect(e.calls).toContain("lobby:lobby");
     expect(e.calls).toContain("spend:spend");
     expect(await createHostedExtras(hostedDepsFromEnv(env({ HELP: undefined }), ctx)).help("tour")).toMatchObject({ ok: false, code: "HELP_DISABLED" });
+  });
+
+  it("speaks through the local stand-in when it is bound, else through AI Gateway with weft-core's OpenAI key, and is off without either", async () => {
+    const asked: { path: string; auth: string | null }[] = [];
+    const answer = (req: Request) => { asked.push({ path: new URL(req.url).pathname, auth: req.headers.get("authorization") }); return new Response(silentMp3(1) as Uint8Array<ArrayBuffer>, { headers: { "content-type": "audio/mpeg" } }); };
+    const ask = (e: ExtrasEnv) => createHostedExtras(hostedDepsFromEnv(e, ctx)).speak({ text: "Hi there.", slot: "slot-1", gen: 1, visitor: "v", ipHash: "i" });
+    expect(await ask(env({ OPENAI_STANDIN: { fetch: async (req) => answer(req) } }))).toMatchObject({ ok: true, contentType: "audio/mpeg" });
+    expect(asked).toEqual([{ path: "/v1/audio/speech", auth: null }]);
+    expect(await ask(env())).toMatchObject({ ok: false, code: "SPEECH_DISABLED" });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => answer(new Request(input, init)));
+    expect(await ask(env({ OPENAI_API_KEY: "sk-test", WEFT_AIG_ACCOUNT_ID: "acct", WEFT_AIG_GATEWAY: "weft-gw" }))).toMatchObject({ ok: true });
+    expect(asked.at(-1)).toEqual({ path: "/v1/acct/weft-gw/openai/audio/speech", auth: "Bearer sk-test" });
+  });
+
+  it("keeps a spoken answer out of the gateway's logs while KV aig.collect_log is false, and cancels the call when the person goes away", async () => {
+    const seen: (string | null)[] = [];
+    let cancelled = 0;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push(new Request(input, init).headers.get("cf-aig-collect-log"));
+      if (init?.signal?.aborted) { cancelled++; return Promise.reject(new DOMException("Aborted", "AbortError")); }
+      return Promise.resolve(new Response(silentMp3(1) as Uint8Array<ArrayBuffer>, { headers: { "content-type": "audio/mpeg" } }));
+    });
+    const gateway = { OPENAI_API_KEY: "sk-test", WEFT_AIG_ACCOUNT_ID: "acct", WEFT_AIG_GATEWAY: "weft-gw" };
+    const ask = (e: ExtrasEnv, signal?: AbortSignal) => createHostedExtras(hostedDepsFromEnv(e, ctx)).speak({ text: "Hi there.", slot: "slot-1", gen: 1, visitor: "v", ipHash: "i", ...(signal ? { signal } : {}) });
+    expect(await ask(env({ ...gateway, CONFIG: memoryKv({ "aig.collect_log": "false" }) }))).toMatchObject({ ok: true });
+    expect(await ask(env({ ...gateway, CONFIG: memoryKv({}) }))).toMatchObject({ ok: true });
+    expect(seen).toEqual(["false", null]);
+    // The forwarded request's signal (extras http.ts) aborts as the person goes: the call to OpenAI stops with it.
+    const gone = new AbortController();
+    gone.abort();
+    expect(await ask(env({ ...gateway, CONFIG: memoryKv({}) }), gone.signal)).toMatchObject({ ok: false, code: "SPEECH_FAILED" });
+    expect(cancelled).toBe(1);
   });
 
   it("reuses the Platform readout for 30 s per isolate: any number of anonymous reads make one Lobby RPC and no SpendDO or counter call", async () => {
