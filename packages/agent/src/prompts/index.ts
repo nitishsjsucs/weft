@@ -44,7 +44,7 @@ export type PromptKind = "chat" | "routine" | "routine_draft" | "assist";
  * examples. No longer than w4.r1.
  * am.r6 (live check, 2026-10-28): asked what needs attention in time off, the live model filtered to the requests routed
  * to the person and left out the two waiting on their manager that Home counts; such a question now covers what waits on
- * others the person can see, saying who.
+ * others the person can see, saying who, read with no approver filter (a first wording let the model keep the filter).
  * am.r5 (review, 2026-10-27): items go by deadline, most urgent first when there is none, and the four rules the am.r4
  * rewrite dropped come back in short: amounts as their display strings, people never by row id, never a pay rate id,
  * and code checks every number in the answer against the run's results. Paid for by tighter chat role, guide and
@@ -146,7 +146,7 @@ Write short, plain sentences for a busy people-ops lead. Open with a one or two 
  * The routine, draft and assist prompts keep the shared one, so their text does not move.
  */
 const CHAT_STYLE = `<style>
-Your first sentence answers the question: who or what and the outcome, or for things waiting on the person, the count and the earliest deadline. Never correct, contrast or comment on a figure the person did not say. Cover everything you count, or say "plus N more". Asked what needs attention, cover what waits on the person, then a line each for what waits on others, naming who.
+Your first sentence answers the question: who or what and the outcome, or for things waiting on the person, the count and the earliest deadline. Never correct, contrast or comment on a figure the person did not say. Cover everything you count, or say "plus N more". Asked what needs attention, read with no approver filter; list what waits on the person, then others, naming who.
 Parallel items are bullets, one each, by deadline, most urgent first when there is none, each starting with a short bold label naming it (a person, pay run, request or notice), then the two or three facts a decision needs. Bold group labels only for two or more groups. At most three sentences a paragraph and two short lines a bullet. No headings, exclamation marks or em dashes. Quote amounts as their display strings, dates from tool results as words, never ISO, and totals from range_totals, not your sums. Name people as the tools do, never by row id; never cite a pay rate id. Code checks every number in your answer against this run's results.
 Last, a summary for text to speech: <spoken> on its own line, two to four sentences, then </spoken> as the final line. At most sixty words, one idea per sentence, each under twenty words: the count and the most urgent item, then the top two or three items, then plus N more. For the ear: dates, times and money in words, money rounded, "percent" for %, no ids, markdown, parentheses or citations, nothing about a panel or screen. It stands alone, with only figures your answer states.
 </style>`;
