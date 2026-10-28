@@ -205,7 +205,7 @@ async function seedHistory(L: Layer): Promise<void> {
   // Open hand-offs to a tax specialist, and one already resolved.
   const hand = [
     { kind: "tax_specialist", reason: "deposit_schedule_question", summary: "The IRS letter asks whether Larkspur moves to a semiweekly deposit schedule next year; a tax specialist should confirm the lookback period.", status: "open", createdAt: pt("2026-10-22", 10), subjectRef: "txa_0001" },
-    { kind: "tax_specialist", reason: "multi_state_withholding", summary: "Noor Castellanos will work remotely from Colorado; confirm the CO withholding and FAMLI setup before her first payroll.", status: "acknowledged", createdAt: pt("2026-10-23", 14), subjectRef: "offr_0001", assignee: "usr_theo" },
+    { kind: "tax_specialist", reason: "multi_state_withholding", summary: "Noor Castellanos's offer is for remote work from Colorado, starting Nov 2 if she accepts; confirm the CO withholding and FAMLI setup before her first payroll.", status: "acknowledged", createdAt: pt("2026-10-23", 14), subjectRef: "offr_0001", assignee: "usr_theo" },
     { kind: "hr_person", reason: "leave_question", summary: "Talia Brennan asked about paid family leave timing; Sam answered with the NY PFL guide.", status: "resolved", createdAt: pt("2026-09-08", 11), subjectRef: "wrk_0028", resolvedAt: pt("2026-09-09", 15), note: "Answered with the NY PFL guide." },
   ];
   for (const h of hand) {
@@ -679,7 +679,7 @@ const MEMORY_DOCS: { path: string; day: string; id: string; type: string; links:
   { path: "workstreams/q4-open-enrollment.md", day: "2026-10-05", id: "ws-q4-open-enrollment", type: "workstream", links: ["entities/people/wrk_0025"], message: "workstream: Q4 open enrollment",
     body: "# Q4 open enrollment\n\nOwner [[entities/people/wrk_0025|Sam Okafor]]. The 2027 window is open; stragglers get a nudge once the carrier rates are final.\n" },
   { path: "workstreams/co-expansion.md", day: "2026-10-20", id: "ws-co-expansion", type: "workstream", links: ["entities/people/wrk_0004", "entities/people/wrk_0001"], message: "workstream: Colorado expansion",
-    body: "# Colorado expansion\n\nFirst Colorado hire starts Nov 2 under [[entities/people/wrk_0004|Imani Ferreira]]. Withholding and unemployment registrations are still to do. Sponsor [[entities/people/wrk_0001|Vic Akisole]].\n" },
+    body: "# Colorado expansion\n\nThe offer to the first Colorado hire, Noor Castellanos, is out and not accepted yet; she would start Nov 2 under [[entities/people/wrk_0004|Imani Ferreira]]. Withholding and unemployment registrations are still to do. Sponsor [[entities/people/wrk_0001|Vic Akisole]].\n" },
   // The guided tour opens the SUI rate notice procedure; this thread links it, so its Backlinks are not empty.
   { path: "workstreams/2026-agency-notices.md", day: "2026-09-25", id: "ws-2026-agency-notices", type: "workstream", links: ["knowledge/procedures/state-sui-rate-notice.md", "entities/agencies/ca_edd-combined.md"], message: "workstream: 2026 agency notices",
     body: "# 2026 agency notices\n\nIn February, New York's unemployment rate notice went through [[knowledge/procedures/state-sui-rate-notice|the state SUI rate notice procedure]]: the rate change waited for Vic's approval. The Texas rate notice confirmed an unchanged rate. The [[entities/agencies/ca_edd-combined|EDD]] statement of benefit charges is still in review.\n" },

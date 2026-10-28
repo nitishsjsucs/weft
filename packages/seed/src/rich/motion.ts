@@ -72,6 +72,8 @@ async function email(L: MotionApi, to: string, subject: string, body: string, ki
 async function seedHiring(L: MotionApi, ws: W[]): Promise<string | null> {
   const { tx } = L;
   const imani = "wrk_0004";
+  // An offer's manager is its department's lead unless one is named, as documents.create_offer sets it.
+  const leadOf = new Map((await tx.select().from(departments)).map((d) => [d.id, d.leadWorkerId]));
   type O = { first: string; last: string; title: string; dept: string; wkp: string; state: string; base: number; start: string; status: string; created: string; sent?: string; viewed?: string; voided?: string; expires?: string; accepted?: string };
   const list: O[] = [
     { first: "Tess", last: "Harlow", title: "Firmware Test Engineer", dept: "dpt_hardware", wkp: "wkp_oakland", state: "CA", base: 13_800_000, start: "2026-12-07", status: "draft", created: pt("2026-10-23", 15) },
@@ -104,13 +106,14 @@ async function seedHiring(L: MotionApi, ws: W[]): Promise<string | null> {
       L.bump("principals");
     }
     await tx.insert(offers).values({ id, companyId: CO, candidateFirst: o.first, candidateLast: o.last, candidateEmail: mail, title: o.title, departmentId: o.dept, workplaceId: o.wkp,
-      workState: o.state, managerId: o.dept === "dpt_hardware" ? imani : null, baseCents: o.base, payKind: "salary", startDate: o.start, status: o.status, acceptedAt: o.accepted ?? null,
+      workState: o.state, managerId: leadOf.get(o.dept) ?? null, baseCents: o.base, payKind: "salary", startDate: o.start, status: o.status, acceptedAt: o.accepted ?? null,
       workerId, createdAt: o.created, sentAt: o.sent ?? null, viewedAt: o.viewed ?? null, voidedAt: o.voided ?? null, expiresOn: o.expires ?? null, documentId: null });
     L.bump("offers");
     if (o.status !== "draft") {
       // The letter and the agreement documents.send_offer writes (core offerLetterFor and confidentialityText), so the
       // portal shows and signs the same text, and its sha256, as for an offer sent from the app.
-      const status = o.status === "accepted" ? "signed" : o.status === "voided" ? "voided" : "sent";
+      // An expired or voided offer's unsigned documents are voided, as documents.expire_offers and void_offer leave them.
+      const status = o.status === "accepted" ? "signed" : o.status === "voided" || o.status === "expired" ? "voided" : "sent";
       const ids = await offerDocuments(L, id, reserved, status, o.sent ?? o.created, o.accepted ?? null);
       await tx.update(offers).set({ documentId: ids.letter }).where(eq(offers.id, id));
     }
@@ -137,6 +140,25 @@ async function seedHiring(L: MotionApi, ws: W[]): Promise<string | null> {
   }
   void ws;
   return hireId;
+}
+
+/**
+ * Noor Castellanos's offer (planted by the base seed as sent, with no dates) gets what sending it wrote: drafted on
+ * Oct 19 with the default expiry (two weeks out, capped the day before the Nov 2 start), sent the next morning with
+ * its letter and agreement from core's templates, and the email that told her. It stays sent and unanswered, so the
+ * tour can still mark it accepted. No portal persona is planted: none of her documents names a reserved worker id.
+ */
+async function seedNoorSend(L: MotionApi): Promise<void> {
+  const { tx } = L;
+  const [noor] = await tx.select().from(offers).where(eq(offers.id, "offr_0001"));
+  if (!noor || noor.status !== "sent" || noor.sentAt) return;
+  const created = pt("2026-10-19", 15);
+  const sent = pt("2026-10-20", 10);
+  await tx.update(offers).set({ createdAt: created, sentAt: sent, expiresOn: "2026-11-01" }).where(eq(offers.id, noor.id));
+  const ids = await offerDocuments(L, noor.id, null, "sent", sent, null);
+  await tx.update(offers).set({ documentId: ids.letter }).where(eq(offers.id, noor.id));
+  await email(L, noor.candidateEmail, `Your offer from Larkspur Robotics: ${noor.title}`, `Hi ${noor.candidateFirst}, your offer is ready to review and sign in the Weft portal. It expires on 2026-11-01.`, "offer_sent", noor.id, sent);
+  L.action({ ts: created, actorKind: "human", actorId: "usr_sam", command: "offers.create", args: { offer_id: noor.id }, summary: `Drafted offer ${noor.id} for ${noor.candidateFirst} ${noor.candidateLast}, ${noor.title}`, reversible: "no" });
 }
 
 /** Paid claims from January to August, reimbursed on the previous provider's payroll (the imported runs carry them). */
@@ -285,6 +307,7 @@ async function seedExpenseDecisions(L: MotionApi, ws: W[]): Promise<void> {
 
 export async function seedRichMotion(L: MotionApi, ws: W[]): Promise<void> {
   await seedExpenseDecisions(L, ws);
+  await seedNoorSend(L);
   const hireId = await seedHiring(L, ws);
   await seedPortalHires(L);
   await seedExpenseHistory(L, ws);

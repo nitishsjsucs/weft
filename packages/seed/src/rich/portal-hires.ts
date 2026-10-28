@@ -26,7 +26,7 @@ type Hire = {
 };
 
 export const PORTAL_HIRES: readonly Hire[] = [
-  { first: "Odette", last: "Marsh", title: "Customer Success Manager", dept: "dpt_gtm", wkp: "wkp_brooklyn", state: "NY", tz: "America/New_York", base: 10_400_000, start: "2026-11-02", manager: null,
+  { first: "Odette", last: "Marsh", title: "Customer Success Manager", dept: "dpt_gtm", wkp: "wkp_brooklyn", state: "NY", tz: "America/New_York", base: 10_400_000, start: "2026-11-02", manager: "wrk_0024",
     created: pt("2026-10-01", 10), sent: pt("2026-10-01", 11), viewed: pt("2026-10-01", 17), accepted: pt("2026-10-02", 9), expires: "2026-10-08", done: KINDS, screening: "clear" },
   { first: "Tobias", last: "Wren", title: "Mechanical Technician", dept: "dpt_hardware", wkp: "wkp_oakland", state: "CA", tz: "America/Los_Angeles", base: 8_800_000, start: "2026-11-30", manager: "wrk_0004",
     created: pt("2026-10-19", 14), sent: pt("2026-10-19", 15), viewed: pt("2026-10-20", 8), accepted: pt("2026-10-21", 10), expires: "2026-10-26", done: ["sign_offer", "federal_w4"], screening: "pending" },
