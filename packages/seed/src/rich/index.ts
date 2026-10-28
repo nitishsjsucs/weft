@@ -32,8 +32,8 @@ import { createSimulators, renderScenarioAt } from "@weft/sim";
 import type { SeedContext } from "../context";
 import { seedReconciliation, seedRichMotion, stoppedAt, type MotionApi } from "./motion";
 import { seedBlobMode } from "../blobs";
-import { seedImportedPayHistory } from "./pay-history";
-import { enrollLeaver, finalPayDetail, seedTurnover, terminateLeaverEnrollments } from "./turnover";
+import { IMPORT_THROUGH, seedImportedPayHistory } from "./pay-history";
+import { closedLeaverAccounts, enrollLeaver, finalPayDetail, seedTurnover, sendCobraNotice, terminateLeaverEnrollments } from "./turnover";
 import { SEED_CHAT } from "../it";
 import { IMPORT_DATE, TIME_OFF_REQUESTS } from "../w3-timeoff";
 import { applyShowcaseFiles, applyShowcaseMemory, applyShowcaseRows, readShowcaseFixture } from "./showcase";
@@ -709,16 +709,23 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
   // Married, on the PPO, dental and vision for employee and spouse and saving 4% in the 401(k), until the end of July.
   L.bump("benefit_enrollments", await enrollLeaver(tx, leaverId, "2024-02-12", "ee_spouse", ["ppo", "dental", "vision", "k401"]));
   const done = await newId(tx, "ofb_");
-  await tx.insert(offboardingCases).values({ id: done, companyId: CO, workerId: leaverId, kind: "voluntary", lastDay, reasonNote: "Relocating to be closer to family", status: "complete", createdAt: pt("2026-07-01", 10), closedAt: pt("2026-07-31", 12) });
+  const reason = "Relocating to be closer to family";
+  await tx.insert(offboardingCases).values({ id: done, companyId: CO, workerId: leaverId, kind: "voluntary", lastDay, reasonNote: reason, status: "complete", createdAt: pt("2026-07-01", 10), closedAt: pt("2026-07-31", 12) });
+  // His Workspace and chat accounts, closed out the day after his last day as the steps close them, and the COBRA
+  // notice the step sent to his personal address, in the engine's words.
+  const closed = pt("2026-07-18", 10);
+  const access = await closedLeaverAccounts(tx, { id: leaverId, firstName: "Rafael", lastName: "Ostrander", departmentId: "dpt_operations", startDate: "2024-02-12" }, (t, n) => L.bump(t, n));
+  const cobraTo = await sendCobraNotice(tx, leaverId, done, closed, (t, n) => L.bump(t, n));
   const stepsDone: [string, string][] = [
-    ["final_pay", finalPayDetail({ workState: "CA", endDate: lastDay })], ["directory_suspend", "Suspended Workspace rafael.ostrander"],
-    ["sso_deactivate", "Suspended SSO rafael.ostrander"], ["group_removal", "Removed 3 group memberships"], ["app_removal", "Removed Chat rafael.ostrander"],
-    ["device_lock", "Locked 1 device; returned to the Oakland office on Jul 20"], ["cobra_notice", "COBRA notice emailed to rafael.ostrander@mail.example"], ["benefits_terminate", "Terminated 4 enrollments, effective through Jul 31"],
+    ["final_pay", finalPayDetail({ workState: "CA", endDate: lastDay })], ["directory_suspend", access.directory],
+    ["sso_deactivate", "No SSO account on file"], ["group_removal", access.groups], ["app_removal", access.apps],
+    ["device_lock", "Locked 1 device; returned to the Oakland office on Jul 20"], ["cobra_notice", `COBRA notice emailed to ${cobraTo}`], ["benefits_terminate", "Terminated 4 enrollments, effective through Jul 31"],
   ];
   for (const [kind, detail] of stepsDone) {
-    await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId: done, kind, status: "done", detail, doneAt: pt(kind === "final_pay" ? lastDay : "2026-07-18", 10) });
+    await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId: done, kind, status: "done", detail, doneAt: kind === "final_pay" ? pt(lastDay, 10) : closed });
   }
-  L.action({ ts: pt("2026-07-01", 10), actorKind: "human", actorId: "usr_sam", command: "offboarding.start", args: { worker_id: leaverId, last_day: lastDay }, summary: `Started offboarding for Rafael Ostrander (${leaverId}), last day ${lastDay}`, reversible: "no" });
+  L.action({ ts: pt("2026-07-01", 10), actorKind: "human", actorId: "usr_sam", command: "offboarding.terminate", args: { worker_id: leaverId, kind: "voluntary", last_day: lastDay, reason_note: reason },
+    summary: `Terminated Rafael Ostrander (${leaverId}), last day ${lastDay}; opened offboarding case ${done}`, reversible: "no" });
   // His 2024 onboarding checklist and signed documents, as every employee who joined before him has them, and the final
   // pay statement sent with his final pay, which says what the case's final pay step says.
   const [rafael] = await tx.select().from(workers).where(eq(workers.id, leaverId));
@@ -741,7 +748,7 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
       L.bump("documents");
     }
   }
-  // An open resignation, opened as offboarding.start opens one: nothing has run yet. Access, the laptop and final pay
+  // An open resignation, opened as offboarding.terminate opens one: nothing has run yet. Access, the laptop and final pay
   // wait for the last day, the COBRA notice and the benefits end wait for final pay, and the SSO step starts skipped
   // because no one at Larkspur has an SSO account. Jonah has no benefit enrollments, so the benefits step will find none.
   const jonah = ws.find((w) => w.id === "wrk_0016");
@@ -755,14 +762,15 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
       ["cobra_notice", "pending", "Email the COBRA continuation notice"], ["benefits_terminate", "pending", "End enrollments at the end of the month"],
     ];
     for (const [kind, status, detail] of plan) await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId: open, kind, status, detail, doneAt: status === "skipped" ? opened : null });
-    // What offboarding.start does to the person: they are offboarding from the day the case opens, with the last day as
+    // What offboarding.terminate does to the person: they are offboarding from the day the case opens, with the last day as
     // their end date, so every screen and the agent's people reads agree with the open case.
     await tx.update(workers).set({ status: "offboarding", endDate: "2026-11-13", updatedAt: pt("2026-10-16", 15) }).where(eq(workers.id, jonah.id));
-    L.action({ ts: pt("2026-10-16", 15), actorKind: "human", actorId: "usr_sam", command: "offboarding.start", args: { worker_id: jonah.id, last_day: "2026-11-13" }, summary: `Started offboarding for ${name(jonah)} (${jonah.id}), last day 2026-11-13`, reversible: "no" });
+    L.action({ ts: pt("2026-10-16", 15), actorKind: "human", actorId: "usr_sam", command: "offboarding.terminate", args: { worker_id: jonah.id, kind: "voluntary", last_day: "2026-11-13", reason_note: "Resigned to start a graduate program" },
+      summary: `Terminated ${name(jonah)} (${jonah.id}), last day 2026-11-13; opened offboarding case ${open}`, reversible: "no" });
   }
   // Owen Mercer: the base world gives him a last day of Oct 23 (the carrier reconciliation reads it) and pays him
   // through it on the Oct 30 draft, but never offboards him. Here he resigned on Oct 9 and the case ran as
-  // offboarding.start and its steps run it, the SSO step skipped from the start (no one at Larkspur has an SSO account).
+  // offboarding.terminate and its steps run it, the SSO step skipped from the start (no one at Larkspur has an SSO account).
   // Final pay came first, as offboarding.final_pay pays it (New York allows the next regular payday; Weft pays on the
   // last day): on Thu Oct 22 Theo ran it, a dismissal run paying on Fri Oct 23 with his wages through the last day, the
   // period's benefit deductions and his unused vacation, which the vacation policy pays out at separation. The run
@@ -793,7 +801,7 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
       ["device_lock", "done", "Locked 1 device remotely"], ["cobra_notice", "done", `COBRA notice emailed to ${personalEmail}`],
       ["benefits_terminate", "done", `Terminated ${enrolled.length} ${enrolled.length === 1 ? "enrollment" : "enrollments"}, effective through ${payroll.shortDay(through, 2026)}`],
     ];
-    // The case's steps as offboarding.start writes them: the SSO step skipped, with nothing to act on, and every other
+    // The case's steps as offboarding.terminate writes them: the SSO step skipped, with nothing to act on, and every other
     // one open until it runs.
     const stepIds = new Map<string, string>();
     for (const [kind, status, detail] of [["final_pay", "pending", "Dismissal run through the last day, with unused PTO"], ...steps] as [string, string, string][]) {
@@ -803,7 +811,8 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
       await tx.insert(offboardingSteps).values({ id, caseId, kind, status: skipped ? "skipped" : "pending", detail: skipped || kind === "final_pay" ? detail : "", doneAt: skipped ? opened : null });
     }
     await tx.update(workers).set({ status: "offboarding", personalEmail, updatedAt: opened }).where(eq(workers.id, owen.id));
-    L.action({ ts: opened, actorKind: "human", actorId: "usr_sam", command: "offboarding.start", args: { worker_id: owen.id, last_day: last }, summary: `Started offboarding for ${name(owen)} (${owen.id}), last day ${last}`, reversible: "no" });
+    L.action({ ts: opened, actorKind: "human", actorId: "usr_sam", command: "offboarding.terminate", args: { worker_id: owen.id, kind: "voluntary", last_day: last, reason_note: "Resigned to join a customer's team" },
+      summary: `Terminated ${name(owen)} (${owen.id}), last day ${last}; opened offboarding case ${caseId}`, reversible: "no" });
     const paidAt = pt(addDays(last, -1), 15);
     const args = { case_id: caseId, pay_unused_pto: true };
     const fp = await L.exec<{ run_id: string; settle_at: string }>("offboarding.final_pay", args, paidAt, THEO);
@@ -825,6 +834,8 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
       await tx.update(itAccounts).set({ status: "suspended", groupsJson: "[]" }).where(eq(itAccounts.id, a.id));
       if (a.simRef) await tx.update(simIdpAccounts).set({ status: "suspended", groupsJson: "[]" }).where(eq(simIdpAccounts.id, a.simRef));
     }
+    // The COBRA notice the step emailed, as the step writes it (the plans he can continue), before his coverage ended.
+    await sendCobraNotice(tx, owen.id, caseId, closeOut, (t, n) => L.bump(t, n));
     for (const e of enrolled) await tx.update(benefitEnrollments).set({ status: "terminated", effectiveTo: e.effectiveTo !== null && e.effectiveTo < through ? e.effectiveTo : through }).where(eq(benefitEnrollments.id, e.id));
     for (const [kind, status, detail] of steps) {
       if (status !== "done") continue;
