@@ -35,9 +35,10 @@ export interface SpokenReply { spoken: string | null }
 
 /** Where a block (or a "Spoken:" label) stops short of its end: a task's per-card lines and its Next line (present.ts). */
 const FINALE_LINE = String.raw`^[ \t]*(?:\[prp_|Next:)`;
-const BLOCK_RE = new RegExp(String.raw`<\s*spoken\s*>([\s\S]*?)(?:<\s*\/\s*spoken\s*>|(?=${FINALE_LINE})|(?![\s\S]))`, "gim");
+// A closing tag the model wrote without its ">" ("</spoken" at the very end, seen live 2026-10-28) still closes the block.
+const BLOCK_RE = new RegExp(String.raw`<\s*spoken\s*>([\s\S]*?)(?:<\s*\/\s*spoken\s*>?|(?=${FINALE_LINE})|(?![\s\S]))`, "gim");
 const FINALE_RE = new RegExp(FINALE_LINE, "m");
-const STRAY_TAG_RE = /<\s*\/?\s*spoken\s*>/gi;
+const STRAY_TAG_RE = /<\s*\/?\s*spoken\s*>?/gi;
 /** A line that opens "Spoken:" (bold or not), for a model that wrote the label instead of the tags. */
 const LABEL_RE = /^[ \t]*(?:\*\*|__)?spoken(?: summary)?(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?/gim;
 

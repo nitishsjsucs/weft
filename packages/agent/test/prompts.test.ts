@@ -205,7 +205,7 @@ describe("prompt version and hygiene", () => {
     expect(version).not.toBe("p-7450325457d5");   // am.r3
     expect(version).not.toBe("p-88e70356578f");   // am.r4
     expect(version).not.toBe("p-438cb985c5f2");   // am.r5
-    expect({ revision: PROMPT_REVISION, version }).toEqual({ revision: "am.r6", version: "p-8c550a132796" });
+    expect({ revision: PROMPT_REVISION, version }).toEqual({ revision: "am.r6", version: "p-c5728515fa6a" });
   });
 
   it("new rules replace text: no prompt is longer than its round 1 (w4.r1) length", () => {

@@ -359,3 +359,13 @@ describe("through the loop, and on demand", () => {
 function wordsOf(s: string): number {
   return s.split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w)).length;
 }
+
+describe("a closing tag written without its bracket", () => {
+  it("still closes the block, so no tag reaches the spoken words or the answer (seen live, 2026-10-28)", async () => {
+    const { splitSpoken } = await import("../../contracts/src/ext/spoken");
+    const out = splitSpoken("Three pending time-off items need attention.\n\n<spoken>\nThree pending time-off items need attention. Ruth Okoro's vacation has a coverage conflict. </spoken");
+    expect(out.answer).toBe("Three pending time-off items need attention.");
+    expect(out.spoken).toBe("Three pending time-off items need attention. Ruth Okoro's vacation has a coverage conflict.");
+  });
+});
+
