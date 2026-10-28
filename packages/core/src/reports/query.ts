@@ -92,11 +92,13 @@ async function payrollCost(tx: DbTx, q: ReportQuery): Promise<{ rows: ReportRow[
     FROM payroll_runs
     WHERE company_id = ${q.companyId} AND status IN ('processing', 'processed') AND payday BETWEEN ${q.from} AND ${q.to}
     GROUP BY m ORDER BY m`);
-  // Contractor payouts on the same cash basis as payday: the month the rail delivered them, not the month booked.
+  // Paid contractor payouts by their pay date (scheduled_for), as runs go by payday, so a payout dated Sep 30 that
+  // the rail delivered on Oct 2 is September's cost. reports.breakdown's contractor_vs_employee_cost_by_month and the
+  // exec figures use the same basis, so every surface puts a payout in the same month.
   const contractors = await tx.all<{ m: string; usd: number }>(sql`
-    SELECT substr(cp.delivered_at, 1, 7) AS m, sum(cp.usd_cents) AS usd
+    SELECT substr(cp.scheduled_for, 1, 7) AS m, sum(cp.usd_cents) AS usd
     FROM contractor_payments cp JOIN workers w ON w.id = cp.worker_id
-    WHERE w.company_id = ${q.companyId} AND cp.status = 'paid' AND cp.delivered_at IS NOT NULL AND substr(cp.delivered_at, 1, 10) BETWEEN ${q.from} AND ${q.to}
+    WHERE w.company_id = ${q.companyId} AND cp.status = 'paid' AND cp.scheduled_for BETWEEN ${q.from} AND ${q.to}
     GROUP BY m ORDER BY m`);
   // The drivers beside the cost (round 1 R4): who was paid and who joined or left in the same period, so a question
   // about a change in cost has its headcount evidence in the same result instead of a second metric call.

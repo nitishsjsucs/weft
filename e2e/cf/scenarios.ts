@@ -153,7 +153,7 @@ const s7: Scenario = {
     const run = await ask(w, "Show payroll cost by month");
     eq(run.status, "done", "chart run status");
     has(run.summary, "Sep 2026 $537,996.96", "chart answer");
-    has(run.summary, "Oct 2026 (to date) $287,078.55", "chart answer");
+    has(run.summary, "Oct 2026 (to date) $267,984.55", "chart answer");
     const trace = JSON.stringify(await w.get(`/api/v1/agent/runs/${run.id}/trace`));
     has(trace, "$5,302,554.78", "chart total in the run's tool result");
     has(trace, "stacked_bar", "chart kind");
@@ -163,7 +163,7 @@ const s7: Scenario = {
     check(rate && rate.amount.amount === 13_924_000, `Lena Brooks's pay rate from 2026-10-16 is $139,240.00 (got ${JSON.stringify(rate?.amount ?? null)})`);
     const first = await w.get<{ seq: number; command: string; ts: string }>("/api/v1/actions/1");
     check(/2026-10-09/.test(first.ts), `audit #1 is recorded Oct 9 (got ${first.ts} ${first.command})`);
-    return `Sep 2026 $537,996.96, Oct 2026 to date $287,078.55, total $5,302,554.78; Lena Brooks ${rate.amount.display} effective Oct 16, audit #1 ${first.command} on ${first.ts.slice(0, 10)}`;
+    return `Sep 2026 $537,996.96, Oct 2026 to date $267,984.55, total $5,302,554.78; Lena Brooks ${rate.amount.display} effective Oct 16, audit #1 ${first.command} on ${first.ts.slice(0, 10)}`;
   },
 };
 
