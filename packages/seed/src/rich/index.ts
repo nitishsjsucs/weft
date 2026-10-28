@@ -5,12 +5,12 @@
 // Rules: it adds rows and leaves the planted ones alone (the three processed pay runs, Ruth's coverage conflict, the 8
 // expenses in review, the DE 2088 flow, Noor's offer, the open October reconciliation). Where its history changes what
 // the engine owes a planted row, it runs the engine's own code as of the moment that history happened: Owen Mercer's
-// final pay is offboarding.final_pay, and the claims approved before the Oct 30 draft and the leave approved inside it
-// reach the draft as expenses.schedule and time_off.decide put them there (settleOpenDraft). Ids come from the same id
-// counters the app uses, timestamps are fixed sim-clock instants before the seed time, every domain is *.example, and
-// nothing here calls a model. The agent's runs are real: the showcase runs (./showcase.ts), recorded once on the live
-// model by `pnpm seed:record-showcase`, are replayed as the last step, on exactly the world this layer builds before
-// them.
+// final pay is offboarding.final_pay, the claims approved before the Oct 30 draft and the leave approved inside it
+// reach the draft as expenses.schedule and time_off.decide put them there (settleOpenDraft), and filed returns are
+// prepared with tax.prepare_filing. Ids come from the same id counters the app uses, timestamps are fixed sim-clock
+// instants before the seed time, every domain is *.example, and nothing here calls a model. The agent's runs are
+// real: the showcase runs (./showcase.ts), recorded once on the live model by `pnpm seed:record-showcase`, are
+// replayed as the last step, on exactly the world this layer builds before them.
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { PREBUILT } from "@weft/routines";
 import {
@@ -18,9 +18,9 @@ import {
   complianceItems, expensePolicies, onboardingTasks, paychecks, payRates, payrollRuns, proposals, simAgencyMail, simChatMessages, simRailTransfers, simRegistrations,
   taxAccounts, taxProfiles, timeOffAssignments, timeOffLedger, timeOffRequests, workers, withWriteLock, type DbTx,
 } from "@weft/db";
-import { canonicalJson, commands, directCtx, directDeps, expenses as expenseRules, newId, offboarding, payroll, runDirect, sha256Hex } from "@weft/core";
+import { canonicalJson, commands, complianceRules, directCtx, directDeps, expenses as expenseRules, newId, offboarding, payroll, runDirect, sha256Hex } from "@weft/core";
 import { EXPENSE_RATES, type ExecContext, type Preview, type SimClock, type Simulators } from "@weft/contracts";
-import { createSimulators } from "@weft/sim";
+import { createSimulators, renderScenarioAt } from "@weft/sim";
 import type { SeedContext } from "../context";
 import { seedRichMotion, type MotionApi } from "./motion";
 import { seedBlobMode } from "../blobs";
@@ -35,6 +35,7 @@ const AGENT = "agt_weft";
 const THEO = { id: "usr_theo", kind: "human", role: "payroll_admin" } as const;
 const SYSTEM = { id: "svc_events", kind: "service", role: null } as const;
 /** Action keys whose seq a row records once flushActions has numbered the chain. */
+const NY_RATE_ACTION = "ny_sui_rate_2026";
 const OWEN_FINAL_PAY_ACTION = "owen_final_pay";
 type W = typeof workers.$inferSelect;
 
@@ -220,18 +221,29 @@ async function seedHistory(L: Layer): Promise<void> {
     L.action({ ts: at, actorKind: "human", actorId: "usr_theo", command: "payroll.submit_run", args: { run_id: run.id }, summary: `Submitted ${run.id}: ${included} paychecks, ${money(bank)} to the bank`, reversible: "no" });
     L.action({ ts: run.processedAt ?? pt(run.payday, 6), actorKind: "system", actorId: "svc_events", command: "payroll.mark_processed", args: { run_id: run.id }, summary: `Processed ${run.id}: paychecks settled`, reversible: "no" });
   }
-  // The NY DOL 2026 rate notice (the notice row is planted and already resolved): Vic applied the new rate on Feb 14,
-  // as tax.update_rate records it, reversible through tax.revert_rate.
+  // The NY DOL 2026 rate notice (the notice row is planted and already resolved): Vic applied the new rate when the
+  // notice was resolved, as tax.update_rate records it, reversible through tax.revert_rate. The 3.80% row it replaced
+  // is kept, superseded by that action (both rows name its seq once flushActions has numbered the chain).
   {
     const [ny] = await L.tx.select().from(taxAccounts).where(eq(taxAccounts.agency, "ny_dol"));
     const [nyRate] = await L.tx.select().from(employerTaxRates).where(eq(employerTaxRates.source, "notice:ntc_0001"));
+    const [notice] = await L.tx.select().from(notices).where(eq(notices.id, "ntc_0001"));
+    const resolvedAt = (JSON.parse(notice?.resolutionJson ?? "{}") as { resolvedAt?: string }).resolvedAt ?? "2026-02-16T18:00:00.000Z";
     const args = { tax_account_id: ny?.id ?? "txa_ny_dol", code: "sui", rate: nyRate?.rate ?? "0.041", effective_from: nyRate?.effectiveFrom ?? "2026-01-01", source_notice_id: "ntc_0001" };
-    L.action({ ts: "2026-02-14T19:05:00.000Z", actorKind: "human", actorId: "usr_dana", command: "tax.update_rate", args, summary: `Updated NY SUI rate 3.80% to 4.10% effective 2026-01-01${nyRate ? ` (${nyRate.id})` : ""}`,
-      reversible: nyRate ? "yes" : "no", reverse: nyRate ? { rate_id: nyRate.id } : undefined });
+    L.action({ ts: resolvedAt, actorKind: "human", actorId: "usr_dana", command: "tax.update_rate", args, summary: `Updated NY SUI rate 3.80% to 4.10% effective 2026-01-01${nyRate ? ` (${nyRate.id})` : ""}`,
+      reversible: nyRate ? "yes" : "no", reverse: nyRate ? { rate_id: nyRate.id } : undefined, key: NY_RATE_ACTION });
+    const old = (JSON.parse(notice?.extractedJson ?? "{}") as { rates?: { code: string; oldRate: string }[] }).rates?.find((r) => r.code === "sui")?.oldRate;
+    if (nyRate && old) {
+      L.linkSeq.push({ key: NY_RATE_ACTION, write: async (t, seq) => {
+        await t.update(employerTaxRates).set({ createdActionSeq: seq }).where(eq(employerTaxRates.id, nyRate.id));
+        await t.insert(employerTaxRates).values({ id: await newId(t, "etr_"), companyId: CO, jurisdiction: "NY", code: "sui", rate: old, wageBaseCents: nyRate.wageBaseCents, effectiveFrom: nyRate.effectiveFrom,
+          effectiveTo: nyRate.effectiveTo, source: "seed", createdActionSeq: null, supersededActionSeq: seq });
+      } });
+    }
   }
   // Open hand-offs to a tax specialist, and one already resolved.
   const hand = [
-    { kind: "tax_specialist", reason: "deposit_schedule_question", summary: "The IRS letter asks whether Larkspur moves to a semiweekly deposit schedule next year; a tax specialist should confirm the lookback period.", status: "open", createdAt: pt("2026-10-22", 10), subjectRef: "txa_0001" },
+    { kind: "tax_specialist", reason: "judgment_needed", summary: "The IRS notice of Oct 19 moves Larkspur to the semiweekly deposit schedule from Jan 1, 2027, since the Jul 2025 to Jun 2026 lookback period had more than $50,000 of employment tax; a tax specialist should confirm the lookback total before the schedule changes.", status: "open", createdAt: pt("2026-10-22", 10), subjectRef: "txa_0001" },
     { kind: "tax_specialist", reason: "multi_state_withholding", summary: "Noor Castellanos will work remotely from Colorado; confirm the CO withholding and FAMLI setup before her first payroll.", status: "acknowledged", createdAt: pt("2026-10-23", 14), subjectRef: "offr_0001", assignee: "usr_theo" },
     { kind: "hr_person", reason: "leave_question", summary: "Talia Brennan asked about paid family leave timing; Sam answered with the NY PFL guide.", status: "resolved", createdAt: pt("2026-09-08", 11), subjectRef: "wrk_0028", resolvedAt: pt("2026-09-09", 15), note: "Answered with the NY PFL guide." },
   ];
@@ -639,27 +651,7 @@ async function seedMoneyAndCompliance(L: Layer, ws: W[]): Promise<void> {
       month = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
     }
   }
-  // Filed returns with confirmations.
   const acct = new Map((await tx.select().from(taxAccounts)).map((a) => [`${a.agency}:${a.accountType}`, a.id]));
-  const filed: [string, string, string, string][] = [
-    ["irs:federal", "941", "2026-Q1", "2026-04-28"], ["irs:federal", "941", "2026-Q2", "2026-07-29"], ["irs:federal", "940", "2025", "2026-01-27"], ["irs:federal", "w2_w3", "2025", "2026-01-27"],
-    ["ca_edd:combined", "ca_de9", "2026-Q1", "2026-04-29"], ["ca_edd:combined", "ca_de9c", "2026-Q1", "2026-04-29"], ["ca_edd:combined", "ca_de9", "2026-Q2", "2026-07-30"], ["ca_edd:combined", "ca_de9c", "2026-Q2", "2026-07-30"],
-    ["ny_dtf:withholding", "ny_nys45", "2026-Q1", "2026-04-29"], ["ny_dtf:withholding", "ny_nys45", "2026-Q2", "2026-07-30"], ["tx_twc:unemployment", "tx_c3", "2026-Q1", "2026-04-28"], ["tx_twc:unemployment", "tx_c3", "2026-Q2", "2026-07-29"],
-  ];
-  let k = 0;
-  for (const [a, form, period, day] of filed) {
-    const taxAccountId = acct.get(a);
-    if (!taxAccountId) continue;
-    k += 1;
-    const confirmation = `SIM-${form.replace(/^(ca|ny|tx)_/, "").toUpperCase()}-${period.replace("-", "")}-${String(4100 + k)}`;
-    await tx.insert(filings).values({ id: await newId(tx, "fil_"), taxAccountId, form, period, status: "accepted", filedAt: pt(day, 11), confirmation, dueOn: null });
-    // The return as the agency simulator received it, with the confirmation it gave back.
-    await tx.insert(simAgencyMail).values({ id: await newId(tx, "simm_"), agency: a.split(":")[0]!, direction: "out", kind: "return_filing", body: canonicalJson({ form, period, note: "Filed from Weft" }),
-      relatedNoticeId: null, confirmation, credentialName: null, ts: pt(day, 11) });
-    L.bump("sim_agency_mail");
-    L.action({ ts: pt(day, 11), actorKind: "human", actorId: "usr_theo", command: "tax.file_return", args: { form, period }, summary: `Filed ${form.replace(/^(ca|ny|tx)_/, "").toUpperCase()} for ${period} with ${a.split(":")[0]}; accepted`, reversible: "no" });
-    L.bump("filings");
-  }
   // More agency notices across states and statuses, with their mail.
   const ntc: { agency: string; kind: string; form: string; title: string; at: string; status: string; body: string; resolution?: string; confirmation?: string }[] = [
     { agency: "tx_twc", kind: "rate_change", form: "C-1", title: "TWC 2026 tax rate notice", at: "2026-01-12T16:00:00.000Z", status: "resolved", body: "The 2026 Texas unemployment tax rate for Larkspur Robotics is unchanged.", resolution: "Rate confirmed unchanged; no update needed." },
@@ -676,10 +668,86 @@ async function seedMoneyAndCompliance(L: Layer, ws: W[]): Promise<void> {
     if (n.confirmation) await tx.insert(simAgencyMail).values({ id: await newId(tx, "simm_"), agency: n.agency, direction: "out", kind: "notice_response", body: "Acknowledged.", relatedNoticeId: id, confirmation: n.confirmation, credentialName: null, ts: new Date(Date.parse(n.at) + 2 * 86_400_000).toISOString() });
     L.bump("notices");
   }
-  // The 2023 registrations as completed simulator records (Colorado stays for the tour).
-  for (const [agency, type, at, num] of [["irs", "federal", "2023-02-20", "SIM-EIN"], ["ca_edd", "combined", "2023-03-06", "SIM-CA"], ["ny_dtf", "withholding", "2023-05-08", "SIM-NYW"], ["ny_dol", "unemployment", "2023-05-08", "SIM-NYU"], ["tx_twc", "unemployment", "2023-09-11", "SIM-TX"]] as const) {
-    await tx.insert(simRegistrations).values({ id: await newId(tx, "sima_"), agency, companyId: CO, accountType: type, requestJson: JSON.stringify({ legal_name: "Larkspur Robotics" }), status: "complete", completeAt: pt(at, 10), accountNumber: `${num}-****`, fault: null });
+  // This year's IRS deposit schedule notice, as the agency simulator writes it (sim.deliver_notice): the lookback period
+  // (Jul 1, 2025 to Jun 30, 2026) had more than $50,000 of employment tax, so Larkspur deposits on the semiweekly
+  // schedule from Jan 1, 2027 (IRS Publication 15, section 11); 2026 stays monthly. The open tax specialist hand-off is
+  // about this letter (escalateDepositNotice).
+  const irsAccount = await tx.select().from(taxAccounts).where(eq(taxAccounts.agency, "irs")).then((r) => r[0] ?? null);
+  const cp136 = renderScenarioAt("irs_deposit_schedule_change", CP136_AT);
+  const cp136Id = await newId(tx, "ntc_");
+  await tx.insert(notices).values({ id: cp136Id, companyId: CO, agency: cp136.agency, kind: cp136.kind, formCode: cp136.formCode, title: cp136.title, receivedAt: CP136_AT, respondBy: cp136.respondBy,
+    status: "new", taxAccountId: irsAccount?.id ?? null, fileName: cp136.fileName, bodyText: cp136.bodyText, extractedJson: JSON.stringify({ ...cp136.extracted, taxAccountId: irsAccount?.id ?? null }),
+    draftsJson: "[]", resolutionJson: null, responseConfirmation: null, source: "simulated" });
+  await tx.insert(simAgencyMail).values({ id: await newId(tx, "simm_"), agency: cp136.agency, direction: "in", kind: "notice", body: cp136.bodyText, relatedNoticeId: cp136Id, confirmation: null, credentialName: null, ts: CP136_AT });
+  L.bump("notices");
+  // The 2023 registrations as completed simulator records, one per active account (Colorado stays for the tour): each
+  // completed when the account was registered, with the number the account carries, and the account links to it.
+  for (const a of (await tx.select().from(taxAccounts).where(eq(taxAccounts.companyId, CO))).filter((x) => x.status === "active" && x.registeredAt).sort((x, y) => (x.id < y.id ? -1 : 1))) {
+    const id = await newId(tx, "sima_");
+    await tx.insert(simRegistrations).values({ id, agency: a.agency, companyId: CO, accountType: a.accountType, requestJson: JSON.stringify({ legal_name: "Larkspur Robotics" }), status: "completed", completeAt: a.registeredAt!, accountNumber: a.accountNumber, fault: null });
+    await tx.update(taxAccounts).set({ simApplicationId: id }).where(eq(taxAccounts.id, a.id));
     L.bump("sim_registrations");
+  }
+}
+
+/** When the IRS deposit schedule notice for 2027 arrived (Mon Oct 19, 2026). */
+const CP136_AT = pt("2026-10-19", 9);
+
+/**
+ * The open tax specialist hand-off is about the IRS deposit schedule notice: it names the notice as its subject with
+ * the evidence pack handoffs.open builds (the notice, the IRS account, its filings, the parser extract), goes to the
+ * tax specialist, and escalates the notice, as handoffs.open does for a notice subject.
+ */
+async function escalateDepositNotice(L: Layer): Promise<void> {
+  const { tx } = L;
+  const [n] = await tx.select().from(notices).where(and(eq(notices.companyId, CO), eq(notices.kind, "deposit_schedule_change"), eq(notices.receivedAt, CP136_AT)));
+  if (!n) return;
+  const [h] = (await tx.select().from(handoffCases).where(and(eq(handoffCases.companyId, CO), eq(handoffCases.kind, "tax_specialist"), eq(handoffCases.status, "open"))))
+    .filter((x) => x.subjectRef === n.taxAccountId);
+  if (!h) return;
+  const fs = n.taxAccountId ? (await tx.select().from(filings).where(eq(filings.taxAccountId, n.taxAccountId))).sort((a, b) => (a.period < b.period ? -1 : 1)) : [];
+  const evidence = [{ label: "notice", ref: n.id }, ...(n.taxAccountId ? [{ label: "tax account", ref: n.taxAccountId }] : []), ...fs.map((f) => ({ label: `filing ${f.form} ${f.period}`, ref: f.id })),
+    { label: "parser extract", ref: `${n.id}#extract` }];
+  await tx.update(handoffCases).set({ subjectRef: n.id, evidenceJson: JSON.stringify(evidence), assigneePrincipalId: "sim_tax_specialist" }).where(eq(handoffCases.id, h.id));
+  await tx.update(notices).set({ status: "escalated", resolutionJson: JSON.stringify({ outcome: "escalated", reason_code: h.reason, reason: h.summary, specialist: "Tax specialist",
+    specialist_principal: "sim_tax_specialist", escalated_at: h.createdAt, escalated_by: h.openedBy, previous_status: n.status, evidence, handoff_id: h.id }) }).where(eq(notices.id, n.id));
+}
+
+/**
+ * The returns filed this year, after the pay history they report exists: each prepared with tax.prepare_filing from
+ * the processed runs paid in its quarter, then filed and accepted, with the due date the filing rules give it. The
+ * 2025 annual returns have a due date and no prepared lines: the import holds 2026 only.
+ */
+async function seedFiledReturns(L: Layer): Promise<void> {
+  const { tx } = L;
+  const acct = new Map((await tx.select().from(taxAccounts)).map((a) => [`${a.agency}:${a.accountType}`, a.id]));
+  const filed: [string, string, string, string][] = [
+    ["irs:federal", "941", "2026-Q1", "2026-04-28"], ["irs:federal", "941", "2026-Q2", "2026-07-29"], ["irs:federal", "940", "2025", "2026-01-27"], ["irs:federal", "w2_w3", "2025", "2026-01-27"],
+    ["ca_edd:combined", "ca_de9", "2026-Q1", "2026-04-29"], ["ca_edd:combined", "ca_de9c", "2026-Q1", "2026-04-29"], ["ca_edd:combined", "ca_de9", "2026-Q2", "2026-07-30"], ["ca_edd:combined", "ca_de9c", "2026-Q2", "2026-07-30"],
+    ["ny_dtf:withholding", "ny_nys45", "2026-Q1", "2026-04-29"], ["ny_dtf:withholding", "ny_nys45", "2026-Q2", "2026-07-30"], ["tx_twc:unemployment", "tx_c3", "2026-Q1", "2026-04-28"], ["tx_twc:unemployment", "tx_c3", "2026-Q2", "2026-07-29"],
+  ];
+  let k = 0;
+  for (const [a, form, period, day] of filed) {
+    const taxAccountId = acct.get(a);
+    if (!taxAccountId) continue;
+    k += 1;
+    const confirmation = `SIM-${form.replace(/^(ca|ny|tx)_/, "").toUpperCase()}-${period.replace("-", "")}-${String(4100 + k)}`;
+    const id = await newId(tx, "fil_");
+    await tx.insert(filings).values({ id, taxAccountId, form, period, status: "draft", filedAt: null, confirmation: null, dueOn: complianceRules.dueOn(form as never, period) });
+    let lines: unknown = null;
+    if (period.startsWith("2026")) {
+      const prep = await L.exec<unknown>("tax.prepare_filing", { filing_id: id }, pt(day, 10), THEO);
+      L.action({ ts: pt(day, 10), actorKind: "human", actorId: THEO.id, command: "tax.prepare_filing", args: { filing_id: id }, summary: prep.summary, reversible: "no" });
+      const [row] = await tx.select().from(filings).where(eq(filings.id, id));
+      lines = (JSON.parse(row?.preparedJson ?? "null") as { lines?: unknown } | null)?.lines ?? null;
+    }
+    await tx.update(filings).set({ status: "accepted", filedAt: pt(day, 11), confirmation }).where(eq(filings.id, id));
+    // The return as the agency simulator received it, with the confirmation it gave back.
+    await tx.insert(simAgencyMail).values({ id: await newId(tx, "simm_"), agency: a.split(":")[0]!, direction: "out", kind: "return_filing", body: canonicalJson(lines ? { form, period, lines } : { form, period, note: "Filed from Weft" }),
+      relatedNoticeId: null, confirmation, credentialName: null, ts: pt(day, 11) });
+    L.bump("sim_agency_mail");
+    L.action({ ts: pt(day, 11), actorKind: "human", actorId: THEO.id, command: "tax.file_return", args: { filing_id: id }, summary: `Filed ${form.replace(/^(ca|ny|tx)_/, "").toUpperCase()} for ${period} with ${a.split(":")[0]}; accepted`, reversible: "no" });
+    L.bump("filings");
   }
 }
 
@@ -766,9 +834,15 @@ async function knowledgeDocs(db: SeedContext["db"]): Promise<typeof MEMORY_DOCS>
   if (rows.length) {
     const byDay = new Map<string, string[]>();
     for (const x of rows) byDay.set(x.dueOn, [...(byDay.get(x.dueOn) ?? []), x.title]);
+    // The deposit schedule as the IRS notices state it: monthly for 2026, semiweekly from the date the 2027 notice gives.
+    const [cp136] = (await db.select().from(notices).where(and(eq(notices.companyId, CO), eq(notices.kind, "deposit_schedule_change"))).orderBy(asc(notices.receivedAt))).slice(-1);
+    const next = cp136 ? (JSON.parse(cp136.extractedJson ?? "{}") as { period?: string; effectiveFrom?: string }) : {};
+    const schedule = next.period && next.effectiveFrom
+      ? `Federal deposits are on the monthly schedule for 2026. The IRS notice of ${longDay(cp136!.receivedAt.slice(0, 10))} moves them to the ${next.period} schedule from ${longDay(next.effectiveFrom)}: the lookback period, Jul 1, 2025 to Jun 30, 2026, had more than $50,000 of employment tax (IRS Publication 15, section 11).`
+      : "Federal deposits are on the monthly schedule for 2026, per the IRS lookback notice.";
     out.push({ path: "knowledge/facts/payroll-tax-calendar.md", day: "2026-10-19", id: "fact-payroll-tax-calendar", type: "fact", links: ["entities/agencies/irs-federal.md", "entities/agencies/ca_edd-combined.md"], message: "fact: payroll tax calendar",
-      body: ["# Payroll tax calendar", "", "The filings and federal deposits due from the week of Oct 19, 2026, copied from the compliance calendar in Weft (Taxes & Compliance). Federal deposits are on the monthly schedule for 2026, per the IRS lookback notice.", "",
-      ...[...byDay].map(([d, titles]) => `- ${longDay(d)}: ${titles.join("; ")} (2026-10-19, src: Weft compliance calendar)`), ""].join("\n") });
+      body: ["# Payroll tax calendar", "", `The filings and federal deposits due from the week of Oct 19, 2026, copied from the compliance calendar in Weft (Taxes & Compliance). ${schedule}`, "",
+        ...[...byDay].map(([d, titles]) => `- ${longDay(d)}: ${titles.join("; ")} (2026-10-19, src: Weft compliance calendar)`), ""].join("\n") });
   }
   return out;
 }
@@ -825,6 +899,8 @@ export async function seedRichProfile(ctx: SeedContext, opts: RichOptions = {}):
     await seedTurnover({ tx, bump: (t, n) => L.bump(t, n), action: (a) => L.action(a as unknown as PendingAction) });
     await seedImportedPayHistory(tx, (t, n) => L.bump(t, n));
     await terminateLeaverEnrollments(tx);
+    await seedFiledReturns(L);
+    await escalateDepositNotice(L);
     await settleOpenDraft(L);
     await seedLifeEventHistory(L);
     await numberRichEmployees(L);
