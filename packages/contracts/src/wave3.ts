@@ -157,6 +157,12 @@ export const TASK_CODE_READS = ["tasks.brief", "proposals.get"] as const;
  * registrations read, which no routed domain question needs; that name is on the default read list only, so in act
  * mode (and when the request names tax words) the domain brings its first read alone. Each entry names the slot it
  * takes, so every routed name is still listed here once, and the list never grows past 16.
+ * Data lanes (2026-10-28): every screen's own reads are routed too (open enrollment, the compliance calendar and
+ * filings, training, offboarding cases, IT devices and accounts, offers, hand-off cases, routines, the permissions
+ * matrix, report breakdowns, time-off balances and policies, a paycheck's lines), so a question asked about any screen,
+ * or handed off from the cursor on it, reaches a run that can read its data. One domain per run, still at most 16.
+ * offers.list and payroll.get_paycheck come with the tool fixes; until they are registered those two routes route
+ * nothing (routing fails closed on an unregistered name).
  */
 export const CHAT_ROUTE_SLOT = "comms.post_update" as const;
 export const CHAT_ROUTE_SPARE = "tax.list_registrations" as const;
@@ -166,6 +172,23 @@ export const CHAT_DOMAIN_ROUTES = [
   { domain: "integrations_sync", tool: "integrations.status", slot: CHAT_ROUTE_SPARE },
   { domain: "team_calendar", tool: "time_off.team_calendar", slot: CHAT_ROUTE_SLOT },
   { domain: "contractor_payouts", tool: "contractors.list_payouts", slot: CHAT_ROUTE_SLOT },
+  { domain: "offboarding", tool: "offboarding.list_cases", slot: CHAT_ROUTE_SLOT },
+  { domain: "paycheck_lines", tool: "payroll.get_paycheck", slot: CHAT_ROUTE_SLOT },
+  { domain: "time_off_balance", tool: "time_off.get_balance", slot: CHAT_ROUTE_SLOT },
+  { domain: "time_off_balance", tool: "time_off.list_policies", slot: CHAT_ROUTE_SPARE },
+  { domain: "open_enrollment", tool: "benefits.list_open_enrollment", slot: CHAT_ROUTE_SLOT },
+  { domain: "open_enrollment", tool: "benefits.list_windows", slot: CHAT_ROUTE_SPARE },
+  { domain: "training", tool: "training.list_assignments", slot: CHAT_ROUTE_SLOT },
+  { domain: "it_assets", tool: "it.list_devices", slot: CHAT_ROUTE_SLOT },
+  { domain: "it_assets", tool: "it.list_accounts", slot: CHAT_ROUTE_SPARE },
+  { domain: "hiring", tool: "offers.list", slot: CHAT_ROUTE_SLOT },
+  { domain: "handoffs", tool: "handoffs.list", slot: CHAT_ROUTE_SLOT },
+  { domain: "routines", tool: "routines.list", slot: CHAT_ROUTE_SLOT },
+  { domain: "routines", tool: "routines.gallery", slot: CHAT_ROUTE_SPARE },
+  { domain: "permissions", tool: "settings.permission_matrix", slot: CHAT_ROUTE_SLOT },
+  { domain: "compliance_calendar", tool: "compliance.calendar", slot: CHAT_ROUTE_SLOT },
+  { domain: "compliance_calendar", tool: "tax.list_filings", slot: CHAT_ROUTE_SPARE },
+  { domain: "report_breakdowns", tool: "reports.breakdown", slot: CHAT_ROUTE_SLOT },
 ] as const;
 export type ChatDomainRoute = (typeof CHAT_DOMAIN_ROUTES)[number]["domain"];
 /**
