@@ -83,7 +83,7 @@ async function seedHiring(L: MotionApi, ws: W[]): Promise<string | null> {
   const list: O[] = [
     { first: "Tess", last: "Harlow", title: "Firmware Test Engineer", dept: "dpt_hardware", wkp: "wkp_remote", state: "CO", base: 13_800_000, start: "2026-12-07", status: "draft", created: pt("2026-10-23", 15) },
     { first: "Marisol", last: "Quint", title: "Field Robotics Technician", dept: "dpt_operations", wkp: "wkp_austin", state: "TX", base: 7_600_000, start: "2026-11-16", status: "viewed", created: pt("2026-10-19", 10), sent: pt("2026-10-19", 11), viewed: pt("2026-10-20", 19), expires: "2026-10-30" },
-    { first: "Elias", last: "Brandt", title: "Robotics Integration Engineer", dept: "dpt_hardware", wkp: "wkp_oakland", state: "CA", base: 15_200_000, start: "2026-11-09", status: "accepted", created: pt("2026-10-05", 10), sent: pt("2026-10-05", 11), viewed: pt("2026-10-05", 18), accepted: pt("2026-10-07", 9), expires: "2026-10-12" },
+    { first: "Elias", last: "Brandt", title: "Robotics Integration Engineer", dept: "dpt_hardware", wkp: "wkp_oakland", state: "CA", base: 15_200_000, start: "2026-11-30", status: "accepted", created: pt("2026-10-05", 10), sent: pt("2026-10-05", 11), viewed: pt("2026-10-05", 18), accepted: pt("2026-10-07", 9), expires: "2026-10-12" },
     { first: "Priscilla", last: "Vane", title: "Account Executive", dept: "dpt_gtm", wkp: "wkp_brooklyn", state: "NY", base: 11_000_000, start: "2026-10-19", status: "expired", created: pt("2026-09-21", 10), sent: pt("2026-09-21", 11), expires: "2026-09-28" },
     { first: "Gideon", last: "Achterberg", title: "Mechanical Engineer", dept: "dpt_hardware", wkp: "wkp_oakland", state: "CA", base: 14_600_000, start: "2026-11-02", status: "voided", created: pt("2026-09-28", 10), sent: pt("2026-09-28", 11), voided: pt("2026-10-02", 14), expires: "2026-10-05" },
   ];
@@ -140,12 +140,12 @@ async function seedHiring(L: MotionApi, ws: W[]): Promise<string | null> {
   // own steps write them.
   if (hireId) {
     const done = pt("2026-10-12", 11);
+    const elias = list.find((o) => o.status === "accepted")!;
     for (const [kind, status, owner] of [["sign_offer", "done", "employee"], ["sign_confidentiality", "done", "employee"], ["federal_w4", "done", "employee"], ["state_withholding", "done", "employee"], ["direct_deposit", "pending", "employee"],
       ["i9_sim", "pending", "hr"], ["benefits_selection", "pending", "employee"], ["it_accounts", "done", "agent"]] as const) {
-      await tx.insert(onboardingTasks).values({ id: await newId(tx, "obt_"), workerId: hireId, kind, status, owner, dueOn: "2026-11-09", doneAt: status === "done" ? done : null });
+      await tx.insert(onboardingTasks).values({ id: await newId(tx, "obt_"), workerId: hireId, kind, status, owner, dueOn: elias.start, doneAt: status === "done" ? done : null });
       L.bump("onboarding_tasks");
     }
-    const elias = list.find((o) => o.status === "accepted")!;
     for (const [kind, title] of [["w4", "Form W-4, employee's withholding certificate"], ["state_withholding", "DE 4: California employee withholding allowance certificate"]] as const) {
       const body = `${title}\nLarkspur Robotics\n${elias.first} ${elias.last}\nSigned ${payroll.shortDay(done.slice(0, 10), 0)}.`;
       await tx.insert(documents).values({ id: await newId(tx, "doc_"), companyId: CO, workerId: hireId, offerId: null, kind, title, status: "signed", bodyText: body, sha256: sha256Hex(body), createdAt: done, sentAt: done, signedAt: done });
@@ -428,10 +428,10 @@ async function seedItAndContractors(L: MotionApi, ws: W[], hireId: string | null
       }
     }
   }
-  // New-hire benefits election windows: Mira's opened on the first day; Elias's was scheduled at signing and opens on
-  // the start date. No reminder has gone out: Mira's first falls 14 days before the close.
+  // New-hire benefits election windows, 30 days from the first day: Mira's opened on hers; Elias's was scheduled at
+  // signing and opens on his start date, Nov 30. No reminder has gone out: Mira's first falls 14 days before the close.
   const signed = hireId ? (await tx.select().from(workers).where(eq(workers.id, hireId)))[0]?.createdAt ?? null : null;
-  for (const [wid, opens, closes, status, created] of [["wrk_0022", "2026-10-19", "2026-11-18", "open", pt("2026-10-19", 8)], [hireId, "2026-11-09", "2026-12-09", "scheduled", signed]] as const) {
+  for (const [wid, opens, closes, status, created] of [["wrk_0022", "2026-10-19", "2026-11-18", "open", pt("2026-10-19", 8)], [hireId, "2026-11-30", "2026-12-30", "scheduled", signed]] as const) {
     if (!wid || !created) continue;
     await tx.insert(enrollmentWindows).values({ id: await newId(tx, "ewn_"), companyId: CO, workerId: wid, kind: "new_hire", lifeEventId: null, opensOn: opens, closesOn: closes, status, remindersSent: 0, createdAt: created });
     L.bump("enrollment_windows");
