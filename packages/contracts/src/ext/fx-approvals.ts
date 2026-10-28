@@ -42,6 +42,14 @@ export function splitByDecider<T extends DecidableProposal>(viewer: ProposalDeci
   return { mine, others };
 }
 
+/**
+ * GET /v1/proposals and /v1/proposals/:id add to each Proposal whether the signed-in person can decide it
+ * (canDecideProposal), so Home counts "for you" with the server's rule. A row without it (an older server, the mock
+ * API) counts as the viewer's, as the UI shows every control while grants are unknown.
+ */
+export interface ProposalDeciderExtras { viewerDecides: boolean }
+export const viewerDecides = (p: object): boolean => (p as Partial<ProposalDeciderExtras>).viewerDecides !== false;
+
 /** A pending card's approvers in words: "Theo Marsh", "Theo Marsh or Vic Akisole", "A, B, C or 2 others". */
 export function approverWords(names: readonly string[]): string | null {
   if (!names.length) return null;

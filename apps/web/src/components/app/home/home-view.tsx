@@ -7,6 +7,7 @@ import { PRINCIPALS, useGet, usePrincipal, useSimClock } from "@/lib/api/hooks";
 import { useCan } from "@/lib/api/access";
 import { ACCOUNT_TYPE, AGENCY, fmtDate, period, relative, runKind, statusLabel } from "../format";
 import { humanLine } from "../copy";
+import { routedRequestOf, viewerDecides } from "../../../../../../packages/contracts/src/ext/fx-approvals";
 
 function greeting(iso: string | undefined): string {
   if (!iso) return "Hello";
@@ -56,6 +57,12 @@ export function HomeView() {
   const pendingTor = tor.filter((r) => r.status === "pending");
   // Time-off requests routed to the viewer are decisions too; they live on the Time off page, not in the Inbox.
   const myTor = pendingTor.filter((r) => r.approverPrincipalId === who);
+  // The Approvals card counts the cards the viewer decides (viewerDecides: the server's rule in ext/fx-approvals.ts,
+  // as the chat pack counts "for you"), yours first; the rest wait on someone else. A request routed to the viewer
+  // that one of their cards already decides counts once, as the card.
+  const yours = approvals.filter(viewerDecides);
+  const othersDecide = approvals.filter((p) => !viewerDecides(p));
+  const torForYou = myTor.filter((r) => !yours.some((p) => routedRequestOf(p) === r.id));
   const soon = today && in30Days ? tor.filter((r) => r.status === "approved" && r.startAt > today && r.startAt <= in30Days).sort((a, b) => (a.startAt < b.startAt ? -1 : 1)) : [];
   // A manager's team: the viewer's direct reports (matched by name to the viewer's own worker record), who is out
   // today or soon, and the hires joining the team. Shown only to a viewer with reports, so Home differs per persona.
@@ -92,9 +99,10 @@ export function HomeView() {
           ))}
         </Widget> : null}
         <Widget testid="home-widget-approvals" icon={<Inbox />} title="Approvals waiting" href="/app/inbox">
-          <div className="flex items-baseline gap-2 px-4 pt-4"><span className="text-7 font-semibold tabular">{props.data ? approvals.length : "-"}</span><span className="text-1 text-gray-10">waiting</span>{myTor.length ? <Link data-testid="home-approvals-time-off" href="/app/time-off" className="ml-auto text-1 text-blue-11 hover:underline">+ {myTor.length} time-off {myTor.length === 1 ? "decision" : "decisions"} for you</Link> : null}</div>
+          <div className="flex items-baseline gap-2 px-4 pt-4"><span data-testid="home-approvals-yours" className="text-7 font-semibold tabular">{props.data ? yours.length : "-"}</span><span className="text-1 text-gray-10">for you</span>{torForYou.length ? <Link data-testid="home-approvals-time-off" href="/app/time-off" className="ml-auto text-1 text-blue-11 hover:underline">+ {torForYou.length} time-off {torForYou.length === 1 ? "decision" : "decisions"} for you</Link> : null}</div>
+          {othersDecide.length ? <div data-testid="home-approvals-others" className="px-4 pt-1 text-1 text-gray-10">{othersDecide.length} waiting on others</div> : null}
           <ul className="px-2 pt-2 pb-2">
-            {approvals.slice(0, 3).map((p) => <li key={p.id} data-entity={p.id} data-entity-kind="proposal"><Link href="/app/inbox" title={p.headline} className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-gray-2">{p.risk ? <Badge size="xs" className="shrink-0">{p.risk}</Badge> : null}<span className="min-w-0 flex-1 truncate">{humanLine(p.headline)}</span></Link></li>)}
+            {[...yours, ...othersDecide].slice(0, 3).map((p) => <li key={p.id} data-entity={p.id} data-entity-kind="proposal"><Link href="/app/inbox" title={p.headline} className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-gray-2">{p.risk ? <Badge size="xs" className="shrink-0">{p.risk}</Badge> : null}<span className="min-w-0 flex-1 truncate">{humanLine(p.headline)}</span>{viewerDecides(p) ? null : <span className="shrink-0 text-1 text-gray-10">Waiting on others</span>}</Link></li>)}
           </ul>
         </Widget>
         <Widget testid="home-widget-registrations" icon={<Landmark />} title="State tax registrations" href="/app/compliance">

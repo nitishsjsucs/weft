@@ -63,6 +63,14 @@ describe("a time-off card's approver", () => {
     expect((await card(id)).approverName).toBe(r.manager.display);
     const listed = await weft.executor.human.exec(session(r.manager.id), "proposals.get", { proposal_ids: [id] });
     expect(listed.ok && listed.status === "done" && (listed.data as { proposals: { approver_name: string }[] }).proposals[0]!.approver_name).toBe(r.manager.display);
+    // The Inbox and Home read who decides it from the route (viewerDecides), with the same rule.
+    const viewer = async (who: string) => ((await (await weft.app.request(`/v1/proposals/${id}`, { headers: weft.uiHeaders(who) })).json()) as { viewerDecides: boolean }).viewerDecides;
+    expect(await viewer(r.manager.id)).toBe(true);
+    expect(await viewer("usr_dana")).toBe(true);
+    const [hr] = await weft.db.select().from(principals).where(eq(principals.role, "hr_manager"));
+    expect(await viewer(hr!.id)).toBe(false);
+    const page = (await (await weft.app.request("/v1/proposals?status=pending&limit=100", { headers: weft.uiHeaders(r.manager.id) })).json()) as { data: { id: string; viewerDecides: boolean }[] };
+    expect(page.data.find((p) => p.id === id)?.viewerDecides).toBe(true);
     const out = await decide(r.manager.id, id, "approve");
     expect(out.status, JSON.stringify(out.body)).toBe(200);
     expect(out.body.proposal).toMatchObject({ status: "executed", decidedBy: r.manager.id });
@@ -80,6 +88,8 @@ describe("a time-off card's approver", () => {
     expect((await decide(hr!.id, elsewhere, "approve")).body).toMatchObject({ code: "WRONG_ROLE" });
     const profile = await propose("people.set_pay_rate", { worker_id: r.report, amount_cents: 15_000_000, effective_from: "2026-12-01" });
     expect((await decide(r.manager.id, profile, "approve")).body).toMatchObject({ code: "WRONG_ROLE" });
+    const page = (await (await weft.app.request("/v1/proposals?status=pending&limit=100", { headers: weft.uiHeaders(r.manager.id) })).json()) as { data: { id: string; viewerDecides: boolean }[] };
+    expect(page.data.filter((p) => [elsewhere, profile].includes(p.id)).every((p) => p.viewerDecides === false)).toBe(true);
   });
 });
 

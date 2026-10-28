@@ -211,6 +211,16 @@ export async function routedApprovers(db: Db | DbTx, rows: readonly Pick<Proposa
   return out;
 }
 
+/** The ids among `rows` that principal `principalId` may decide (canDecideProposal): the Inbox's and Home's "for you". */
+export async function decidableBy(db: Db | DbTx, principalId: string, rows: readonly ProposalRow[]): Promise<Set<string>> {
+  const [p] = await db.select({ id: principals.id, kind: principals.kind, grantsJson: principals.grantsJson }).from(principals).where(eq(principals.id, principalId)).limit(1);
+  if (!p || p.kind !== "human" || !rows.length) return new Set();
+  let grants: Record<string, string> = {};
+  try { grants = JSON.parse(p.grantsJson) as Record<string, string>; } catch { /* holds none */ }
+  const routed = await routedApprovers(db, rows);
+  return new Set(rows.filter((r) => canDecideProposal({ id: p.id, grants }, r, routed.get(r.id) ?? null)).map((r) => r.id));
+}
+
 /** True when principal `who` may decide `row` (canDecideProposal with the row's routed approver). */
 export async function mayDecide(db: Db | DbTx, who: { id: string; grants: Readonly<Record<string, string>> }, row: ProposalRow): Promise<boolean> {
   return canDecideProposal(who, row, (await routedApprovers(db, [row])).get(row.id) ?? null);

@@ -2,7 +2,7 @@
 // time_off.decide card. The audit found every pending card naming the routine owner as its approver, and a manager's
 // "approvals for you" counting cards only someone else could approve. Pure functions.
 import { describe, expect, it } from "vitest";
-import { approverWords, canDecideProposal, routedRequestOf, splitByDecider } from "../src/ext/fx-approvals";
+import { approverWords, canDecideProposal, routedRequestOf, splitByDecider, viewerDecides } from "../src/ext/fx-approvals";
 
 const imani = { id: "usr_imani", grants: { people: "view", payroll: "none", comms: "view", company: "view" } };
 const theo = { id: "usr_theo", grants: { people: "view", payroll: "approve", comms: "view", company: "view" } };
@@ -41,6 +41,11 @@ describe("the helpers around it", () => {
     const { mine, others } = splitByDecider(imani, [payroll, timeOff, training], (p) => (p === timeOff ? "usr_imani" : null));
     expect(mine).toEqual([timeOff]);
     expect(others).toEqual([payroll, training]);
+  });
+  it("viewerDecides reads the route's flag, and a row without it counts as the viewer's", () => {
+    expect(viewerDecides({ id: "prp_1", viewerDecides: false })).toBe(false);
+    expect(viewerDecides({ id: "prp_1", viewerDecides: true })).toBe(true);
+    expect(viewerDecides({ id: "prp_1" })).toBe(true);
   });
   it("approverWords names one, two or three people, and counts the rest", () => {
     expect(approverWords([])).toBeNull();

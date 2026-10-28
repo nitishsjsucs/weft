@@ -6,7 +6,8 @@ import { z } from "zod";
 import { CHAT_TOOLS, NotFound, Unauthorized, ValidationError, type DecisionInput } from "@weft/contracts";
 import { proposals } from "@weft/db";
 import { auditScopeFor, proposalVisible } from "@weft/core";
-import { executorInternals, toProposal } from "@weft/executor";
+import { decidableBy, executorInternals, toProposal } from "@weft/executor";
+import type { ProposalDeciderExtras } from "../../../../packages/contracts/src/ext/fx-approvals";
 import type { Weft, WeftEnv } from "../http/context";
 import { parsePage, toPage } from "../http/paging";
 
@@ -39,7 +40,9 @@ export function proposalsRoutes(weft: Weft): Hono<WeftEnv> {
     const scope = await auditScopeFor(weft.db, s.companyId, s.principalId);
     const query = weft.db.select().from(proposals).where(and(...conds)).orderBy(asc(proposals.id));
     const rows = scope ? (await query).filter((p) => proposalVisible(scope, p)).slice(0, page.limit + 1) : await query.limit(page.limit + 1);
-    return c.json(redactJson(weft, toPage(rows.map(toProposal), page.limit)));
+    // Whether the signed-in person can decide each card (ext/fx-approvals.ts), so Home counts "for you" as the server does.
+    const yours = await decidableBy(weft.db, s.principalId, rows);
+    return c.json(redactJson(weft, toPage(rows.map((p): ReturnType<typeof toProposal> & ProposalDeciderExtras => ({ ...toProposal(p), viewerDecides: yours.has(p.id) })), page.limit)));
   });
 
   r.get("/v1/proposals/:id", async (c) => {
@@ -47,7 +50,8 @@ export function proposalsRoutes(weft: Weft): Hono<WeftEnv> {
     if (!s) throw new Unauthorized();
     const [row] = await weft.db.select().from(proposals).where(and(eq(proposals.id, c.req.param("id")), eq(proposals.companyId, s.companyId))).limit(1);
     if (!row || !proposalVisible(await auditScopeFor(weft.db, s.companyId, s.principalId), row)) throw new NotFound(`No proposal ${c.req.param("id")}`);
-    return c.json(redactJson(weft, toProposal(row)));
+    const yours = await decidableBy(weft.db, s.principalId, [row]);
+    return c.json(redactJson(weft, { ...toProposal(row), viewerDecides: yours.has(row.id) } satisfies ReturnType<typeof toProposal> & ProposalDeciderExtras));
   });
 
   for (const decision of ["approve", "deny", "dismiss", "start"] as const) {
