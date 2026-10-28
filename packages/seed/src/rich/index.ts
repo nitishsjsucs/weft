@@ -7,14 +7,14 @@
 // uses, timestamps are fixed sim-clock instants before the seed time, every domain is *.example, and nothing here
 // calls a model. The agent's runs are real: the showcase runs (./showcase.ts), recorded once on the live model by
 // `pnpm seed:record-showcase`, are replayed as the last step, on exactly the world this layer builds before them.
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { PREBUILT } from "@weft/routines";
 import {
-  actions, benefitEnrollments, enrollmentWindows, itAccounts, lifeEvents, approvalAudit, contractorPayments, documents, employerTaxRates, filings, handoffCases, notices, offboardingCases, offboardingSteps,
-  complianceItems, expensePolicies, onboardingTasks, paychecks, payRates, payrollRuns, proposals, simAgencyMail, simChatMessages, simRailTransfers, simRegistrations,
-  taxAccounts, taxProfiles, timeOffAssignments, timeOffLedger, timeOffRequests, workers, withWriteLock, type DbTx,
+  actions, simIdpAccounts, enrollmentWindows, itAccounts, lifeEvents, approvalAudit, contractorPayments, documents, employerTaxRates, filings, handoffCases, notices, offboardingCases, offboardingSteps,
+  complianceItems, expensePolicies, onboardingTasks, paychecks, payRates, payrollRuns, proposals, routines, simAgencyMail, simChatMessages, simRailTransfers, simRegistrations,
+  taxAccounts, taxProfiles, timeOffAssignments, timeOffLedger, timeOffRequests, trainingAssignments, trainingCourses, workers, withWriteLock, type DbTx,
 } from "@weft/db";
-import { canonicalJson, commands, newId, offboarding, payroll, sha256Hex } from "@weft/core";
+import { canonicalJson, commands, newId, offboarding, payroll, SEED_TIME, sha256Hex } from "@weft/core";
 import { EXPENSE_RATES, type ExecContext, type Preview, type SimClock, type Simulators } from "@weft/contracts";
 import { createSimulators } from "@weft/sim";
 import type { SeedContext } from "../context";
@@ -473,7 +473,7 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
   const leaverId = await newId(tx, "wrk_");
   const lastDay = "2026-07-17";
   await tx.insert(workers).values({ id: leaverId, companyId: CO, employeeNumber: "EMP-0099", type: "employee", workerType: "us_w2", status: "inactive", firstName: "Rafael", lastName: "Ostrander",
-    workEmail: "rafael.ostrander@larkspur.example", title: "Field Service Technician", departmentId: "dpt_operations", managerId: null, workplaceId: "wkp_oakland", workState: "CA",
+    personalEmail: "rafael.ostrander@mail.example", workEmail: "rafael.ostrander@larkspur.example", title: "Field Service Technician", departmentId: "dpt_operations", managerId: null, workplaceId: "wkp_oakland", workState: "CA",
     timezone: "America/Los_Angeles", startDate: "2024-02-12", endDate: lastDay, payScheduleId: "ps_us_semimonthly", createdAt: "2024-02-01T17:00:00.000Z", updatedAt: pt(lastDay, 17) });
   await tx.insert(payRates).values({ id: await newId(tx, "prt_"), workerId: leaverId, kind: "salary", amountCents: 7_800_000, effectiveFrom: "2024-02-12", effectiveTo: lastDay });
   await tx.insert(taxProfiles).values({ workerId: leaverId, w4Version: "2020", filingStatus: "mfj", source: "seed" });
@@ -491,17 +491,42 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
     await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId: done, kind, status: "done", detail, doneAt: pt(kind === "final_pay" ? "2026-07-31" : "2026-07-18", 10) });
   }
   L.action({ ts: pt("2026-07-01", 10), actorKind: "human", actorId: "usr_sam", command: "offboarding.start", args: { worker_id: leaverId, last_day: lastDay }, summary: `Started offboarding for Rafael Ostrander (${leaverId}), last day ${lastDay}`, reversible: "no" });
-  // An open resignation, about half done.
+  // His 2024 onboarding checklist and signed documents, as every employee who joined before him has them, and the final
+  // pay statement sent with his final pay, which says what the case's final pay step says.
+  const [rafael] = await tx.select().from(workers).where(eq(workers.id, leaverId));
+  if (rafael) {
+    for (const k of kinds) {
+      await tx.insert(onboardingTasks).values({ id: await newId(tx, "obt_"), workerId: rafael.id, kind: k, status: "done", owner: owner(k), dueOn: rafael.startDate, doneAt: pt(addDays(rafael.startDate, -5), 11) });
+      L.bump("onboarding_tasks");
+    }
+    const signed = pt(addDays(rafael.startDate, -7), 10);
+    for (const [kind, title] of [["offer_letter", `Offer letter: ${rafael.title}`], ["confidentiality_agreement", "Confidentiality and invention assignment agreement"],
+      ["w4", "Form W-4, employee's withholding certificate"], ["i9", "Form I-9 receipt (masked)"], ["state_withholding", stateForm.CA!]] as const) {
+      const body = `${title}\nLarkspur Robotics\n${name(rafael)}\nSigned ${payroll.shortDay(signed.slice(0, 10), 0)}.`;
+      await tx.insert(documents).values({ id: await newId(tx, "doc_"), companyId: CO, workerId: rafael.id, offerId: null, kind, title, status: "signed", bodyText: body, sha256: sha256Hex(body), createdAt: signed, sentAt: signed, signedAt: signed });
+      L.bump("documents");
+    }
+    const [fp] = await tx.select().from(offboardingSteps).where(and(eq(offboardingSteps.caseId, done), eq(offboardingSteps.kind, "final_pay")));
+    if (fp?.doneAt) {
+      const statement = `Final pay statement\nLarkspur Robotics\n${name(rafael)}\nLast day ${payroll.shortDay(lastDay, 0)}. ${fp.detail}.`;
+      await tx.insert(documents).values({ id: await newId(tx, "doc_"), companyId: CO, workerId: rafael.id, offerId: null, kind: "final_pay_statement", title: "Final pay statement", status: "sent", bodyText: statement, sha256: sha256Hex(statement), createdAt: fp.doneAt, sentAt: fp.doneAt, signedAt: null });
+      L.bump("documents");
+    }
+  }
+  // An open resignation, opened as offboarding.start opens one: nothing has run yet. Access, the laptop and final pay
+  // wait for the last day, the COBRA notice and the benefits end wait for final pay, and the SSO step starts skipped
+  // because no one at Larkspur has an SSO account. Jonah has no benefit enrollments, so the benefits step will find none.
   const jonah = ws.find((w) => w.id === "wrk_0016");
   if (jonah) {
     const open = await newId(tx, "ofb_");
-    await tx.insert(offboardingCases).values({ id: open, companyId: CO, workerId: jonah.id, kind: "voluntary", lastDay: "2026-11-13", reasonNote: "Resigned to start a graduate program", status: "open", createdAt: pt("2026-10-16", 15) });
+    const opened = pt("2026-10-16", 15);
+    await tx.insert(offboardingCases).values({ id: open, companyId: CO, workerId: jonah.id, kind: "voluntary", lastDay: "2026-11-13", reasonNote: "Resigned to start a graduate program", status: "open", createdAt: opened });
     const plan: [string, string, string][] = [
-      ["final_pay", "pending", "Final pay on the Nov 13 regular run"], ["directory_suspend", "pending", "Scheduled for the end of the last day"], ["sso_deactivate", "pending", ""],
-      ["group_removal", "done", "Removed from the release on-call group"], ["app_removal", "done", "Handed off test tooling ownership to Kofi Mensah"], ["device_lock", "pending", ""],
-      ["cobra_notice", "done", "COBRA notice prepared and sent ahead of the last day"], ["benefits_terminate", "pending", "Coverage ends Nov 30"],
+      ["final_pay", "pending", "Final pay on the Nov 13 regular run"], ["directory_suspend", "pending", "Scheduled for the end of the last day"], ["sso_deactivate", "skipped", "No SSO account on file"],
+      ["group_removal", "pending", "Remove every group membership"], ["app_removal", "pending", "Remove GitHub and team chat accounts"], ["device_lock", "pending", "Lock 1 device"],
+      ["cobra_notice", "pending", "Email the COBRA continuation notice"], ["benefits_terminate", "pending", "End enrollments at the end of the month"],
     ];
-    for (const [kind, status, detail] of plan) await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId: open, kind, status, detail, doneAt: status === "done" ? pt("2026-10-20", 11) : null });
+    for (const [kind, status, detail] of plan) await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId: open, kind, status, detail, doneAt: status === "skipped" ? opened : null });
     // What offboarding.start does to the person: they are offboarding from the day the case opens, with the last day as
     // their end date, so every screen and the agent's people reads agree with the open case.
     await tx.update(workers).set({ status: "offboarding", endDate: "2026-11-13", updatedAt: pt("2026-10-16", 15) }).where(eq(workers.id, jonah.id));
@@ -509,28 +534,38 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
   }
   // Owen Mercer: the base world gives him a last day of Oct 23 (the carrier reconciliation reads it) and pays him
   // through it on the Oct 30 draft, but never offboards him. Here he resigned on Oct 9 and the case ran as
-  // offboarding.start and its steps run it: he is offboarding, access and benefits ended with his last day, and the
-  // one step left is final pay, which rides the Oct 30 run. Every screen then agrees he no longer works here.
+  // offboarding.start and its steps run it: he is offboarding, and his access and laptop were closed out at the end of
+  // his last day, through the identity provider as the steps do it. Final pay rides the Oct 30 run, and the COBRA notice
+  // and the benefits end wait for it (offboarding AFTER_FINAL_PAY), so his coverage still runs and the notice will go
+  // to the personal address he left on file. Every screen then agrees he no longer works here.
   const owen = ws.find((w) => w.firstName === "Owen" && w.lastName === "Mercer");
   if (owen?.endDate) {
     const login = `${owen.firstName.toLowerCase()}.${owen.lastName.toLowerCase()}`;
     const caseId = await newId(tx, "ofb_");
     const last = owen.endDate;
     const closeOut = pt(last, 17, 30);
-    await tx.insert(offboardingCases).values({ id: caseId, companyId: CO, workerId: owen.id, kind: "voluntary", lastDay: last, reasonNote: "Resigned to join a customer's team", status: "open", createdAt: pt("2026-10-09", 15) });
-    const enrolled = (await tx.select().from(benefitEnrollments).where(eq(benefitEnrollments.workerId, owen.id))).filter((e) => e.status === "active");
-    const through = new Date(Date.UTC(Number(last.slice(0, 4)), Number(last.slice(5, 7)), 0, 12)).toISOString().slice(0, 10);
+    const opened = pt("2026-10-09", 15);
+    await tx.insert(offboardingCases).values({ id: caseId, companyId: CO, workerId: owen.id, kind: "voluntary", lastDay: last, reasonNote: "Resigned to join a customer's team", status: "open", createdAt: opened });
+    // His accounts as the identity provider holds them (Workspace and chat; GTM has no GitHub), labelled as the steps
+    // label them, and the group memberships the group removal step clears.
+    const accts = (await tx.select().from(itAccounts).where(eq(itAccounts.workerId, owen.id))).sort((a, b) => (a.id < b.id ? -1 : 1));
+    const label = (system: string) => offboarding.accountLabel(`${system} ${accts.find((a) => a.system === system)?.handle ?? login}`);
+    const grouped = accts.filter((a) => (JSON.parse(a.groupsJson) as string[]).length);
+    const memberships = grouped.reduce((n, a) => n + (JSON.parse(a.groupsJson) as string[]).length, 0);
     const steps: [string, string, string][] = [
       ["final_pay", "pending", `Final pay on the ${payroll.shortDay("2026-10-30", 2026)} regular run, through the last day, with unused PTO`],
-      ["directory_suspend", "done", `Suspended Workspace ${login}`], ["sso_deactivate", "done", `Suspended SSO ${login}`],
-      ["group_removal", "done", "Removed group memberships"], ["app_removal", "done", `Removed Chat ${login}`],
-      ["device_lock", "done", "Locked 1 device; a return label went to his home address"], ["cobra_notice", "done", `COBRA notice emailed to ${owen.personalEmail ?? `${login}@mail.example`}`],
-      ["benefits_terminate", "done", `Terminated ${enrolled.length} ${enrolled.length === 1 ? "enrollment" : "enrollments"}, effective through ${payroll.shortDay(through, 2026)}`],
+      ["directory_suspend", "done", `Suspended ${label("google_ws")}`], ["sso_deactivate", "skipped", "No SSO account on file"],
+      ["group_removal", "done", `Removed ${memberships} group memberships across ${grouped.map((a) => label(a.system)).join(", ")}`], ["app_removal", "done", `Removed ${label("chat")}`],
+      ["device_lock", "done", "Locked 1 device remotely"], ["cobra_notice", "pending", "Email the COBRA continuation notice"],
+      ["benefits_terminate", "pending", "End enrollments at the end of the month"],
     ];
-    for (const [kind, status, detail] of steps) await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId, kind, status, detail, doneAt: status === "done" ? closeOut : null });
-    await tx.update(workers).set({ status: "offboarding", updatedAt: closeOut }).where(eq(workers.id, owen.id));
-    await tx.update(itAccounts).set({ status: "suspended" }).where(eq(itAccounts.workerId, owen.id));
-    for (const e of enrolled) await tx.update(benefitEnrollments).set({ status: "terminated", effectiveTo: e.effectiveTo !== null && e.effectiveTo < through ? e.effectiveTo : through }).where(eq(benefitEnrollments.id, e.id));
+    for (const [kind, status, detail] of steps) await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId, kind, status, detail, doneAt: status === "done" ? closeOut : status === "skipped" ? opened : null });
+    await tx.update(workers).set({ status: "offboarding", personalEmail: `${login}@mail.example`, updatedAt: closeOut }).where(eq(workers.id, owen.id));
+    // Suspended and out of every group, in Weft and in the simulated identity provider alike.
+    for (const a of accts) {
+      await tx.update(itAccounts).set({ status: "suspended", groupsJson: "[]" }).where(eq(itAccounts.id, a.id));
+      if (a.simRef) await tx.update(simIdpAccounts).set({ status: "suspended", groupsJson: "[]" }).where(eq(simIdpAccounts.id, a.simRef));
+    }
     L.action({ ts: pt("2026-10-09", 15), actorKind: "human", actorId: "usr_sam", command: "offboarding.start", args: { worker_id: owen.id, last_day: last }, summary: `Started offboarding for ${name(owen)} (${owen.id}), last day ${last}`, reversible: "no" });
     for (const [kind, status, detail] of steps) {
       if (status !== "done") continue;
@@ -542,6 +577,17 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
   // Hires as actions.
   for (const w of ws.filter((x) => x.type === "employee" && x.startDate >= "2026-01-01")) {
     L.action({ ts: pt(addDays(w.startDate, -21), 10), actorKind: "human", actorId: "usr_sam", command: "people.create_worker", args: { worker_id: w.id }, summary: `Added ${name(w)} (${w.id}) as ${w.title}, starting ${w.startDate}`, reversible: "no" });
+  }
+}
+
+/** offboarding.start opens a step with nothing to act on as skipped, with the reason as its detail: no one at Larkspur
+ * has an SSO account, so every case's SSO step reads that way, from the day its case opened. */
+async function skipSsoSteps(L: Layer): Promise<void> {
+  const sso = new Set((await L.tx.select({ w: itAccounts.workerId }).from(itAccounts).where(eq(itAccounts.system, "sso"))).map((r) => r.w));
+  for (const c of await L.tx.select().from(offboardingCases).where(eq(offboardingCases.companyId, CO))) {
+    if (sso.has(c.workerId)) continue;
+    await L.tx.update(offboardingSteps).set({ status: "skipped", detail: "No SSO account on file", doneAt: c.createdAt })
+      .where(and(eq(offboardingSteps.caseId, c.id), eq(offboardingSteps.kind, "sso_deactivate")));
   }
 }
 
@@ -742,6 +788,7 @@ export async function seedRichProfile(ctx: SeedContext, opts: RichOptions = {}):
     };
     await seedRichMotion(api, ws);
     await seedTurnover({ tx, bump: (t, n) => L.bump(t, n), action: (a) => L.action(a as unknown as PendingAction) });
+    await skipSsoSteps(L);
     await seedImportedPayHistory(tx, (t, n) => L.bump(t, n));
     await terminateLeaverEnrollments(tx);
     await seedLifeEventHistory(L);
