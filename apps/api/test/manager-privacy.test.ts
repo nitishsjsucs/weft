@@ -169,6 +169,22 @@ describe("other reads a manager reaches", () => {
     expect((await weft.app.request(`/v1/proposals/${id}`, { headers: weft.uiHeaders("usr_dana") })).status).toBe(200);
   });
 
+  it("a report email whose content carries payroll totals stays out of her proposals, as the report itself does", async () => {
+    const handle = await weft.executor.runs.openChatRun(session("usr_dana"), { threadId: null, surface: "human_ui" });   // no allowlist: a test handle
+    const filed = await weft.executor.agent.exec(handle, { callId: "rep1", command: "comms.send_report", args: { metric: "payroll_cost_by_state", from: "2026-01-01", to: "2026-10-26", recipients: ["leadership@larkspur.example"] } });
+    expect(filed.ok && filed.status, JSON.stringify(filed).slice(0, 300)).toBe("pending_approval");
+    const id = (filed as { proposalId: string }).proposalId;
+    const full = await (await weft.app.request(`/v1/proposals/${id}`, { headers: weft.uiHeaders("usr_dana") })).json() as { headline: string; diff: unknown[]; content: { text: string }[] };
+    // The amounts are only in the content to be sent: the headline and the changes carry none.
+    expect(`${full.headline} ${JSON.stringify(full.diff)}`).not.toMatch(/\$\d/);
+    expect(full.content.map((x) => x.text).join("\n")).toMatch(/\$\d/);
+    const list = await (await weft.app.request("/v1/proposals?status=pending&limit=100", { headers: weft.uiHeaders("usr_imani") })).json() as { data: { id: string }[] };
+    expect(list.data.map((p) => p.id)).not.toContain(id);
+    expect((await weft.app.request(`/v1/proposals/${id}`, { headers: weft.uiHeaders("usr_imani") })).status).toBe(404);
+    const report = await weft.executor.human.exec(session("usr_imani"), "reports.breakdown", { metric: "payroll_cost_by_state", from: "2026-01-01", to: "2026-10-26" });
+    expect(report.ok).toBe(false);
+  });
+
   it("payroll, expenses and benefits reads stay closed by her grants", async () => {
     const exec = await chatAs("usr_imani");
     for (const [command, args] of [["payroll.list_runs", {}], ["expenses.list", {}], ["benefits.get_enrollment", { worker_id: PRIYA }]] as const) {
