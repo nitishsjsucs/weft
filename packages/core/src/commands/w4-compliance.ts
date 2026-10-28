@@ -75,7 +75,7 @@ type CalendarInput = z.infer<typeof CalendarInput>;
 const calendarCmd = readCommand({
   name: "compliance.calendar", domain: "tax",
   summary: "Compliance calendar: filings, deposits, notice replies, training and contractor forms by due date.",
-  description: "List compliance calendar rows by due date: quarterly and annual filings, federal tax deposits, notice reply deadlines, required training and contractor tax form expiries. Each row has kind, title, due_on, days_left and status (upcoming, due_soon within 14 days, prepared, proposed, done, overdue). Filter by from, to, kind or status.",
+  description: "List compliance calendar rows by due date: quarterly and annual filings, federal tax deposits, notice reply deadlines, the open enrollment close, required training and contractor tax form expiries. Each row has kind, title, due_on, days_left and status (upcoming, due_soon within 14 days, prepared, proposed, done, overdue). Filter by from, to, kind or status.",
   input: CalendarInput,
   async run(i: CalendarInput, ctx, deps) {
     const today = ptDateOf(ctx.now);

@@ -63,7 +63,9 @@ describe("seeded calendar", () => {
     const { status, json } = await call("GET", "/v1/compliance/calendar");
     expect(status).toBe(200);
     const kinds = new Set((json as { kind: string }[]).map((r) => r.kind));
-    expect([...kinds].sort()).toEqual(["contractor_form_expiry", "deposit", "filing", "training_due"]);
+    expect([...kinds].sort()).toEqual(["benefits_window_close", "contractor_form_expiry", "deposit", "filing", "training_due"]);
+    // Open enrollment's close is derived on every read, as each notice reply deadline is, never from a stored row.
+    expect(json.find((r: any) => r.kind === "benefits_window_close")).toMatchObject({ id: "cal_oe_2027", dueOn: "2026-11-13", status: "upcoming", subjectRef: "open_enrollment:2027" });
     const q3 = json.find((r: any) => r.form === "941" && r.period === "2026-Q3");
     expect(q3).toMatchObject({ dueOn: "2026-11-02", status: "due_soon", daysLeft: 7, sourceUrl: "https://www.irs.gov/forms-pubs/about-form-941" });
     const dep = json.filter((r: any) => r.kind === "deposit").map((r: any) => [r.period, r.dueOn, r.status]);
