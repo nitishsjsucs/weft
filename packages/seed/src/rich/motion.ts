@@ -273,13 +273,18 @@ async function seedIntegrations(L: MotionApi): Promise<void> {
   const { tx } = L;
   const offs = await tx.select().from(offers).orderBy(asc(offers.id));
   const linked = offs.filter((o) => ["Tess", "Marisol"].includes(o.candidateFirst));
-  // Each hire's delivery in the order Greenhouse sent them (Marisol's on Oct 19, Tess's on Oct 23).
-  for (const o of [...linked].sort((a, b) => ((a.createdAt ?? "") < (b.createdAt ?? "") ? -1 : 1))) {
-    const i = linked.indexOf(o);
-    const key = `gh-hire-${6600090 + i}`;
-    await greenhouseDelivery(L, key, "hire_candidate", o.createdAt ?? pt("2026-10-19", 10), String(6600090 + i), "imported", o.id);
-    await tx.insert(extLinks).values({ id: await newId(tx, "extl_"), companyId: CO, vendor: "greenhouse", extType: "application", extId: String(6600090 + i), weftType: "offer", weftId: o.id,
-      extVersion: 1, status: "linked", createdAt: o.createdAt ?? pt("2026-10-19", 10), updatedAt: o.createdAt ?? pt("2026-10-19", 10) });
+  // The deliveries in the order Greenhouse sent them: Marisol's hire (Oct 19), her later offer version (Oct 22) and
+  // Tess's hire (Oct 23).
+  const app = (o: (typeof linked)[number]) => String(6600090 + linked.indexOf(o));
+  const later = linked.find((o) => o.candidateFirst === "Marisol");
+  const sent = [...linked.map((o) => ({ at: o.createdAt ?? pt("2026-10-19", 10), o, update: false })), ...(later ? [{ at: pt("2026-10-22", 16), o: later, update: true }] : [])]
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  for (const d of sent) {
+    // A later offer version on a linked application: a changed start date is a sync conflict (below), never an overwrite.
+    if (d.update) { await greenhouseDelivery(L, `gh-offer-${app(d.o)}-v2`, "offer_updated", d.at, app(d.o), "conflict", d.o.id); continue; }
+    await greenhouseDelivery(L, `gh-hire-${app(d.o)}`, "hire_candidate", d.at, app(d.o), "imported", d.o.id);
+    await tx.insert(extLinks).values({ id: await newId(tx, "extl_"), companyId: CO, vendor: "greenhouse", extType: "application", extId: app(d.o), weftType: "offer", weftId: d.o.id,
+      extVersion: 1, status: "linked", createdAt: d.at, updatedAt: d.at });
   }
   // Same detail shapes the Greenhouse engine writes (packages/core/src/integrations/ats.ts): a hire at an office Weft
   // has not mapped imports at Remote US with the state from the office location and opens an unmapped-value item on
@@ -296,12 +301,10 @@ async function seedIntegrations(L: MotionApi): Promise<void> {
       createdAt: tess.createdAt ?? pt("2026-10-23", 15), resolvedAt: new Date(Date.parse(tess.createdAt ?? pt("2026-10-23", 15)) + 3_600_000).toISOString(), resolvedBy: "usr_sam" });
   }
   if (marisol) {
-    const app = String(6600091);
-    await tx.update(extLinks).set({ extVersion: 2, updatedAt: pt("2026-10-22", 16) }).where(and(eq(extLinks.vendor, "greenhouse"), eq(extLinks.extId, app)));
-    // The later offer version: a changed start date on a linked offer is a sync conflict, never an overwrite.
-    await greenhouseDelivery(L, `gh-offer-${app}-v2`, "offer_updated", pt("2026-10-22", 16), app, "conflict", marisol.id);
+    const ref = app(marisol);
+    await tx.update(extLinks).set({ extVersion: 2, updatedAt: pt("2026-10-22", 16) }).where(and(eq(extLinks.vendor, "greenhouse"), eq(extLinks.extId, ref)));
     await tx.insert(syncItems).values({ id: await newId(tx, "syn_"), companyId: CO, vendor: "greenhouse", kind: "sync_conflict", subjectRef: marisol.id, status: "open",
-      detailJson: JSON.stringify({ field: "start_date", label: "Start date", weft_value: marisol.startDate, vendor_value: "2026-11-23", offer_version: "2", application_ref: app, key: "start_date:2026-11-23" }), createdAt: pt("2026-10-22", 16), resolvedAt: null, resolvedBy: null });
+      detailJson: JSON.stringify({ field: "start_date", label: "Start date", weft_value: marisol.startDate, vendor_value: "2026-11-23", offer_version: "2", application_ref: ref, key: "start_date:2026-11-23" }), createdAt: pt("2026-10-22", 16), resolvedAt: null, resolvedBy: null });
   }
   L.bump("sync_items", 2);
   if (tess && marisol) await seedGreenhouseHires(L, tess, marisol);
