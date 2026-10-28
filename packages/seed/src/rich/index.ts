@@ -305,6 +305,24 @@ export function cronSlot(routineId: string, day: string, hour = 9): string {
   return pt(d, h === "*" ? hour : Number(h), Number(mi));
 }
 
+/** The routines that ran on their own schedule this morning (the showcase's cron runs) are on, so no switched-off
+ * routine shows a scheduled run. Their rows are the ones the routines engine writes for a prebuilt routine; it adds the
+ * other prebuilt rows on first use and never changes an enabled flag it finds. */
+export const SCHEDULED_ROUTINES_ON = ["rt_compliance_training", "rt_compliance_reminders", "rt_exec_briefing", "rt_weekly_cost_by_state", "rt_first_day_message"] as const;
+async function enableScheduledRoutines(L: Layer): Promise<void> {
+  for (const id of SCHEDULED_ROUTINES_ON) {
+    const r = PREBUILT.find((x) => x.id === id);
+    if (!r) continue;
+    await L.tx.insert(routines).values({
+      id: r.id, companyId: CO, name: r.name, description: r.description, ownerPrincipalId: r.ownerPrincipalId, enabled: true, autonomy: r.autonomy,
+      triggerJson: JSON.stringify(r.trigger), filterJson: r.filter ? JSON.stringify(r.filter) : null, instructions: r.instructions, toolsJson: JSON.stringify(r.tools),
+      precheck: r.precheck, checklistJson: JSON.stringify(r.checklist), budgetJson: JSON.stringify(r.budget), surfaceJson: JSON.stringify(r.surface), source: r.source,
+      taintedBy: r.taintedBy, createdAt: SEED_TIME,
+    });
+    L.bump("routines");
+  }
+}
+
 /** A marriage reported in September whose 30-day window closed with no changes (Kofi Mensah): the life-event record
  * and its closed window, so the Benefits page and the life-event routine have history to read. */
 async function seedLifeEventHistory(L: Layer): Promise<void> {
@@ -813,6 +831,7 @@ export async function seedRichProfile(ctx: SeedContext, opts: RichOptions = {}):
     await seedLifeEventHistory(L);
     await numberRichEmployees(L);
     await dateBaseRecords(L);
+    await enableScheduledRoutines(L);
     tail = await L.flushActions();
     if (fixture) {
       for (const [t, n] of Object.entries(await applyShowcaseRows(tx, fixture))) L.bump(`showcase.${t}`, n);
