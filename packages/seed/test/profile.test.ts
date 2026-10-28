@@ -292,9 +292,22 @@ describe("seed profiles", () => {
           HAVING posted < 0 OR avail < 0 OR (cap IS NOT NULL AND posted > cap)`);
         expect(off, asOf).toEqual([]);
       }
+      // Nobody decides their own time off or expense (time_off.decide and expenses.decide refuse it).
+      const selfDecided = await db.all<{ id: string }>(sql`SELECT r.id FROM time_off_requests r JOIN principals p ON p.id = r.decided_by WHERE p.worker_id = r.worker_id
+        UNION ALL SELECT e.id FROM expenses e JOIN principals p ON p.id = e.decided_by WHERE p.worker_id = e.worker_id`);
+      expect(selfDecided).toEqual([]);
       // Past days off read taken, and a decision comes after its request.
       expect(await db.all(sql`SELECT id FROM time_off_requests WHERE status = 'approved' AND end_at < '2026-10-26'`)).toEqual([]);
       expect(await db.all(sql`SELECT id FROM time_off_requests WHERE decided_at IS NOT NULL AND decided_at < created_at`)).toEqual([]);
+      // A meal's attendees who are colleagues worked here on the day of the meal.
+      const guests = await db.all<{ id: string; d: string; a: string }>(sql`SELECT id, transaction_date AS d, attendees AS a FROM expenses WHERE attendees IS NOT NULL`);
+      const staff = await db.all<{ n: string; s: string; e: string | null }>(sql`SELECT first_name || ' ' || last_name AS n, start_date AS s, end_date AS e FROM workers`);
+      for (const g of guests) {
+        for (const n of g.a.split(",").map((x) => x.trim())) {
+          const w = staff.find((x) => x.n === n);
+          if (w) expect(w.s <= g.d && (w.e === null || w.e >= g.d), `${g.id} ${n}`).toBe(true);
+        }
+      }
       // Step details read as days, never ISO dates.
       const isoSteps = await db.all<{ d: string }>(sql`SELECT detail AS d FROM offboarding_steps WHERE detail GLOB '*[0-9][0-9][0-9][0-9]-[0-9][0-9]*'`);
       expect(isoSteps).toEqual([]);

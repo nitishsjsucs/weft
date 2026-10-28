@@ -144,11 +144,15 @@ async function seedExpenseHistory(L: MotionApi, ws: W[]): Promise<void> {
     ["travel", "Cedar Rail", 9_800, "2026-08-18", "Train to the customer review", null], ["meals", "Lantern Diner", 6_900, "2026-07-28", "Dinner with the integration partner", null],
     ["travel", "Bayline Air", 29_300, "2026-04-02", "Conference travel, submitted after 60 days", null], ["meals", "Harbor Noodle Bar", 4_100, "2026-07-01", "Working lunch", null],
   ];
-  const attendees = ["Priya Raman, Marcus Hale", "Ana Sousa", "Jonah Pell, Kofi Mensah, Mira Delgado", "Ben Ashdown", "Lena Brooks"];
+  // Who was at each meal, in claim order: colleagues employed on the day (at the claimant's own office), or guests.
+  const attendees = ["Priya Raman, Marcus Hale", "Marcus Bell, field technician candidate", "Felix Ambrose, Lena Brooks, Rhea Kapoor", "Ruth Okoro, partner integration lead", "Lena Brooks"];
+  // expenses.decide refuses a self-approval: the People admin's own claim is decided by the payroll admin.
+  const [admin] = await L.tx.select().from(principals).where(eq(principals.id, "usr_dana"));
   const seen = new Map<string, policy.PolicyItem[]>();
   let meal = 0;
   for (const [i, [category, merchant, listed, date, purpose, miles]] of claims.entries()) {
     const w = emp[(i * 7) % emp.length]!;
+    const decider = admin?.workerId === w.id ? "usr_theo" : "usr_dana";
     const late = purpose.includes("after 60 days");
     const submitted = late ? "2026-06-15" : new Date(Date.parse(`${date}T12:00:00Z`) + 3 * 86_400_000).toISOString().slice(0, 10);
     const decided = new Date(Date.parse(`${submitted}T12:00:00Z`) + 2 * 86_400_000).toISOString().slice(0, 10);
@@ -168,9 +172,9 @@ async function seedExpenseHistory(L: MotionApi, ws: W[]): Promise<void> {
     await L.tx.insert(expenses).values({ id, companyId: CO, workerId: w.id, category, merchant, amountCents: cents, transactionDate: date, submittedAt: pt(submitted, 9), businessPurpose: purpose,
       attendees: who, milesX10: miles, receiptUploadId, receiptExtractJson: extract ? JSON.stringify(extract) : null, status: "paid",
       checksJson: JSON.stringify(checks),
-      approverPrincipalId: "usr_dana", decidedBy: "usr_dana", decidedAt: pt(decided, 11), decisionReasonCode: late ? "taxable_late" : null,
+      approverPrincipalId: decider, decidedBy: decider, decidedAt: pt(decided, 11), decisionReasonCode: late ? "taxable_late" : null,
       decisionNote: late ? "Paid as taxable wages (accountable plan window passed). Reimbursed on the previous provider's payroll." : "Reimbursed on the previous provider's payroll.", policyVersion: 1, source: i % 5 === 0 ? "email" : "portal" });
-    L.action({ ts: pt(decided, 11), actorKind: "human", actorId: "usr_dana", command: "expenses.decide", args: { expense_id: id, decision: late ? "approve_taxable" : "approve" }, summary: `Approved expense ${id} for ${w.firstName} ${w.lastName}${late ? " as taxable wages" : ""}`, reversible: "no" });
+    L.action({ ts: pt(decided, 11), actorKind: "human", actorId: decider, command: "expenses.decide", args: { expense_id: id, decision: late ? "approve_taxable" : "approve" }, summary: `Approved expense ${id} for ${w.firstName} ${w.lastName}${late ? " as taxable wages" : ""}`, reversible: "no" });
     L.bump("expenses");
   }
 }

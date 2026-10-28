@@ -1,14 +1,15 @@
 // Rich profile, part 5: two more accepted hires, so the portal's "Viewing as" menu has a new hire at each checklist
 // stage (Marisol at the offer, Tobias at 2 of 7, Elias at 5 of 7, Odette at 7 of 7 and payroll ready) and Home reads
-// "onboarding" for the hires who start in November. Odette (NY) also has a home office claim approved through the
-// portal and the New York harassment prevention course the training rules assign a new NY hire within 30 days.
+// "onboarding" for the hires who start in November. Odette (NY) also has a home office claim from the portal, declined
+// because it was bought before the start date, and the New York harassment prevention course the training rules
+// assign a new NY hire within 30 days.
 // Same rules as the rest of the rich layer: add rows only, fixed instants, no model calls.
 import { and, eq } from "drizzle-orm";
 import {
   bankAccounts, devices, documents, expenses, itAccounts, offers, onboardingTasks, payRates, principals, screeningOrders, simEmailMessages, taxProfiles, trainingAssignments,
   trainingCourses, workers, type DbTx,
 } from "@weft/db";
-import { newId, payroll, sha256Hex } from "@weft/core";
+import { expenses as policy, newId, payroll, sha256Hex } from "@weft/core";
 import { offerDocuments, receiptUpload } from "./motion";
 
 const CO = "cmp_larkspur";
@@ -106,20 +107,26 @@ export async function seedPortalHires(L: PortalHiresApi): Promise<string[]> {
     L.action({ ts: h.created, actorKind: "human", actorId: "usr_sam", command: "offers.create", args: { offer_id: offerId }, summary: `Drafted offer ${offerId} for ${who}, ${h.title}`, reversible: "no" });
     L.action({ ts: h.accepted, actorKind: "human", actorId: "usr_sam", command: "people.create_worker", args: { worker_id: workerId }, summary: `Added ${who} (${workerId}) as ${h.title}, starting ${h.start}`, reversible: "no" });
   }
-  // Odette: a home office claim she submitted from the portal (approved, it pays with her first paycheck), and the
-  // New York course a new NY hire must finish within 30 days of starting.
+  // Odette: a home office claim submitted from the portal, and the New York course a new NY hire must finish within
+  // 30 days of starting.
   const odette = made[0]!;
+  const hire = PORTAL_HIRES[0]!;
   const exp = await newId(tx, "exp_");
-  // Her receipt is on file (equipment over $75 needs one). The claim predates her start date, which the policy engine
-  // flags as outside employment, so no checks are stored for it here (see docs/tracks/rich-seed.md, known gaps).
+  // The receipt is on file (equipment over $75 needs one). It was bought before the start date, so the policy engine
+  // blocks it as outside employment and suggests a decline; the stored checks are the engine's own, and Vic declined it.
   const extract = { merchant: "Deskline Supply", date: "2026-10-20", total_cents: 18_640, source: "simulated extractor (sidecar)" };
+  const purpose = "Pre-start equipment stipend: monitor arm and keyboard for the home office";
+  const item: policy.PolicyItem = { id: exp, workerId: odette, category: "equipment", merchant: extract.merchant, amountCents: extract.total_cents, transactionDate: extract.date, submittedDate: "2026-10-21",
+    businessPurpose: purpose, attendees: null, milesX10: null, tripRef: null, preApprovalRef: null, hasReceipt: true, extract: { totalCents: extract.total_cents, date: extract.date, merchant: extract.merchant }, status: "submitted" };
+  const ev = policy.evaluateExpense(item, { worker: { id: odette, workState: hire.state, startDate: hire.start, endDate: null }, others: [] });
+  const note = `Bought on Oct 20, before the ${payroll.shortDay(hire.start, 2026)} start date, so it falls outside ${hire.first}'s employment and is not reimbursed.`;
   const receiptUploadId = await receiptUpload(L, odette, exp, 900, pt("2026-10-21", 18), JSON.stringify(extract));
-  await tx.insert(expenses).values({ id: exp, companyId: CO, workerId: odette, category: "equipment", merchant: "Deskline Supply", amountCents: 18_640, transactionDate: "2026-10-20",
-    submittedAt: pt("2026-10-21", 18), businessPurpose: "Pre-start equipment stipend: monitor arm and keyboard for the home office, under the remote work policy",
-    receiptUploadId, receiptExtractJson: JSON.stringify(extract), status: "approved", checksJson: "[]",
-    approverPrincipalId: "usr_dana", decidedBy: "usr_dana", decidedAt: pt("2026-10-22", 10), decisionNote: "Approved as a pre-start equipment stipend under the remote work policy, bought before her Nov 2 start. It pays with her first regular paycheck.", policyVersion: 1, source: "portal" });
+  await tx.insert(expenses).values({ id: exp, companyId: CO, workerId: odette, category: "equipment", merchant: extract.merchant, amountCents: extract.total_cents, transactionDate: extract.date,
+    submittedAt: pt("2026-10-21", 18), businessPurpose: purpose, receiptUploadId, receiptExtractJson: JSON.stringify(extract), status: "declined", checksJson: JSON.stringify(ev.checks),
+    approverPrincipalId: "usr_dana", decidedBy: "usr_dana", decidedAt: pt("2026-10-22", 10), decisionReasonCode: ev.suggestion.reasonCode ?? "other", decisionNote: note, policyVersion: 1, source: "portal" });
   L.bump("expenses");
-  L.action({ ts: pt("2026-10-22", 10), actorKind: "human", actorId: "usr_dana", command: "expenses.decide", args: { expense_id: exp, decision: "approve" }, summary: `Approved expense ${exp} for Odette Marsh`, reversible: "no" });
+  L.action({ ts: pt("2026-10-22", 10), actorKind: "human", actorId: "usr_dana", command: "expenses.decide", args: { expense_id: exp, decision: "decline", reason_code: ev.suggestion.reasonCode ?? "other", note },
+    summary: `Declined expense ${exp} for Odette Marsh`, reversible: "no" });
   const [ny] = await tx.select().from(trainingCourses).where(and(eq(trainingCourses.companyId, CO), eq(trainingCourses.code, "ny_harassment")));
   if (ny) {
     await tx.insert(trainingAssignments).values({ id: await newId(tx, "tra_"), workerId: odette, courseId: ny.id, dueOn: addDays("2026-11-02", ny.dueWithinDays), status: "assigned", assignedAt: pt("2026-10-23", 9) });
