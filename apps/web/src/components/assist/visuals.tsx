@@ -163,7 +163,7 @@ function morphBox(el: HTMLElement, from: Box, to: Box): Animation | null {
  * stays left of it, over the page, so it never covers the answer the panel holds. `tall`: the pill carries a line
  * under its own (voice out's), so its corners are a box's rather than one round line's.
  */
-export function FloatingCard({ at, avoid, sheet, children, testId, label, live, focusKey, handlers, bare, pill = false, morph, besidePanel = false, tall = false }: { at: { x: number; y: number }; avoid: Rect | null; sheet: boolean; children: ReactNode; testId: string; label: string; live?: boolean; focusKey?: number | string; handlers?: Pick<React.HTMLAttributes<HTMLDivElement>, "onKeyDown" | "onPointerMove" | "onPointerLeave" | "onFocus" | "onBlur" | "onClickCapture">; bare?: boolean; pill?: boolean; morph?: "composer" | "answer"; besidePanel?: boolean; tall?: boolean }) {
+export function FloatingCard({ at, avoid, sheet, children, testId, tour, view, label, live, focusKey, handlers, bare, pill = false, morph, besidePanel = false, tall = false }: { at: { x: number; y: number }; avoid: Rect | null; sheet: boolean; children: ReactNode; testId: string; /** The guided tour's token, and what the card shows now (the tour waits for an answer). */ tour?: string; view?: string; label: string; live?: boolean; focusKey?: number | string; handlers?: Pick<React.HTMLAttributes<HTMLDivElement>, "onKeyDown" | "onPointerMove" | "onPointerLeave" | "onFocus" | "onBlur" | "onClickCapture">; bare?: boolean; pill?: boolean; morph?: "composer" | "answer"; besidePanel?: boolean; tall?: boolean }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const placed = sheet || pos !== null;
@@ -246,6 +246,8 @@ export function FloatingCard({ at, avoid, sheet, children, testId, label, live, 
       {...handlers}
       data-assist-ui=""
       data-testid={testId}
+      data-tour={tour}
+      data-view={view}
       data-form={pill ? "pill" : undefined}
       role="dialog"
       aria-modal="false"

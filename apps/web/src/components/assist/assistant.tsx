@@ -85,6 +85,7 @@ import { cardHeld, holdOn, isTakeOver, lastSegment, NO_HOLD, spokenCaption, watc
 import { TaskCard } from "./task-card";
 import { landingOf, PillFlight, type FlightPlan } from "./flight";
 import { useAddAssistNote, useRegisterAssistOwner, useRequestFollowWindow, type AskOptions } from "./bridge";
+import { registerTourAgent } from "./tour-seam";
 import { cardTitleFor,
   answerHome, chipsFor, chipText, continuesConversation, cursorShape, deicticChips, deicticPlan, dialogueLine, DOCK_MIN_PX, draftTurn, escapeLayer, filedNotice, filedPending, FOLLOW_WINDOW_LISTEN, followWindowListens, heldEnd,
   KEEP_LISTENING_MS, keepTalkingLine, listenCopy, liveFieldHeight, pageOfRoute, panelOverlays, pickOptions, readsDeictic, readsNewQuestion, readsStopWord, runErrorLine, needsSpoken, turnVoiceLine, type HeldEnd, type TurnChips,
@@ -92,6 +93,8 @@ import { cardTitleFor,
 
 /** Open layers that close on Escape themselves (a drawer, the command menu, a menu, a popover, a listbox). */
 const OPEN_LAYER = "[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[data-radix-popper-content-wrapper]";
+/** The guided tour's card: agent mode, which the tour opens on some steps, leaves its clicks to it (Next, Back, Exit). */
+const TOUR_CARD = "[data-tour-card]";
 /** Fields, whose own Escape (a rename that is cancelled, a search that is cleared) is theirs. */
 const FIELD = "input,textarea,select,[contenteditable]:not([contenteditable='false'])";
 /** The key's target or focus is in an open layer or a field on the page, not in the assistant's own surfaces. */
@@ -1348,6 +1351,15 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
   // A chip pressed in the panel notes on its own turn there (the card is closed): a missing target is said where it was pressed.
   const panelNote = (key: string | undefined) => (key ? (t: string) => addPanelNote(key, t) : addNote);
   useRegisterAssistOwner({ ask: askPanel, playChip: (c, key) => playChip(c, panelNote(key)), playPlace: (pl, key) => playPlace(pl, panelNote(key)), openSource: (src, key) => openSource(src, panelNote(key)), replay: (id) => replay(id), stopSpeech: () => quiet() });
+  // The guided tour's seam (tour-seam.ts): the one way agent mode opens while a tour runs, at the point a step picks.
+  const seam = useRef({ openComposer, leaveAgentMode, say, quiet });
+  seam.current = { openComposer, leaveAgentMode, say, quiet };
+  useEffect(() => registerTourAgent({
+    openAt: (p) => seam.current.openComposer(p, agentStart(p, routeNow()), { agent: true, returnTo: null }),
+    leave: () => seam.current.leaveAgentMode(false),
+    readAloud: (t) => { primeVoice(); return seam.current.say(t); },
+    stopSpeaking: () => seam.current.quiet(),
+  }), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A "Viewing as" switch ends what the cursor holds for the previous person: the card, its run, the chips "show me
   // that" would play, and the panel turns' watches. The conversation itself is reset by AgentProvider.
@@ -1664,7 +1676,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
       raf = 0;
       if (!at) return;
       const top = document.elementFromPoint(at.x, at.y);
-      const el = !top || top.closest(OWN) || top.closest(PANEL_SURFACES) ? null : thingAt(at.x, at.y, routeNow());
+      const el = !top || top.closest(OWN) || top.closest(PANEL_SURFACES) || top.closest(TOUR_CARD) ? null : thingAt(at.x, at.y, routeNow());
       setOutlined((cur) => (cur === el ? cur : el));
     };
     const onMove = (e: PointerEvent) => {
@@ -1678,7 +1690,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
       const t = e.target instanceof Element ? e.target : null;
       return agentModeTakesClick({
         button: e.button, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, altKey: e.altKey, trusted: e.isTrusted, mac,
-        inOwnUi: !!t?.closest("[data-assist-ui]"), inPanel: !!t?.closest(PANEL_SURFACES), onLink: !!t?.closest("a[href]"),
+        inOwnUi: !!t?.closest(`[data-assist-ui],${TOUR_CARD}`), inPanel: !!t?.closest(PANEL_SURFACES), onLink: !!t?.closest("a[href]"),
       });
     };
     // Where the press went down and the selection it found, so a drag (a text selection) is told from a click.
@@ -1803,7 +1815,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
     if (!outsideCloses) return;
     const on = (e: PointerEvent) => {
       const t = e.target instanceof Element ? e.target : null;
-      if (!e.isTrusted || !t || t.closest("[data-assist-ui]") || e.button === 2) return;
+      if (!e.isTrusted || !t || t.closest(`[data-assist-ui],${TOUR_CARD}`) || e.button === 2) return;
       closeAll(false);
     };
     window.addEventListener("pointerdown", on, { capture: true });
@@ -1937,7 +1949,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
           part of its own. At the desk the status pill takes the card's place while the question works and once the
           panel holds the answer (hand-off variant 1); the card and the pill are one surface that grows and shrinks. */}
       {phase === "card" && exchange && !(walk && finalT) ? (
-        <FloatingCard at={at} avoid={avoid} sheet={sheet} testId={ASSIST_TID.popover} label={view === "replay" ? TASK_COPY.label : C.label} focusKey={exchange.id} pill={pill} morph={atDesk ? "answer" : undefined} besidePanel={atDesk && !agentPage && agent.open} tall={pill && !!speech}
+        <FloatingCard tour="assist-card" view={view} at={at} avoid={avoid} sheet={sheet} testId={ASSIST_TID.popover} label={view === "replay" ? TASK_COPY.label : C.label} focusKey={exchange.id} pill={pill} morph={atDesk ? "answer" : undefined} besidePanel={atDesk && !agentPage && agent.open} tall={pill && !!speech}
           handlers={view === "replay" ? {
             onPointerMove: (e) => { hover.current = holdOn(hover.current, { type: "pointermove", trusted: e.isTrusted, touch: e.pointerType === "touch" }); },
             onPointerLeave: () => { hover.current = holdOn(hover.current, { type: "pointerleave" }); },
@@ -2305,7 +2317,7 @@ function Composer({ at, sheet, morph = false, about, onClearAbout, replying, onC
   }, [pill]);
   const field = (className: string, liveClass: string, describedBy?: string) => (
     <>
-      <textarea ref={input} data-testid={ASSIST_TID.input} value={text} onChange={(e) => { if (hearing) onEdit(); setText(e.target.value); }} maxLength={4000} rows={1}
+      <textarea ref={input} data-testid={ASSIST_TID.input} data-tour="assist-input" value={text} onChange={(e) => { if (hearing) onEdit(); setText(e.target.value); }} maxLength={4000} rows={1}
         onPointerDown={() => { if (hearing) onEdit(); }}
         onKeyDown={(e) => {
           if (composing(e.nativeEvent)) return;
@@ -2394,7 +2406,7 @@ function Composer({ at, sheet, morph = false, about, onClearAbout, replying, onC
               {hearing ? <Square className="size-3" /> : <Mic className="size-3.5" />}
             </button>
           ) : null}
-          <button type="submit" data-testid={ASSIST_TID.send} aria-label={hearing ? C.sendNow : ASSIST_COPY.send} disabled={!text.trim() && !hearing} className="grid size-7 shrink-0 place-items-center rounded-full bg-gray-12 text-white disabled:opacity-40"><ArrowUp className="size-3.5" /></button>
+          <button type="submit" data-testid={ASSIST_TID.send} data-tour="assist-send" aria-label={hearing ? C.sendNow : ASSIST_COPY.send} disabled={!text.trim() && !hearing} className="grid size-7 shrink-0 place-items-center rounded-full bg-gray-12 text-white disabled:opacity-40"><ArrowUp className="size-3.5" /></button>
         </div>
         {voice === "transcribing" ? <p data-testid={ASSIST_TID.transcript} aria-live="off" className="px-1 text-1 text-gray-10">{ASSIST_COPY.transcribing}</p> : null}
         {hearing ? (
