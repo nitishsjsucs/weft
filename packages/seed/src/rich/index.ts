@@ -360,7 +360,7 @@ async function seedDecidedProposals(L: Layer, ws: W[]): Promise<void> {
   const rename = { worker_id: tomasz.id, preferred_name: "Tom" };
   const laptop = { worker_id: kofi.id };
   const laptopPreview = await L.preview("it.order_device", laptop);
-  // Caleb's September vacation, decided the way the history decided it; the proposal is the one that decision approved.
+  // Caleb's first vacation of the year, decided the way the history decided it; the proposal is the one that decision approved.
   const [req] = (await L.tx.select().from(timeOffRequests).where(eq(timeOffRequests.workerId, caleb.id)).orderBy(asc(timeOffRequests.startAt)))
     .filter((q) => q.status === "taken" && q.policyId === "top_vac_us" && q.decidedAt);
   const decided: Parameters<Layer["proposal"]>[0][] = [
@@ -555,8 +555,10 @@ async function seedTimeOffHistory(L: Layer, ws: W[]): Promise<void> {
     const vac = mine.find((a) => a.policyId === "top_vac_us");
     const sick = mine.find((a) => a.policyId.startsWith("top_sick_"));
     const usedOn = new Map<string, { date: string; minutes: number }[]>();
+    // The history's days off fall in the periods the previous provider paid (to Aug 31): Weft's own processed runs (Sep
+    // 1 to Oct 15) are planted with no leave lines, so a day off inside one would contradict the paycheck that covered it.
     const firstDay = w.startDate > "2026-01-05" ? addDays(w.startDate, 30) : "2026-01-05";
-    const lastDay = "2026-10-09";
+    const lastDay = IMPORT_THROUGH;
     if (firstDay > lastDay) continue;
     const n = 2 + Math.floor(rnd() * 3);
     const taken = new Set<string>();
@@ -572,7 +574,7 @@ async function seedTimeOffHistory(L: Layer, ws: W[]): Promise<void> {
       const days: { date: string; minutes: number; holiday: boolean }[] = [];
       let d = start;
       while (days.length < len) { if (isWeekday(d) && !HOLIDAYS.has(d)) days.push({ date: d, minutes: 480, holiday: false }); d = addDays(d, 1); }
-      if (days.some((x) => taken.has(x.date)) || days.at(-1)!.date > "2026-10-14") continue;
+      if (days.some((x) => taken.has(x.date)) || days.at(-1)!.date > lastDay) continue;
       days.forEach((x) => taken.add(x.date));
       const minutes = days.length * 480;
       const roll = rnd();
