@@ -76,7 +76,7 @@ async function seedHiring(L: MotionApi, ws: W[]): Promise<string | null> {
   const leadOf = new Map((await tx.select().from(departments)).map((d) => [d.id, d.leadWorkerId]));
   type O = { first: string; last: string; title: string; dept: string; wkp: string; state: string; base: number; start: string; status: string; created: string; sent?: string; viewed?: string; voided?: string; expires?: string; accepted?: string };
   const list: O[] = [
-    { first: "Tess", last: "Harlow", title: "Firmware Test Engineer", dept: "dpt_hardware", wkp: "wkp_oakland", state: "CA", base: 13_800_000, start: "2026-12-07", status: "draft", created: pt("2026-10-23", 15) },
+    { first: "Tess", last: "Harlow", title: "Firmware Test Engineer", dept: "dpt_hardware", wkp: "wkp_remote", state: "CO", base: 13_800_000, start: "2026-12-07", status: "draft", created: pt("2026-10-23", 15) },
     { first: "Marisol", last: "Quint", title: "Field Robotics Technician", dept: "dpt_operations", wkp: "wkp_austin", state: "TX", base: 7_600_000, start: "2026-11-16", status: "viewed", created: pt("2026-10-19", 10), sent: pt("2026-10-19", 11), viewed: pt("2026-10-20", 19), expires: "2026-10-30" },
     { first: "Elias", last: "Brandt", title: "Robotics Integration Engineer", dept: "dpt_hardware", wkp: "wkp_oakland", state: "CA", base: 15_200_000, start: "2026-11-09", status: "accepted", created: pt("2026-10-05", 10), sent: pt("2026-10-05", 11), viewed: pt("2026-10-05", 18), accepted: pt("2026-10-07", 9), expires: "2026-10-12" },
     { first: "Priscilla", last: "Vane", title: "Account Executive", dept: "dpt_gtm", wkp: "wkp_brooklyn", state: "NY", base: 11_000_000, start: "2026-10-19", status: "expired", created: pt("2026-09-21", 10), sent: pt("2026-09-21", 11), expires: "2026-09-28" },
@@ -219,14 +219,20 @@ async function seedIntegrations(L: MotionApi): Promise<void> {
       extVersion: 1, status: "linked", createdAt: o.createdAt ?? pt("2026-10-19", 10), updatedAt: o.createdAt ?? pt("2026-10-19", 10) });
     L.bump("integration_deliveries");
   }
-  // Same detail shapes the Greenhouse engine writes (packages/core/src/integrations/ats.ts): an unmapped office blocks
-  // the application until a person maps it, and a start date changed in a later offer version is a conflict on the
-  // linked offer with both values, so "Take Greenhouse value" applies a real date.
+  // Same detail shapes the Greenhouse engine writes (packages/core/src/integrations/ats.ts): a hire at an office Weft
+  // has not mapped imports at Remote US with the state from the office location and opens an unmapped-value item on
+  // the offer, and a start date changed in a later offer version is a conflict on the linked offer with both values,
+  // so "Take Greenhouse value" applies a real date.
   const [tess, marisol] = linked;
   const tessApp = String(6600090);
-  await tx.insert(syncItems).values({ id: await newId(tx, "syn_"), companyId: CO, vendor: "greenhouse", kind: "unmapped_value", subjectRef: `greenhouse:application:${tessApp}`, status: "resolved",
-    detailJson: JSON.stringify({ application_ref: tessApp, field: "office", ext_id: "4012", ext_name: "Austin Yard", reason: "The work state could not be resolved from the office. Map the office to a Weft workplace." }),
-    createdAt: tess?.createdAt ?? pt("2026-10-19", 10), resolvedAt: pt("2026-10-19", 14), resolvedBy: "usr_sam" });
+  if (tess) {
+    // Tess's role is the Firmware Test Engineer job at the Boulder field office, which stays unmapped (the simulated
+    // hire control lands there too). Sam kept the offer at Remote US in Colorado rather than mapping the office.
+    await tx.insert(syncItems).values({ id: await newId(tx, "syn_"), companyId: CO, vendor: "greenhouse", kind: "unmapped_value", subjectRef: tess.id, status: "resolved",
+      detailJson: JSON.stringify({ field: "office", ext_id: "2200109", ext_name: "Boulder Field Office", fallback: "wkp_remote", work_state: tess.workState, application_ref: tessApp,
+        reason: "This Greenhouse office has no Weft workplace yet. The offer uses Remote US with the state from the office location.", key: "office:2200109", resolution: "weft" }),
+      createdAt: tess.createdAt ?? pt("2026-10-23", 15), resolvedAt: new Date(Date.parse(tess.createdAt ?? pt("2026-10-23", 15)) + 3_600_000).toISOString(), resolvedBy: "usr_sam" });
+  }
   if (marisol) {
     const app = String(6600091);
     await tx.update(extLinks).set({ extVersion: 2, updatedAt: pt("2026-10-22", 16) }).where(and(eq(extLinks.vendor, "greenhouse"), eq(extLinks.extId, app)));
@@ -235,9 +241,56 @@ async function seedIntegrations(L: MotionApi): Promise<void> {
       verified: true, rawSha256: createHash("sha256").update(key).digest("hex"), appliedAt: pt("2026-10-22", 16), error: null });
     L.bump("integration_deliveries");
     await tx.insert(syncItems).values({ id: await newId(tx, "syn_"), companyId: CO, vendor: "greenhouse", kind: "sync_conflict", subjectRef: marisol.id, status: "open",
-      detailJson: JSON.stringify({ field: "start_date", label: "Start date", weft_value: marisol.startDate, vendor_value: "2026-11-23", offer_version: "2", application_ref: app }), createdAt: pt("2026-10-22", 16), resolvedAt: null, resolvedBy: null });
+      detailJson: JSON.stringify({ field: "start_date", label: "Start date", weft_value: marisol.startDate, vendor_value: "2026-11-23", offer_version: "2", application_ref: app, key: "start_date:2026-11-23" }), createdAt: pt("2026-10-22", 16), resolvedAt: null, resolvedBy: null });
   }
   L.bump("sync_items", 2);
+  if (tess && marisol) await seedGreenhouseHires(L, tess, marisol);
+}
+
+/**
+ * The two hires as the Greenhouse simulator holds them, so ats.get_hire reads the applications the links and sync
+ * items name: Tess on the Boulder Firmware Test Engineer job (offer v1), and Marisol on a Field Robotics Technician job
+ * at the Austin Yard whose v1 offer was replaced by v2 with the later start date. Each link's version is the current
+ * offer's, so the poll finds nothing new, and the value snapshots are what the import and the v2 update saw. The
+ * connection's last sync is the last delivery Weft applied.
+ */
+async function seedGreenhouseHires(L: MotionApi, tess: typeof offers.$inferSelect, marisol: typeof offers.$inferSelect): Promise<void> {
+  const { tx } = L;
+  const rec = async (kind: string, body: Record<string, unknown>, createdAt: string, updatedAt: string, version = 1) => {
+    await tx.insert(simVendorRecords).values({ id: await newId(tx, "simx_"), vendor: "greenhouse", kind, extId: String(body.id), version, bodyJson: JSON.stringify(body), createdAt, updatedAt });
+    L.bump("sim_vendor_records");
+  };
+  const candidate = (id: number, o: typeof tess, at: string) => ({ id, created_at: at, updated_at: at, first_name: o.candidateFirst, last_name: o.candidateLast, preferred_name: null, company: null, title: null,
+    last_activity_at: at, private: false, can_email: true, time_zone: null, tags: [], linked_user_ids: [], phone_numbers: [], addresses: [], email_addresses: [{ value: o.candidateEmail, type: "personal" }],
+    website_addresses: [], social_media_addresses: [], custom_fields: {} });
+  const application = (id: number, candidateId: number, jobId: number, created: string, updated: string) => ({ id, created_at: created, updated_at: updated, candidate_id: candidateId, job_id: jobId,
+    job_post_id: null, stage_id: null, job_interview_stage_id: null, stage_name: "Offer", status: "hired", prospect: false, needs_decision: false, rejected_at: null, rejection_reason_id: null,
+    last_activity_at: updated, source_id: null, referrer_id: null, recruiter_id: null, coordinator_id: null, agency_note_id: null, location_address: null, answers: [], prospective_job_ids: [], custom_fields: {} });
+  const offer = (id: number, version: number, applicationId: number, jobId: number, candidateId: number, status: string, startsOn: string, sentOn: string, resolvedAt: string, created: string, updated: string, base: number) => ({
+    id, created_at: created, updated_at: updated, version, application_id: applicationId, job_id: jobId, candidate_id: candidateId, opening_id: null, status, starts_on: startsOn, sent_on: sentOn,
+    resolved_at: resolvedAt, custom_fields: { salary: { amount: base / 100, unit: "USD" } } });
+  // Marisol's job: Operations at the Austin Yard (both mapped), opened with the other Larkspur jobs.
+  await rec("job", { id: 4_400_104, name: marisol.title, requisition_id: "LR-104", status: "open", confidential: false, opened_at: "2026-09-01T16:00:00.000Z", closed_at: null,
+    created_at: "2026-09-01T16:00:00.000Z", updated_at: "2026-10-20T16:00:00.000Z", departments: [{ id: 3_300_103, name: "Operations", external_id: null }],
+    offices: [{ id: 2_200_102, name: "Austin Yard", location: { name: "Austin, TX" }, external_id: null }], custom_fields: { employment_type: "Full-time" } }, "2026-09-01T16:00:00.000Z", "2026-10-20T16:00:00.000Z");
+  const tessHired = tess.createdAt ?? pt("2026-10-23", 15);
+  await rec("candidate", candidate(5_500_090, tess, "2026-09-14T16:00:00.000Z"), "2026-09-14T16:00:00.000Z", "2026-09-14T16:00:00.000Z");
+  await rec("application", application(6_600_090, 5_500_090, 4_400_103, "2026-09-14T16:00:00.000Z", tessHired), "2026-09-14T16:00:00.000Z", tessHired);
+  await rec("offer", offer(7_700_090, 1, 6_600_090, 4_400_103, 5_500_090, "Accepted", tess.startDate, "2026-10-21", tessHired, pt("2026-10-21", 10), tessHired, tess.baseCents), pt("2026-10-21", 10), tessHired);
+  const marisolHired = marisol.createdAt ?? pt("2026-10-19", 10);
+  const v2 = pt("2026-10-22", 16);
+  await rec("candidate", candidate(5_500_091, marisol, "2026-09-08T16:00:00.000Z"), "2026-09-08T16:00:00.000Z", "2026-09-08T16:00:00.000Z");
+  await rec("application", application(6_600_091, 5_500_091, 4_400_104, "2026-09-08T16:00:00.000Z", v2), "2026-09-08T16:00:00.000Z", v2, 2);
+  await rec("offer", offer(7_700_091, 1, 6_600_091, 4_400_104, 5_500_091, "Deprecated", marisol.startDate, "2026-10-16", marisolHired, pt("2026-10-16", 10), v2, marisol.baseCents), pt("2026-10-16", 10), v2, 2);
+  await rec("offer", offer(7_700_092, 2, 6_600_091, 4_400_104, 5_500_091, "Accepted", "2026-11-23", "2026-10-16", marisolHired, v2, v2, marisol.baseCents), v2, v2);
+  // The vendor values each application was last read with (integrations store valueHash), as the import writes them.
+  const valueHash = (v: unknown) => sha256Hex(JSON.stringify(v ?? null));
+  for (const [app, start, base, seenAt] of [["6600090", tess.startDate, tess.baseCents, tessHired], ["6600091", "2026-11-23", marisol.baseCents, v2]] as const) {
+    for (const [field, v] of [["start_date", start], ["salary_minor", base], ["salary_currency", "USD"]] as const) {
+      await tx.insert(extSnapshots).values({ vendor: "greenhouse", extType: "application", extId: app, field, valueHash: valueHash(v), seenAt });
+    }
+  }
+  await tx.update(integrationConnections).set({ lastSyncAt: tessHired > v2 ? tessHired : v2, updatedAt: tessHired > v2 ? tessHired : v2 }).where(eq(integrationConnections.id, "intc_greenhouse"));
 }
 
 /** August clean (no findings), September with three findings (two resolved, one disputed); October stays un-run. */
