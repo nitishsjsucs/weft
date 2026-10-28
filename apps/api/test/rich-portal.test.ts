@@ -13,7 +13,10 @@ beforeAll(async () => {
   weft = await createTestWeft({ seed: false });
   await seedWorldProfile(weft, "rich");
   await ensureTestPrincipals(weft.db);
-  personas = await weft.db.all(sql`SELECT id, display, worker_id FROM principals WHERE role = 'employee' AND worker_id IS NOT NULL ORDER BY id`);
+  // The new hire personas: employee sign-ins whose offer letter names them. An employee's own sign-in (Kofi Mensah's,
+  // from which he reported his life event) has no offer and no new-hire portal.
+  personas = await weft.db.all(sql`SELECT id, display, worker_id FROM principals p WHERE role = 'employee' AND worker_id IS NOT NULL
+    AND EXISTS (SELECT 1 FROM documents d WHERE d.worker_id = p.worker_id AND d.kind = 'offer_letter' AND d.offer_id IS NOT NULL) ORDER BY id`);
 }, 120_000);
 afterAll(async () => { await weft.close(); });
 

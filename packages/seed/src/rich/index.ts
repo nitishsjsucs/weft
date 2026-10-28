@@ -19,12 +19,12 @@ import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { PREBUILT } from "@weft/routines";
 import {
   actions, approvalAudit, benefitEnrollments, complianceItems, contractorPayments, documents, employerTaxRates, enrollmentWindows, expensePolicies, expenses, filings, handoffCases,
-  itAccounts, lifeEvents as lifeEventRows, notices, offboardingCases, offboardingSteps, onboardingTasks, openEnrollment, paychecks, payRates, payrollRuns, principals, proposals,
+  itAccounts, notices, offboardingCases, offboardingSteps, onboardingTasks, openEnrollment, paychecks, payRates, payrollRuns, principals, proposals,
   routines, simAgencyMail, simChatMessages, simIdpAccounts, simRailTransfers, simRegistrations, taxAccounts, taxProfiles, timeOffAssignments, timeOffLedger, timeOffPolicies,
   timeOffRequests, trainingAssignments, trainingCourses, workers, withWriteLock, type DbTx,
 } from "@weft/db";
 import {
-  canonicalJson, commands, complianceRules, directCtx, directDeps, eligibleForOpenEnrollment, expenses as expenseRules, lifeEvents, newId, offboarding, OPEN_ENROLLMENT_DEADLINE, payroll,
+  canonicalJson, commands, complianceRules, directCtx, directDeps, eligibleForOpenEnrollment, expenses as expenseRules, newId, offboarding, OPEN_ENROLLMENT_DEADLINE, payroll,
   routeRequest, runDirect, SEED_TIME, sha256Hex,
 } from "@weft/core";
 import { EXPENSE_RATES, type ExecContext, type Preview, type SimClock, type Simulators } from "@weft/contracts";
@@ -32,8 +32,8 @@ import { createSimulators, renderScenarioAt } from "@weft/sim";
 import type { SeedContext } from "../context";
 import { seedReconciliation, seedRichMotion, stoppedAt, type MotionApi } from "./motion";
 import { seedBlobMode } from "../blobs";
-import { seedImportedPayHistory } from "./pay-history";
-import { enrollLeaver, finalPayDetail, seedTurnover, terminateLeaverEnrollments } from "./turnover";
+import { IMPORT_THROUGH, seedImportedPayHistory } from "./pay-history";
+import { closedLeaverAccounts, enrollLeaver, finalPayDetail, seedTurnover, sendCobraNotice, terminateLeaverEnrollments } from "./turnover";
 import { SEED_CHAT } from "../it";
 import { IMPORT_DATE, TIME_OFF_REQUESTS } from "../w3-timeoff";
 import { applyShowcaseFiles, applyShowcaseMemory, applyShowcaseRows, readShowcaseFixture } from "./showcase";
@@ -307,14 +307,15 @@ async function seedHistory(L: Layer): Promise<void> {
       } });
     }
   }
-  // Open hand-offs to a tax specialist, and one already resolved.
+  // Open hand-offs to a tax specialist, and one already resolved, each with a reason from the hand-off reason list
+  // (contracts HandoffReason): a judgment call on a new state's setup, and a question an employee asked.
   const hand = [
     { kind: "tax_specialist", reason: "judgment_needed", summary: "The IRS notice of Oct 19 moves Larkspur to the semiweekly deposit schedule from Jan 1, 2027, since the Jul 2025 to Jun 2026 lookback period had more than $50,000 of employment tax; a tax specialist should confirm the lookback total before the schedule changes.", status: "open", createdAt: pt("2026-10-22", 10), subjectRef: "txa_0001" },
-    { kind: "tax_specialist", reason: "multi_state_withholding", summary: "Noor Castellanos's offer is for remote work from Colorado, starting Nov 2 if she accepts; confirm the CO withholding and FAMLI setup before her first payroll.", status: "acknowledged", createdAt: pt("2026-10-23", 14), subjectRef: "offr_0001", assignee: "usr_theo" },
-    { kind: "hr_person", reason: "leave_question", summary: "Talia Brennan asked about paid family leave timing; Sam answered with the NY PFL guide.", status: "resolved", createdAt: pt("2026-09-08", 11), subjectRef: "wrk_0028", resolvedAt: pt("2026-09-09", 15), note: "Answered with the NY PFL guide." },
+    { kind: "tax_specialist", reason: "judgment_needed", summary: "Noor Castellanos's offer is for remote work from Colorado, starting Nov 2 if she accepts; confirm the CO withholding and FAMLI setup before her first payroll.", status: "acknowledged", createdAt: pt("2026-10-23", 14), subjectRef: "offr_0001", assignee: "usr_theo" },
+    { kind: "hr_person", reason: "employee_asked", summary: "Talia Brennan asked about paid family leave timing; Sam answered with the NY PFL guide.", status: "resolved", createdAt: pt("2026-09-08", 11), subjectRef: "wrk_0028", workerId: "wrk_0028", resolvedAt: pt("2026-09-09", 15), note: "Answered with the NY PFL guide." },
   ];
   for (const h of hand) {
-    await L.tx.insert(handoffCases).values({ id: await newId(L.tx, "hnd_"), companyId: CO, kind: h.kind, reason: h.reason, subjectRef: h.subjectRef, workerId: null, summary: h.summary,
+    await L.tx.insert(handoffCases).values({ id: await newId(L.tx, "hnd_"), companyId: CO, kind: h.kind, reason: h.reason, subjectRef: h.subjectRef, workerId: h.workerId ?? null, summary: h.summary,
       evidenceJson: JSON.stringify([{ label: "Subject", ref: h.subjectRef }]), status: h.status, assigneePrincipalId: h.assignee ?? null, openedBy: AGENT, runId: null,
       createdAt: h.createdAt, resolvedAt: h.resolvedAt ?? null, resolutionNote: h.note ?? null });
     L.bump("handoff_cases");
@@ -359,7 +360,7 @@ async function seedDecidedProposals(L: Layer, ws: W[]): Promise<void> {
   const rename = { worker_id: tomasz.id, preferred_name: "Tom" };
   const laptop = { worker_id: kofi.id };
   const laptopPreview = await L.preview("it.order_device", laptop);
-  // Caleb's September vacation, decided the way the history decided it; the proposal is the one that decision approved.
+  // Caleb's first vacation of the year, decided the way the history decided it; the proposal is the one that decision approved.
   const [req] = (await L.tx.select().from(timeOffRequests).where(eq(timeOffRequests.workerId, caleb.id)).orderBy(asc(timeOffRequests.startAt)))
     .filter((q) => q.status === "taken" && q.policyId === "top_vac_us" && q.decidedAt);
   const decided: Parameters<Layer["proposal"]>[0][] = [
@@ -410,19 +411,28 @@ export function cronSlot(routineId: string, day: string, hour = 9): string {
   return pt(d, h === "*" ? hour : Number(h), Number(mi));
 }
 
-/** A marriage reported in September whose 30-day window closed with no changes (Kofi Mensah): the life-event record
- * and its closed window, so the Benefits page and the life-event routine have history to read. The window is the one
- * the rule opens (lifeEvents.windowFor: from the event date, 30 days, 29 CFR 2590.701-6), and no reminder went out:
- * the Benefits window reminders routine is off. */
+/** A marriage reported in September whose window Kofi Mensah closed with no changes: the life-event record and its
+ * closed window, so the Benefits page and the life-event routine have history to read. Reporting a life event is the
+ * employee's own portal step (benefits.report_life_event records the reporter as the person's own sign-in), so Kofi
+ * reported it from his portal sign-in two days after the wedding, which opened the window the rule gives
+ * (lifeEvents.windowFor: from the event date, 30 days, 29 CFR 2590.701-6), and a week later chose no change there
+ * (benefits.elect_in_window), which closed it. No reminder went out: the Benefits window reminders routine is off. */
 async function seedLifeEventHistory(L: Layer): Promise<void> {
   const all = await L.tx.select().from(workers).orderBy(asc(workers.id));
   const kofi = all.find((w) => w.firstName === "Kofi" && w.lastName === "Mensah");
   if (!kofi) return;
-  const eventId = await newId(L.tx, "lev_");
-  const windowId = await newId(L.tx, "ewn_");
-  const win = lifeEvents.windowFor("marriage", "2026-09-12");
-  await L.tx.insert(enrollmentWindows).values({ id: windowId, companyId: CO, workerId: kofi.id, kind: "life_event", lifeEventId: eventId, opensOn: win.opensOn, closesOn: win.closesOn, status: "closed", remindersSent: 0, createdAt: pt("2026-09-14", 9) });
-  await L.tx.insert(lifeEventRows).values({ id: eventId, workerId: kofi.id, kind: "marriage", eventDate: "2026-09-12", note: "", status: "closed_no_change", reportedBy: "usr_sam", reportedAt: pt("2026-09-14", 9), windowId });
+  const login = { id: await newId(L.tx, "usr_"), kind: "human", role: "employee" } as const;
+  await L.tx.insert(principals).values({ id: login.id, companyId: CO, kind: "human", workerId: kofi.id, display: name(kofi), email: kofi.workEmail ?? `${kofi.firstName.toLowerCase()}.${kofi.lastName.toLowerCase()}@larkspur.example`,
+    role: login.role, grantsJson: JSON.stringify({ people: "view", payroll: "none", tax: "none", benefits: "view", it: "none", comms: "none", company: "none" }) });
+  L.bump("principals");
+  const reported = pt("2026-09-14", 9);
+  const report = { kind: "marriage", event_date: "2026-09-12" };
+  const r = await L.exec<{ window_id: string }>("benefits.report_life_event", report, reported, login);
+  L.action({ ts: reported, actorKind: "human", actorId: login.id, command: "benefits.report_life_event", args: report, summary: r.summary, reversible: "no" });
+  const kept = pt("2026-09-21", 18);
+  const choice = { window_id: r.data.window_id, elections: [], no_change: true };
+  const c = await L.exec<unknown>("benefits.elect_in_window", choice, kept, login);
+  L.action({ ts: kept, actorKind: "human", actorId: login.id, command: "benefits.elect_in_window", args: choice, summary: c.summary, reversible: "no" });
   L.bump("life_events"); L.bump("enrollment_windows");
 }
 
@@ -545,8 +555,10 @@ async function seedTimeOffHistory(L: Layer, ws: W[]): Promise<void> {
     const vac = mine.find((a) => a.policyId === "top_vac_us");
     const sick = mine.find((a) => a.policyId.startsWith("top_sick_"));
     const usedOn = new Map<string, { date: string; minutes: number }[]>();
+    // The history's days off fall in the periods the previous provider paid (to Aug 31): Weft's own processed runs (Sep
+    // 1 to Oct 15) are planted with no leave lines, so a day off inside one would contradict the paycheck that covered it.
     const firstDay = w.startDate > "2026-01-05" ? addDays(w.startDate, 30) : "2026-01-05";
-    const lastDay = "2026-10-09";
+    const lastDay = IMPORT_THROUGH;
     if (firstDay > lastDay) continue;
     const n = 2 + Math.floor(rnd() * 3);
     const taken = new Set<string>();
@@ -562,7 +574,7 @@ async function seedTimeOffHistory(L: Layer, ws: W[]): Promise<void> {
       const days: { date: string; minutes: number; holiday: boolean }[] = [];
       let d = start;
       while (days.length < len) { if (isWeekday(d) && !HOLIDAYS.has(d)) days.push({ date: d, minutes: 480, holiday: false }); d = addDays(d, 1); }
-      if (days.some((x) => taken.has(x.date)) || days.at(-1)!.date > "2026-10-14") continue;
+      if (days.some((x) => taken.has(x.date)) || days.at(-1)!.date > lastDay) continue;
       days.forEach((x) => taken.add(x.date));
       const minutes = days.length * 480;
       const roll = rnd();
@@ -570,10 +582,13 @@ async function seedTimeOffHistory(L: Layer, ws: W[]): Promise<void> {
       const { approver, chain } = await routeOf(w);
       const createdAt = pt(addDays(start, -14 - Math.floor(rnd() * 10)), 10);
       const id = await newId(L.tx, "tor_");
+      // A cancelled request was withdrawn by the requester while it was still pending, as time_off.cancel withdraws one:
+      // nobody decided it, so it has no decider and no decision time.
+      const decided = status !== "cancelled";
       await L.tx.insert(timeOffRequests).values({
         id, companyId: CO, workerId: w.id, policyId: a.policyId, status, startAt: start, endAt: days.at(-1)!.date, rangeType: "date", timeZone: w.timezone,
         requestedMinutes: minutes, daysJson: JSON.stringify(days), reason: isSick ? "Sick day" : reasons[Math.floor(rnd() * reasons.length)]!, approverPrincipalId: approver,
-        routingJson: JSON.stringify(chain), checksJson: "[]", decidedBy: approver, decidedAt: pt(addDays(createdAt.slice(0, 10), 1), 11),
+        routingJson: JSON.stringify(chain), checksJson: "[]", decidedBy: decided ? approver : null, decidedAt: decided ? pt(addDays(createdAt.slice(0, 10), 1), 11) : null,
         decisionNote: status === "denied" ? "Coverage is thin that week; please pick other dates." : "", createdAt,
       });
       L.bump("time_off_requests");
@@ -709,16 +724,23 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
   // Married, on the PPO, dental and vision for employee and spouse and saving 4% in the 401(k), until the end of July.
   L.bump("benefit_enrollments", await enrollLeaver(tx, leaverId, "2024-02-12", "ee_spouse", ["ppo", "dental", "vision", "k401"]));
   const done = await newId(tx, "ofb_");
-  await tx.insert(offboardingCases).values({ id: done, companyId: CO, workerId: leaverId, kind: "voluntary", lastDay, reasonNote: "Relocating to be closer to family", status: "complete", createdAt: pt("2026-07-01", 10), closedAt: pt("2026-07-31", 12) });
+  const reason = "Relocating to be closer to family";
+  await tx.insert(offboardingCases).values({ id: done, companyId: CO, workerId: leaverId, kind: "voluntary", lastDay, reasonNote: reason, status: "complete", createdAt: pt("2026-07-01", 10), closedAt: pt("2026-07-31", 12) });
+  // His Workspace and chat accounts, closed out the day after his last day as the steps close them, and the COBRA
+  // notice the step sent to his personal address, in the engine's words.
+  const closed = pt("2026-07-18", 10);
+  const access = await closedLeaverAccounts(tx, { id: leaverId, firstName: "Rafael", lastName: "Ostrander", departmentId: "dpt_operations", startDate: "2024-02-12" }, (t, n) => L.bump(t, n));
+  const cobraTo = await sendCobraNotice(tx, leaverId, done, closed, (t, n) => L.bump(t, n));
   const stepsDone: [string, string][] = [
-    ["final_pay", finalPayDetail({ workState: "CA", endDate: lastDay })], ["directory_suspend", "Suspended Workspace rafael.ostrander"],
-    ["sso_deactivate", "Suspended SSO rafael.ostrander"], ["group_removal", "Removed 3 group memberships"], ["app_removal", "Removed Chat rafael.ostrander"],
-    ["device_lock", "Locked 1 device; returned to the Oakland office on Jul 20"], ["cobra_notice", "COBRA notice emailed to rafael.ostrander@mail.example"], ["benefits_terminate", "Terminated 4 enrollments, effective through Jul 31"],
+    ["final_pay", finalPayDetail({ workState: "CA", endDate: lastDay })], ["directory_suspend", access.directory],
+    ["sso_deactivate", "No SSO account on file"], ["group_removal", access.groups], ["app_removal", access.apps],
+    ["device_lock", "Locked 1 device; returned to the Oakland office on Jul 20"], ["cobra_notice", `COBRA notice emailed to ${cobraTo}`], ["benefits_terminate", "Terminated 4 enrollments, effective through Jul 31"],
   ];
   for (const [kind, detail] of stepsDone) {
-    await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId: done, kind, status: "done", detail, doneAt: pt(kind === "final_pay" ? lastDay : "2026-07-18", 10) });
+    await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId: done, kind, status: "done", detail, doneAt: kind === "final_pay" ? pt(lastDay, 10) : closed });
   }
-  L.action({ ts: pt("2026-07-01", 10), actorKind: "human", actorId: "usr_sam", command: "offboarding.start", args: { worker_id: leaverId, last_day: lastDay }, summary: `Started offboarding for Rafael Ostrander (${leaverId}), last day ${lastDay}`, reversible: "no" });
+  L.action({ ts: pt("2026-07-01", 10), actorKind: "human", actorId: "usr_sam", command: "offboarding.terminate", args: { worker_id: leaverId, kind: "voluntary", last_day: lastDay, reason_note: reason },
+    summary: `Terminated Rafael Ostrander (${leaverId}), last day ${lastDay}; opened offboarding case ${done}`, reversible: "no" });
   // His 2024 onboarding checklist and signed documents, as every employee who joined before him has them, and the final
   // pay statement sent with his final pay, which says what the case's final pay step says.
   const [rafael] = await tx.select().from(workers).where(eq(workers.id, leaverId));
@@ -741,7 +763,7 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
       L.bump("documents");
     }
   }
-  // An open resignation, opened as offboarding.start opens one: nothing has run yet. Access, the laptop and final pay
+  // An open resignation, opened as offboarding.terminate opens one: nothing has run yet. Access, the laptop and final pay
   // wait for the last day, the COBRA notice and the benefits end wait for final pay, and the SSO step starts skipped
   // because no one at Larkspur has an SSO account. Jonah has no benefit enrollments, so the benefits step will find none.
   const jonah = ws.find((w) => w.id === "wrk_0016");
@@ -755,14 +777,15 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
       ["cobra_notice", "pending", "Email the COBRA continuation notice"], ["benefits_terminate", "pending", "End enrollments at the end of the month"],
     ];
     for (const [kind, status, detail] of plan) await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId: open, kind, status, detail, doneAt: status === "skipped" ? opened : null });
-    // What offboarding.start does to the person: they are offboarding from the day the case opens, with the last day as
+    // What offboarding.terminate does to the person: they are offboarding from the day the case opens, with the last day as
     // their end date, so every screen and the agent's people reads agree with the open case.
     await tx.update(workers).set({ status: "offboarding", endDate: "2026-11-13", updatedAt: pt("2026-10-16", 15) }).where(eq(workers.id, jonah.id));
-    L.action({ ts: pt("2026-10-16", 15), actorKind: "human", actorId: "usr_sam", command: "offboarding.start", args: { worker_id: jonah.id, last_day: "2026-11-13" }, summary: `Started offboarding for ${name(jonah)} (${jonah.id}), last day 2026-11-13`, reversible: "no" });
+    L.action({ ts: pt("2026-10-16", 15), actorKind: "human", actorId: "usr_sam", command: "offboarding.terminate", args: { worker_id: jonah.id, kind: "voluntary", last_day: "2026-11-13", reason_note: "Resigned to start a graduate program" },
+      summary: `Terminated ${name(jonah)} (${jonah.id}), last day 2026-11-13; opened offboarding case ${open}`, reversible: "no" });
   }
   // Owen Mercer: the base world gives him a last day of Oct 23 (the carrier reconciliation reads it) and pays him
   // through it on the Oct 30 draft, but never offboards him. Here he resigned on Oct 9 and the case ran as
-  // offboarding.start and its steps run it, the SSO step skipped from the start (no one at Larkspur has an SSO account).
+  // offboarding.terminate and its steps run it, the SSO step skipped from the start (no one at Larkspur has an SSO account).
   // Final pay came first, as offboarding.final_pay pays it (New York allows the next regular payday; Weft pays on the
   // last day): on Thu Oct 22 Theo ran it, a dismissal run paying on Fri Oct 23 with his wages through the last day, the
   // period's benefit deductions and his unused vacation, which the vacation policy pays out at separation. The run
@@ -793,7 +816,7 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
       ["device_lock", "done", "Locked 1 device remotely"], ["cobra_notice", "done", `COBRA notice emailed to ${personalEmail}`],
       ["benefits_terminate", "done", `Terminated ${enrolled.length} ${enrolled.length === 1 ? "enrollment" : "enrollments"}, effective through ${payroll.shortDay(through, 2026)}`],
     ];
-    // The case's steps as offboarding.start writes them: the SSO step skipped, with nothing to act on, and every other
+    // The case's steps as offboarding.terminate writes them: the SSO step skipped, with nothing to act on, and every other
     // one open until it runs.
     const stepIds = new Map<string, string>();
     for (const [kind, status, detail] of [["final_pay", "pending", "Dismissal run through the last day, with unused PTO"], ...steps] as [string, string, string][]) {
@@ -803,7 +826,8 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
       await tx.insert(offboardingSteps).values({ id, caseId, kind, status: skipped ? "skipped" : "pending", detail: skipped || kind === "final_pay" ? detail : "", doneAt: skipped ? opened : null });
     }
     await tx.update(workers).set({ status: "offboarding", personalEmail, updatedAt: opened }).where(eq(workers.id, owen.id));
-    L.action({ ts: opened, actorKind: "human", actorId: "usr_sam", command: "offboarding.start", args: { worker_id: owen.id, last_day: last }, summary: `Started offboarding for ${name(owen)} (${owen.id}), last day ${last}`, reversible: "no" });
+    L.action({ ts: opened, actorKind: "human", actorId: "usr_sam", command: "offboarding.terminate", args: { worker_id: owen.id, kind: "voluntary", last_day: last, reason_note: "Resigned to join a customer's team" },
+      summary: `Terminated ${name(owen)} (${owen.id}), last day ${last}; opened offboarding case ${caseId}`, reversible: "no" });
     const paidAt = pt(addDays(last, -1), 15);
     const args = { case_id: caseId, pay_unused_pto: true };
     const fp = await L.exec<{ run_id: string; settle_at: string }>("offboarding.final_pay", args, paidAt, THEO);
@@ -825,6 +849,8 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
       await tx.update(itAccounts).set({ status: "suspended", groupsJson: "[]" }).where(eq(itAccounts.id, a.id));
       if (a.simRef) await tx.update(simIdpAccounts).set({ status: "suspended", groupsJson: "[]" }).where(eq(simIdpAccounts.id, a.simRef));
     }
+    // The COBRA notice the step emailed, as the step writes it (the plans he can continue), before his coverage ended.
+    await sendCobraNotice(tx, owen.id, caseId, closeOut, (t, n) => L.bump(t, n));
     for (const e of enrolled) await tx.update(benefitEnrollments).set({ status: "terminated", effectiveTo: e.effectiveTo !== null && e.effectiveTo < through ? e.effectiveTo : through }).where(eq(benefitEnrollments.id, e.id));
     for (const [kind, status, detail] of steps) {
       if (status !== "done") continue;
@@ -845,7 +871,30 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
   }
 }
 
-/** offboarding.start opens a step with nothing to act on as skipped, with the reason as its detail: no one at Larkspur
+/**
+ * Everyone whose onboarding benefits selection is done made a choice, which the portal's benefits step records
+ * (documents.submit_benefits): an election writes the enrollments, a waiver of every type writes only the signed
+ * Benefits election record that names what was waived. The people the history gives no enrollment (base employees
+ * whose paychecks carry no benefit deductions, and the interns and the seasonal technician, who were not enrolled)
+ * waived, so each has that signed record, dated when the step was done.
+ */
+async function recordBenefitWaivers(L: Layer): Promise<void> {
+  const { tx } = L;
+  const enrolled = new Set((await tx.select({ w: benefitEnrollments.workerId }).from(benefitEnrollments)).map((r) => r.w));
+  const elected = new Set((await tx.select({ w: documents.workerId }).from(documents).where(eq(documents.kind, "benefits_election"))).map((r) => r.w));
+  const people = new Map((await tx.select().from(workers).where(eq(workers.companyId, CO))).map((w) => [w.id, w]));
+  const steps = (await tx.select().from(onboardingTasks).where(and(eq(onboardingTasks.kind, "benefits_selection"), eq(onboardingTasks.status, "done")))).sort((a, b) => (a.workerId < b.workerId ? -1 : 1));
+  for (const t of steps) {
+    const w = people.get(t.workerId);
+    if (!w || w.type !== "employee" || !t.doneAt || enrolled.has(w.id) || elected.has(w.id)) continue;
+    const body = `Benefits election\nLarkspur Robotics\n${name(w)}\nWaived: medical, dental, vision and 401(k).\nSigned ${payroll.shortDay(t.doneAt.slice(0, 10), 0)}.`;
+    await tx.insert(documents).values({ id: await newId(tx, "doc_"), companyId: CO, workerId: w.id, offerId: null, kind: "benefits_election", title: "Benefits election", status: "signed", bodyText: body,
+      sha256: sha256Hex(body), createdAt: t.doneAt, sentAt: t.doneAt, signedAt: t.doneAt });
+    L.bump("documents");
+  }
+}
+
+/** offboarding.terminate opens a step with nothing to act on as skipped, with the reason as its detail: no one at Larkspur
  * has an SSO account, so every case's SSO step reads that way, from the day its case opened. */
 async function skipSsoSteps(L: Layer): Promise<void> {
   const sso = new Set((await L.tx.select({ w: itAccounts.workerId }).from(itAccounts).where(eq(itAccounts.system, "sso"))).map((r) => r.w));
@@ -957,9 +1006,13 @@ async function escalateDepositNotice(L: Layer): Promise<void> {
 }
 
 /**
- * The returns filed this year, after the pay history they report exists: each prepared with tax.prepare_filing from
- * the processed runs paid in its quarter, then filed and accepted, with the due date the filing rules give it. The
- * 2025 annual returns have a due date and no prepared lines: the import holds 2026 only.
+ * The returns for the periods before Weft's first payday (the 2025 annual returns and the 2026 first and second
+ * quarters): the previous provider ran those payrolls and filed them, and Weft holds them as accepted records imported
+ * with the pay history, never as its own filings (compliance WEFT_FIRST_PAYDAY: those periods are not on Weft's
+ * calendar). So no one at Larkspur prepared or filed them in Weft, and Weft sent the agencies nothing. Each carries the
+ * due date the filing rules give it, the day the previous provider filed it and the agency's confirmation; a 2026
+ * quarter also carries its return as the imported runs give it (tax.prepare_filing's own lines, run on the import). The
+ * 2025 annual returns have no lines: the import holds 2026 only.
  */
 async function seedFiledReturns(L: Layer): Promise<void> {
   const { tx } = L;
@@ -977,19 +1030,10 @@ async function seedFiledReturns(L: Layer): Promise<void> {
     const confirmation = `SIM-${form.replace(/^(ca|ny|tx)_/, "").toUpperCase()}-${period.replace("-", "")}-${String(4100 + k)}`;
     const id = await newId(tx, "fil_");
     await tx.insert(filings).values({ id, taxAccountId, form, period, status: "draft", filedAt: null, confirmation: null, dueOn: complianceRules.dueOn(form as never, period) });
-    let lines: unknown = null;
-    if (period.startsWith("2026")) {
-      const prep = await L.exec<unknown>("tax.prepare_filing", { filing_id: id }, pt(day, 10), THEO);
-      L.action({ ts: pt(day, 10), actorKind: "human", actorId: THEO.id, command: "tax.prepare_filing", args: { filing_id: id }, summary: prep.summary, reversible: "no" });
-      const [row] = await tx.select().from(filings).where(eq(filings.id, id));
-      lines = (JSON.parse(row?.preparedJson ?? "null") as { lines?: unknown } | null)?.lines ?? null;
-    }
+    // The figures of the return as filed, from the imported runs paid in the quarter (the engine's preparation; no action:
+    // nobody prepared it in Weft).
+    if (period.startsWith("2026")) await L.exec<unknown>("tax.prepare_filing", { filing_id: id }, pt(day, 10), THEO);
     await tx.update(filings).set({ status: "accepted", filedAt: pt(day, 11), confirmation }).where(eq(filings.id, id));
-    // The return as the agency simulator received it, with the confirmation it gave back.
-    await tx.insert(simAgencyMail).values({ id: await newId(tx, "simm_"), agency: a.split(":")[0]!, direction: "out", kind: "return_filing", body: canonicalJson(lines ? { form, period, lines } : { form, period, note: "Filed from Weft" }),
-      relatedNoticeId: null, confirmation, credentialName: null, ts: pt(day, 11) });
-    L.bump("sim_agency_mail");
-    L.action({ ts: pt(day, 11), actorKind: "human", actorId: THEO.id, command: "tax.file_return", args: { filing_id: id }, summary: `Filed ${form.replace(/^(ca|ny|tx)_/, "").toUpperCase()} for ${period} with ${a.split(":")[0]}; accepted`, reversible: "no" });
     L.bump("filings");
   }
 }
@@ -1183,6 +1227,7 @@ export async function seedRichProfile(ctx: SeedContext, opts: RichOptions = {}):
     await seedRichMotion(api, ws);
     await seedTurnover({ tx, bump: (t, n) => L.bump(t, n), action: (a) => L.action(a as unknown as PendingAction) });
     await skipSsoSteps(L);
+    await recordBenefitWaivers(L);
     await seedImportedPayHistory(tx, (t, n) => L.bump(t, n));
     await terminateLeaverEnrollments(tx);
     await seedReconciliation(api);

@@ -25,7 +25,7 @@ test.describe("landing page", () => {
     await page.goto("/");
     const stats = page.getByTestId("marketing-stats");
     await expect(stats).toHaveAttribute("data-source", live ? "live" : "fallback");
-    const expected = live ? [body!.employees, body!.simulatedAgencies] : [48, 7];
+    const expected = live ? [body!.employees, body!.simulatedAgencies] : [47, 7];
     for (const v of expected) await expect(stats).toContainText(String(v));
     await expect(page.locator("#numbers")).toContainText(live ? "Counted from the database as it runs." : "the seed's numbers");
   });

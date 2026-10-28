@@ -11,8 +11,12 @@
 // touched, so a recomputed draft is identical to the base seed's. Rafael Ostrander, the July leaver from part 1, gets
 // his import here too.
 import { and, eq, isNotNull, like } from "drizzle-orm";
-import { benefitEnrollments, benefitPlans, documents, offboardingCases, offboardingSteps, onboardingTasks, payRates, taxProfiles, timeEntries, workers, ytdLedger, type DbTx } from "@weft/db";
-import { newId, payroll, sha256Hex } from "@weft/core";
+import {
+  benefitEnrollments, benefitPlans, documents, itAccounts, offboardingCases, offboardingSteps, onboardingTasks, payRates, simEmailMessages, simIdpAccounts, taxProfiles, timeEntries, workers,
+  ytdLedger, type DbTx,
+} from "@weft/db";
+import { cobraNotice, COBRA_FROM, defaultGroups, GITHUB_DEPARTMENTS, handleFor, newId, offboarding, payroll, sha256Hex } from "@weft/core";
+import { DEPARTMENTS } from "../company";
 import { finalPay, importedChecks, importPeriods, importTotals } from "./pay-history";
 
 const CO = "cmp_larkspur";
@@ -50,13 +54,60 @@ export function finalPayDetail(w: { workState: string | null; endDate: string })
   const fin = finalPay(w)!;
   return fin.dismissal ? `Final pay on a dismissal run on the last day, ${payroll.shortDay(fin.payday, 2026)}` : `Final pay included on the ${payroll.shortDay(fin.payday, 2026)} regular run`;
 }
-// The step details as the offboarding screen reads them: dates as days, the systems by the names IT shows.
-const STEPS = (l: Leaver, login: string): [string, string][] => [
-  ["final_pay", finalPayDetail({ workState: l.state, endDate: l.end })], ["directory_suspend", `Suspended Workspace ${login}`],
-  ["sso_deactivate", `Suspended SSO ${login}`], ["group_removal", "Removed group memberships"], ["app_removal", `Removed Chat ${login}`],
-  ["device_lock", "Device locked and returned"], ["cobra_notice", l.kind === "hourly" && l.title.includes("Intern") ? "Not enrolled in a group health plan, so no COBRA notice is due" : `COBRA notice emailed to ${login}@mail.example`],
-  ["benefits_terminate", l.title.includes("Intern") ? "No enrollments to end" : `Terminated enrollments, effective through ${payroll.shortDay(monthEnd(l.end), 2026)}`],
+// The step details as the offboarding screen reads them: dates as days, the accounts by the names IT shows, in the
+// engine's words for each step. Only the salaried leavers were enrolled, so only they had coverage to end and a COBRA
+// notice to send.
+const STEPS = (l: Leaver, access: LeaverAccess, cobraTo: string, enrolled: number): [string, string][] => [
+  ["final_pay", finalPayDetail({ workState: l.state, endDate: l.end })], ["directory_suspend", access.directory],
+  ["sso_deactivate", "No SSO account on file"], ["group_removal", access.groups], ["app_removal", access.apps],
+  ["device_lock", "Device locked and returned"], ["cobra_notice", enrolled ? `COBRA notice emailed to ${cobraTo}` : "Not enrolled in a group health plan, so no COBRA notice is due"],
+  ["benefits_terminate", enrolled ? `Terminated ${enrolled} ${enrolled === 1 ? "enrollment" : "enrollments"}, effective through ${payroll.shortDay(monthEnd(l.end), 2026)}` : "No enrollments to end"],
 ];
+
+/** The offboarding step details a leaver's accounts gave, in the engine's words (offboarding suspend_directory and
+ * run_step). */
+export interface LeaverAccess { directory: string; groups: string; apps: string }
+
+/**
+ * A leaver's accounts as the identity provider held them, closed out as the offboarding steps close them: Workspace and
+ * chat for everyone and GitHub in Engineering and Hardware (it requiredSystems), each with the groups every employee
+ * starts in (defaultGroups), created on the first day, then suspended and out of every group, in Weft and in the
+ * simulated identity provider alike. Returns the step details those steps wrote.
+ */
+export async function closedLeaverAccounts(tx: DbTx, w: { id: string; firstName: string; lastName: string; departmentId: string | null; startDate: string }, bump: (table: string, n?: number) => void): Promise<LeaverAccess> {
+  const slug = DEPARTMENTS.find((d) => d.id === w.departmentId)?.slug ?? null;
+  const systems = (GITHUB_DEPARTMENTS as readonly string[]).includes(w.departmentId ?? "") ? (["google_ws", "chat", "github"] as const) : (["google_ws", "chat"] as const);
+  const held: { system: string; handle: string; groups: string[] }[] = [];
+  for (const system of systems) {
+    const handle = handleFor(system, w.firstName, w.lastName);
+    const groups = defaultGroups(system, slug);
+    const ref = await newId(tx, "simi_");
+    await tx.insert(simIdpAccounts).values({ id: ref, workerId: w.id, system, handle, groupsJson: "[]", status: "suspended", createdAt: pt(w.startDate, 9) });
+    await tx.insert(itAccounts).values({ id: await newId(tx, "ita_"), workerId: w.id, system, handle, groupsJson: "[]", status: "suspended", simRef: ref });
+    bump("it_accounts");
+    held.push({ system, handle, groups });
+  }
+  const label = (a: { system: string; handle: string }) => offboarding.accountLabel(`${a.system} ${a.handle}`);
+  const grouped = held.filter((a) => a.groups.length);
+  const apps = (["github", "chat"] as const).flatMap((sys) => held.filter((a) => a.system === sys));
+  return {
+    directory: `Suspended ${held.filter((a) => a.system === "google_ws").map(label).join(", ")}`,
+    groups: `Removed ${grouped.reduce((n, a) => n + a.groups.length, 0)} group memberships across ${grouped.map(label).join(", ")}`,
+    apps: `Removed ${apps.map(label).join(", ")}`,
+  };
+}
+
+/** The COBRA continuation notice as the offboarding step sends it (core cobraNotice, from the benefits mailbox), sent
+ * when the step ran. */
+export async function sendCobraNotice(tx: DbTx, workerId: string, caseId: string, at: string, bump: (table: string, n?: number) => void): Promise<string> {
+  const [w] = await tx.select().from(workers).where(eq(workers.id, workerId));
+  const [c] = await tx.select().from(offboardingCases).where(eq(offboardingCases.id, caseId));
+  if (!w || !c) throw new Error(`rich seed: no case ${caseId} for ${workerId}`);
+  const n = await cobraNotice(tx, w, c);
+  await tx.insert(simEmailMessages).values({ id: await newId(tx, "eml_"), toAddr: n.to, fromAddr: COBRA_FROM, subject: n.subject, body: n.body, kind: "cobra_notice", relatedRef: c.id, ts: at });
+  bump("sim_email_messages");
+  return n.to;
+}
 
 /** A leaver's health enrollments while they worked here, written as the base seed writes enrollments (the plan's
  * employee price for the tier, from the start date or Jan 1). They stay active until the pay history is imported
@@ -104,7 +155,8 @@ export async function seedTurnover(L: TurnoverApi): Promise<void> {
     L.bump("workers");
     // The salaried leavers were on the medical and dental plans and the 401(k) (Dorian also on vision); interns and the seasonal
     // technician were not eligible.
-    if (l.kind === "salary") L.bump("benefit_enrollments", await enrollLeaver(tx, id, l.start, "ee", l.first === "Dorian" ? ["ppo", "dental", "vision", "k401"] : ["ppo", "dental", "k401"], l.first === "Dorian" ? 500 : 300));
+    const enrolled = l.kind === "salary" ? await enrollLeaver(tx, id, l.start, "ee", l.first === "Dorian" ? ["ppo", "dental", "vision", "k401"] : ["ppo", "dental", "k401"], l.first === "Dorian" ? 500 : 300) : 0;
+    L.bump("benefit_enrollments", enrolled);
     for (const k of ["sign_offer", "federal_w4", "state_withholding", "direct_deposit", "i9_sim", "benefits_selection", "it_accounts"]) {
       await tx.insert(onboardingTasks).values({ id: await newId(tx, "obt_"), workerId: id, kind: k, status: "done", owner: k === "i9_sim" ? "hr" : k === "it_accounts" ? "agent" : "employee",
         dueOn: l.start, doneAt: pt(addDays(l.start, -4), 11) });
@@ -136,12 +188,16 @@ export async function seedTurnover(L: TurnoverApi): Promise<void> {
     const opened = pt(addDays(l.end, l.termination === "involuntary" ? 0 : -14), 10);
     const caseId = await newId(tx, "ofb_");
     await tx.insert(offboardingCases).values({ id: caseId, companyId: CO, workerId: id, kind: l.termination, lastDay: l.end, reasonNote: l.reason, status: "complete", createdAt: opened, closedAt: pt(addDays(l.end, 3), 12) });
-    for (const [kind, detail] of STEPS(l, login)) {
-      await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId, kind, status: "done", detail, doneAt: pt(kind === "final_pay" ? l.end : addDays(l.end, 1), 10) });
+    const access = await closedLeaverAccounts(tx, { id, firstName: l.first, lastName: l.last, departmentId: l.dept, startDate: l.start }, L.bump);
+    const stepsDone = pt(addDays(l.end, 1), 10);
+    const cobraTo = enrolled ? await sendCobraNotice(tx, id, caseId, stepsDone, L.bump) : "";
+    for (const [kind, detail] of STEPS(l, access, cobraTo, enrolled)) {
+      await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId, kind, status: "done", detail, doneAt: kind === "final_pay" ? pt(l.end, 10) : stepsDone });
     }
     L.bump("offboarding_cases");
     L.action({ ts: pt(addDays(l.start, -21), 10), actorKind: "human", actorId: "usr_sam", command: "people.create_worker", args: { worker_id: id }, summary: `Added ${l.first} ${l.last} (${id}) as ${l.title}, starting ${l.start}`, reversible: "no" });
-    L.action({ ts: opened, actorKind: "human", actorId: "usr_sam", command: "offboarding.start", args: { worker_id: id, last_day: l.end }, summary: `Started offboarding for ${l.first} ${l.last} (${id}), last day ${l.end}`, reversible: "no" });
+    L.action({ ts: opened, actorKind: "human", actorId: "usr_sam", command: "offboarding.terminate", args: { worker_id: id, kind: l.termination, last_day: l.end, reason_note: l.reason },
+      summary: `Terminated ${l.first} ${l.last} (${id}), last day ${l.end}; opened offboarding case ${caseId}`, reversible: "no" });
   }
   await importLeaverYtd(tx, L.bump);
 }

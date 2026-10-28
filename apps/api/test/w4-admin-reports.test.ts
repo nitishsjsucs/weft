@@ -141,6 +141,16 @@ describe("email this report", () => {
     expect(mail.at(-1)!.body).toBe(text);
   });
 
+  it("grounds a monthly report whose cents end a line before the next month's label (the weekly cost routine's report)", async () => {
+    // "$...00\nOct 2026" once read as the day-first date "00 Oct 2026" and the proposal was refused UNGROUNDED.
+    const res = await post("/v1/reports/payroll_cost_by_month/send", { from: "2026-01-01", to: "2026-12-31", recipients: ["cfo@larkspur.example"] });
+    expect(res.status).toBe(200);
+    const o = (await res.json()) as { ok: boolean; status: string; proposalId: string };
+    expect(o).toMatchObject({ ok: true, status: "pending_approval" });
+    const p = (await (await weft.app.request(`/v1/proposals/${o.proposalId}`, { headers: weft.uiHeaders("usr_dana") })).json()) as { content: { label: string; text: string }[] };
+    expect(p.content.find((x) => x.label === "Content to be sent")!.text).toMatch(/\.\d{2}\nOct 2026: /);
+  });
+
   it("refuses a recipient outside the simulated *.example mailboxes", async () => {
     const res = await post("/v1/reports/payroll_cost_by_month/send", { from: "2026-09-01", to: "2026-10-31", recipients: ["cfo@real-company.com"] });
     expect(res.status).toBe(422);

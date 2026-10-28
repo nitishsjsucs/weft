@@ -23,14 +23,21 @@ is empty, I want data everywhere", without moving a test, an e2e run, an eval wo
   (`Layer.preview`), so a seeded card reads like the live one for the same call. Since 2026-10-23 the waiting cards
   (the Oct 30 submit and the rest) are the recorded showcase runs' own, not planted.
 
-- It only adds rows. Planted rows are byte-identical to base: the four Weft pay runs and their paychecks, every
-  current worker's YTD ledger, the base expenses, time-off requests and ledger, Noor's offer, the NY DOL notice, the
-  draft filings and calendar items, action #1, workers `wrk_0001` to `wrk_0051` and the open October reconciliation.
-  The exceptions are base rows a year of history would contradict, each asserted in `profile.test.ts`: Owen Mercer and
-  Jonah Pell are offboarded; the opening time-off balances (dated Oct 15 in base) are dated Jan 1, where the history
-  starts, and held to the policy's cap; Lucy Harrow's Oct 23 day off (`tor_0006`, decided at the seed instant in base)
-  was asked for two weeks ahead and reads taken; the 2027 open enrollment elections are dated inside the window, and
-  Mira Delgado, whose new-hire election is still open, has not started the 2027 one.
+- It only adds rows. Planted rows are byte-identical to base: the three processed Weft pay runs (Sep 15, Sep 30 and
+  Oct 15) and their paychecks, every current worker's YTD ledger, the base expenses, time-off requests and ledger,
+  Noor's offer (less the send records it completes), the NY DOL notice, the draft filings and calendar items, workers
+  `wrk_0001` to `wrk_0051` and the open October reconciliation. The exceptions are base rows a year of history would
+  contradict, each asserted in `profile.test.ts`: Owen Mercer and Jonah Pell are offboarded; the opening time-off
+  balances (dated Oct 15 in base) are dated Jan 1, where the history starts, and held to the policy's cap; Lucy
+  Harrow's Oct 23 day off (`tor_0006`, decided at the seed instant in base) was asked for two weeks ahead and reads
+  taken; the 2027 open enrollment elections are dated inside the window, and Mira Delgado, whose new-hire election is
+  still open, has not started the 2027 one; base workers are dated 21 days before their start; the base world's one
+  action (the NY raise, `act_0001`) keeps its ids and contents but takes its place in the time-ordered log, and every
+  reference to its seq moves with it.
+- Where the history changes what the engine owes a planted row, the layer runs the engine's own code as of that moment:
+  the Oct 30 draft is the engine's recompute (the claims approved before it was created ride it, Owen Mercer's final
+  pay dropped him, the approved leave in its period puts its lines on), Owen's final pay is `offboarding.final_pay`,
+  and Kofi Mensah's life event is `benefits.report_life_event` and `benefits.elect_in_window` run as him.
 - Ids come from the app's id counters, instants are fixed and before the seed time (Mon Oct 26 2026 8:30 PT), and
   nothing calls a model. Until 2026-10-23 agent runs were scripted-provider transcripts at $0.00; since then every run
   is a real one, recorded once on the live model and replayed from `rich/showcase.json` (below).
@@ -48,11 +55,11 @@ is empty, I want data everywhere", without moving a test, an e2e run, an eval wo
 
 | File | Adds |
 | --- | --- |
-| `rich/index.ts` | The past payrolls Theo submitted and the Feb 14 NY rate update on the action log, decided and pending proposals with a hash-chained approval audit, hand-offs, about 200 hash-chained actions with one rollback, time-off history (142 requests; 2 people out on Oct 26), onboarding checklists and DEMO documents, the July leaver and Jonah Pell's open resignation, contractor payouts, filed returns with agency mail, more notices, the 2023 registrations, memory pages with wiki links and 30-plus memory commits |
-| `rich/motion.ts` | Offers in draft, viewed, accepted, expired and voided states with outbox mail and background checks; Elias Brandt at 4 of 7 (benefits wait for the new-hire window that opens on the first day), with the W-4 and DE 4 on file; 18 paid expense claims; Greenhouse deliveries and sync items; the August and September reconciliations (stored invoices, benefits.reconcile runs, one finding in August and two in September, one disputed by email); device orders; contractor accounts, tablets and agreements |
+| `rich/index.ts` | The past payrolls Theo submitted and the NY rate update (applied when the notice was resolved, Feb 16) on the action log, decided and pending proposals with a hash-chained approval audit, hand-offs, about 215 hash-chained actions in time order, time-off history (136 requests from January to August; 2 people out on Oct 26), onboarding checklists and signed documents (a waiver record for everyone with no enrollments), the July leaver, Owen Mercer's completed case and Jonah Pell's open resignation, contractor payouts, the returns the previous provider filed, more notices, this year's IRS deposit schedule notice and its hand-off, the 2023 registrations, Kofi Mensah's life event, memory pages with wiki links and 30-plus memory commits |
+| `rich/motion.ts` | Offers in draft, viewed, accepted, expired and voided states with outbox mail and background checks, logged as `documents.create_offer` and `documents.send_offer` (Tess's and Marisol's as the Greenhouse import, `integrations.record_delivery` and `integrations.record_ats_hire`); Elias Brandt, Hardware, starts Nov 30, at 4 of 7 (benefits wait for the new-hire window that opens on the first day), with the W-4 and DE 4 on file; 18 paid expense claims; Greenhouse deliveries and sync items; the August and September reconciliations (stored invoices, benefits.reconcile runs, one finding in August and two in September, one disputed by email); device orders; contractor accounts, tablets and agreements |
 | `rich/portal-hires.ts` | Odette Marsh, NY, starts Nov 2, 7 of 7 with a bank account, benefits elected in the portal, a home office claim declined because it was bought before the start date, and the NY harassment prevention course; Tobias Wren, CA, starts Nov 30, 2 of 7; their offers, mail, checks and devices |
-| `rich/turnover.ts` | Six 2026 joiners and leavers (three summer interns, a seasonal Austin Yard technician, a quality inspector and a sales hire), each inactive with documents, a finished checklist, a completed offboarding case and an engine-computed YTD import; the July leaver gets his import here |
-| `rich/pay-history.ts` | 16 imported Jan to Aug runs whose paychecks split each worker's YTD import (wage-base codes front-loaded); the paid claims ride the run that reimbursed them (outside gross and net, inside the totals; the one past 60 days is a taxable earning line carved out of the imported gross); monthly federal deposits |
+| `rich/turnover.ts` | Six 2026 joiners and leavers (three summer interns, a seasonal Austin Yard technician, a quality inspector and a sales hire), each inactive with documents, a finished checklist, suspended accounts, a completed offboarding case (the COBRA notice emailed to the enrolled ones) and an engine-computed YTD import; the July leaver gets his import here |
+| `rich/pay-history.ts` | 16 imported Jan to Aug runs and two California final pay runs (dismissal runs on the last day), each paycheck the engine's own result for its period, so the paychecks add up to each worker's YTD import code by code; the paid claims ride the run that reimbursed them (outside gross and net, inside the totals; the one past 60 days, found by its ACCOUNTABLE_WINDOW check, is a taxable reimbursement earning on top of the salary); monthly federal deposits, due on business days |
 | `rich/showcase.ts` and `rich/showcase.json` | The showcase runs (2026-10-23): eight recorded conversations and the routine runs the world needs, with everything they wrote, replayed as the last step (README "The showcase runs"; `pnpm seed:record-showcase` records them) |
 
 Jan to Aug runs are shown as Imported (`taxDataVersion "imported"`, no approver, no bank batch): the base seed says
@@ -92,7 +99,7 @@ refuses only a pending proposal newer than the seed.
   the action chain verifies with no git lag, imported gross equals the YTD import per worker, every 2026 departure is
   an inactive worker with a completed case and imported pay, there are hires before October in four or more months,
   reimbursements on imported runs equal their paychecks, the totals identities hold and no paid claim is unlinked.
-- `apps/api/test/rich-portal.test.ts`: personas at 0, 2, 5 and 7 of 7; the policies the portal's time-off section
+- `apps/api/test/rich-portal.test.ts`: new-hire personas at 0, 2, 4 and 7 of their checklist (taken by their offer letter); the policies the portal's time-off section
   offers NY and CA hires; the persona's own claim and training; a second process on the same rich data keeps the
   chain valid after a memory read.
 - `apps/api/test/sim-reset-profile.test.ts` and `tests/demo-scenario.test.ts`: reset keeps or picks the profile.
@@ -139,18 +146,47 @@ Run it on other ports with `WEFT_RICH_WEB_PORT`, `WEFT_RICH_API_PORT` and `WEFT_
   trigger) with the engine's `cron:<slot>` ref; event routines carry `event:<name>:<subject>`. (Since 2026-10-23 the
   recorded runs keep the same rule for their cron runs, and the rest are a person's Run now with a `manual:` ref.) The Austin office laptop
   routine names Lucia Ferrante, its one Austin hire; the life-event routine reads a closed marriage window.
-- Owen Mercer: his last day (Oct 23) is planted in base; the rich layer offboards him (open case, everything
-  done but final pay on the Oct 30 run, status offboarding, accounts suspended, enrollments ended through Oct 31), so
-  Home, People, Offboarding and Reports agree on 47 employees.
+- Owen Mercer: his last day (Oct 23) is planted in base; the rich layer offboards him as the engine does: he resigned
+  on Oct 9, Theo ran his final pay on Thu Oct 22 (`offboarding.final_pay`: a dismissal run paying Fri Oct 23 with his
+  wages through the last day and his unused vacation, which also dropped him from the Oct 30 draft), and at close of
+  business on Oct 23 his accounts were suspended in Weft and the identity provider, the laptop locked, the COBRA notice
+  emailed to his personal address and his enrollments ended through Oct 31. The case is complete and he is inactive,
+  so Home, People, Offboarding and Reports agree on 47 employees.
 - Benefits in the imported history: the salaried leavers (Rafael Ostrander, Wen Talbot, Dorian Pike) carry their
   enrollments, 401(k) included, on their imported paychecks until they leave; the enrollments end through the month
-  of the last day. Employer benefits per month now move with them. Employer health contributions stay $0 because the
-  engine prices only the 401(k) match (a base engine behavior, unchanged here).
-- The July leaver's final pay is on the Jul 31 regular run; offboarding step details read days and the IT system
-  names (Workspace, Chat); the quality inspector leaver is Wen Talbot, not a second Calloway.
-- Audit log: the base world's #1 (Lena's raise, Oct 9) precedes ten months of imported history by sequence. The seq
-  stays as recorded (the memory timeline, the pay rate and the Oct 30 flag evidence all cite #1); the page lists by
-  time (`GET /v1/actions?order=time`), shows each row's #, has Show older, and an `#audit-N` link pages back until
-  that row has loaded.
+  of the last day. Employer benefits per month now move with them. Since 2026-10-28 the engine counts each health
+  plan's employer share, so imported paychecks carry it too.
+- The July leaver (Rafael Ostrander, California) was paid on a dismissal run on his last day, Jul 17, as California
+  requires; offboarding step details read days and name accounts as IT names them (Google Workspace, Team chat); the
+  quality inspector leaver is Wen Talbot, not a second Calloway.
+- Audit log: the layer writes the whole log in time order (`Layer.flushActions`), the base world's one action (Lena's
+  raise, Oct 9) included at its time-ordered seq, and the pay rate, the Oct 30 flag evidence and the memory timeline
+  bullet cite that seq. The page lists by time (`GET /v1/actions?order=time`), shows each row's #, has Show older, and
+  an `#audit-N` link pages back until that row has loaded.
 - Not done here: the Weekly people digest description still reads "9:00 PT"; the routine rows are in every eval world,
   so that word moves all 110 eval digests and waits for a deliberate re-pin.
+
+## Leftovers (fix/data-leftovers, 2026-10-28)
+
+- Offers, Greenhouse imports and offboarding cases are logged under the registry's own commands
+  (`documents.create_offer`, `documents.send_offer`, `integrations.record_delivery`, `integrations.record_ats_hire`,
+  `offboarding.terminate`), with the commands' arguments and summaries; the deliveries carry Greenhouse's action names
+  and are written in the order Greenhouse sent them. `people.create_worker` (the 2026 hires) is still not a registry
+  command: no command creates a worker without an offer.
+- The returns for periods before Weft's first payday (the 2025 annual returns, the 2026 first and second quarters)
+  were filed by the previous provider: accepted records with their due dates, filing dates, confirmations and, for
+  2026, the return the imported runs give, with no Weft prepare or file action and no agency mail from Weft.
+- Time-off history ends Aug 31: Weft's processed runs (Sep 1 to Oct 15) carry no leave lines, so no day off falls
+  inside them. A cancelled request was withdrawn while pending and has no decider.
+- Everyone whose onboarding benefits selection is done has enrollments or a signed Benefits election recording the
+  waiver (eight base employees, Jonah Pell among them, and the leavers who were never enrolled).
+- Completed leavers hold suspended accounts (Workspace and chat, GitHub in engineering and hardware) mirrored in the
+  identity provider, and their step details are the engine's words; every COBRA step that says emailed has its
+  `cobra_notice` email from core's template.
+- Kofi Mensah reported his marriage from his own portal sign-in (`benefits.report_life_event` records the employee
+  as the reporter) and chose no change in the window. His sign-in is an employee's, not a new-hire persona, so it is
+  not in the Viewing as menu and has no new-hire portal.
+- Hand-off reasons and expense reason codes are values of their enums: the late claim paid as taxable wages has no
+  reason code (approve_taxable records none).
+- Elias Brandt starts Nov 30, so Hardware's team on Ruth Okoro's Nov 23 to 25 request is 9, and
+  `time_off.team_calendar` and a recheck of `tor_0003` give its stored check, 3 of 9 out (33.3%).

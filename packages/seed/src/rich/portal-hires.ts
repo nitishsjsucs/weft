@@ -11,7 +11,7 @@ import {
 } from "@weft/db";
 import { defaultGroups, expenses as policy, newId, payroll, sha256Hex } from "@weft/core";
 import { DEPARTMENTS } from "../company";
-import { idpAccount, offerDocuments, receiptUpload } from "./motion";
+import { idpAccount, logOfferDraft, logOfferSend, offerDocuments, receiptUpload } from "./motion";
 
 const CO = "cmp_larkspur";
 const pt = (date: string, hour: number, minute = 0) => payroll.ptToUtc(date, hour, minute);
@@ -36,9 +36,11 @@ export const PORTAL_HIRES: readonly Hire[] = [
     created: pt("2026-10-19", 14), sent: pt("2026-10-19", 15), viewed: pt("2026-10-20", 8), accepted: pt("2026-10-21", 10), expires: "2026-10-26", done: ["sign_offer", "federal_w4"], screening: "pending" },
 ];
 
-async function email(L: PortalHiresApi, to: string, subject: string, body: string, kind: string, ref: string, ts: string) {
-  await L.tx.insert(simEmailMessages).values({ id: await newId(L.tx, "eml_"), toAddr: to, fromAddr: "people@larkspur.example", subject, body, kind, relatedRef: ref, ts });
+async function email(L: PortalHiresApi, to: string, subject: string, body: string, kind: string, ref: string, ts: string): Promise<string> {
+  const id = await newId(L.tx, "eml_");
+  await L.tx.insert(simEmailMessages).values({ id, toAddr: to, fromAddr: "people@larkspur.example", subject, body, kind, relatedRef: ref, ts });
   L.bump("sim_email_messages");
+  return id;
 }
 
 async function doc(L: PortalHiresApi, workerId: string, offerId: string | null, kind: string, title: string, who: string, at: string): Promise<string> {
@@ -76,7 +78,7 @@ export async function seedPortalHires(L: PortalHiresApi): Promise<string[]> {
     const ndaSigned = h.done.includes("sign_confidentiality");
     const offerDocs = await offerDocuments(L, offerId, workerId, "signed", h.sent, h.accepted, { status: ndaSigned ? "signed" : "sent", signedAt: ndaSigned ? pt(addDays(h.accepted.slice(0, 10), 1), 11) : null });
     await tx.update(offers).set({ documentId: offerDocs.letter }).where(eq(offers.id, offerId));
-    await email(L, mail, `Your offer from Larkspur Robotics: ${h.title}`, `Hi ${h.first}, your offer is ready to review and sign in the Weft portal. It expires on ${h.expires}.`, "offer_sent", offerId, h.sent);
+    const invite = await email(L, mail, `Your offer from Larkspur Robotics: ${h.title}`, `Hi ${h.first}, your offer is ready to review and sign in the Weft portal. It expires on ${h.expires}.`, "offer_sent", offerId, h.sent);
     await email(L, mail, "Welcome to Larkspur Robotics", `Hi ${h.first}, thanks for signing. Your first day is ${h.start}. Your checklist is in the portal.`, "offer_accepted", offerId, h.accepted);
     const clear = h.screening === "clear";
     await tx.insert(screeningOrders).values({ id: await newId(tx, "scr_"), companyId: CO, offerId, workerId, vendor: "checkr", mode: "simulated", packageSlug: "weft_standard_sim", priceCents: 3500,
@@ -120,7 +122,10 @@ export async function seedPortalHires(L: PortalHiresApi): Promise<string[]> {
     const [model, status, price] = h.dept === "dpt_hardware" ? ["Engineering workstation", "ordered", 324_900] as const : ["Larkspur standard laptop", "delivered", 189_900] as const;
     await tx.insert(devices).values({ id: await newId(tx, "dev_"), workerId, model, status, orderRef: null, priceCents: price });
     L.bump("devices");
-    L.action({ ts: h.created, actorKind: "human", actorId: "usr_sam", command: "offers.create", args: { offer_id: offerId }, summary: `Drafted offer ${offerId} for ${who}, ${h.title}`, reversible: "no" });
+    // Drafted and sent in Weft, as documents.create_offer and documents.send_offer log them.
+    const [row] = await tx.select().from(offers).where(eq(offers.id, offerId));
+    if (row) logOfferDraft(L, row);
+    logOfferSend(L, { id: offerId, candidateFirst: h.first, candidateLast: h.last }, h.sent, invite, offerDocs);
     L.action({ ts: h.accepted, actorKind: "human", actorId: "usr_sam", command: "people.create_worker", args: { worker_id: workerId }, summary: `Added ${who} (${workerId}) as ${h.title}, starting ${h.start}`, reversible: "no" });
   }
   // Odette: a home office claim submitted from the portal, and the New York course a new NY hire must finish within

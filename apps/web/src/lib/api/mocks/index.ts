@@ -4,6 +4,7 @@
 import { money, type Action, type ArmedFault, type ChainStatus, type RoutineRunDto, type AgentRunRow, type DecisionResult, type Health, type PageResult, type Proposal, type RunStepRow, type ToolOutcome } from "@weft/contracts";
 import { buildWorld, PRINCIPALS, type MockWorld } from "./world";
 import { cleanPersonTitle } from "../../../../../../packages/contracts/src/ext/agent-threads";
+import { headcountOf } from "../../../../../../packages/contracts/src/ext/fx-headcount";
 
 const MOCK_DEPT: Record<string, string> = { dpt_engineering: "Engineering", dpt_hardware: "Hardware", dpt_operations: "Operations", dpt_people: "People", dpt_finance: "Finance", dpt_gtm: "Go-to-market" };
 const MOCK_WKP: Record<string, string> = { wkp_oakland: "Oakland HQ", wkp_brooklyn: "Brooklyn Studio", wkp_austin: "Austin Yard", wkp_remote: "Remote US" };
@@ -111,8 +112,10 @@ const routes: [string, RegExp, Handler][] = [
     else if (typeof b.by === "string") world.now = addMinutes(world.now, parseDuration(b.by));
     else if (b.toNext === "cron") world.now = before < DIGEST_SLOT ? DIGEST_SLOT : addMinutes(world.now, 30);
     if (before < DIGEST_SLOT && world.now >= DIGEST_SLOT && !world.routineRuns.some((r) => r.triggerRef === "cron 2026-10-26T09:00 PT")) {
-      world.routineRuns.unshift({ id: `rtr_${String(++world.counter).padStart(4, "0")}`, routineId: "rt_people_digest", runKey: "k-digest-1026", triggerRef: "cron 2026-10-26T09:00 PT", status: "done", agentRunId: null, summary: "Posted the digest: 48 employees, 3 hires in 30 days, 1 departure scheduled.", leftForHuman: [], overdue: false, attended: false, startedAt: DIGEST_SLOT, endedAt: DIGEST_SLOT, costUsdMicros: 0 } satisfies RoutineRunDto);
-      world.sim.chat.push({ id: `msg_${world.counter}`, channel: "#people-ops", author: "Weft agent", text: `Weekly people digest: 48 employees, 3 hires in the last 30 days, 1 departure scheduled, ${world.proposals.filter((p) => p.status === "pending").length} open approvals.`, card: null, ts: DIGEST_SLOT, inbound: false });
+      // The digest's words as the routine writes them, from the one headcount definition over this world's workers.
+      const h = headcountOf(world.workers, "2026-10-26");
+      world.routineRuns.unshift({ id: `rtr_${String(++world.counter).padStart(4, "0")}`, routineId: "rt_people_digest", runKey: "k-digest-1026", triggerRef: "cron 2026-10-26T09:00 PT", status: "done", agentRunId: null, summary: `Posted the digest: ${h.employees} employees on 2026-10-26.`, leftForHuman: [], overdue: false, attended: false, startedAt: DIGEST_SLOT, endedAt: DIGEST_SLOT, costUsdMicros: 0 } satisfies RoutineRunDto);
+      world.sim.chat.push({ id: `msg_${world.counter}`, channel: "#people-ops", author: "Weft agent", text: `Weekly people digest: ${h.employees} employees on 2026-10-26 by work state (${Object.entries(h.by_state).map(([k, n]) => `${k} ${n}`).join(", ")}). Open items are in the Weft inbox.`, card: null, ts: DIGEST_SLOT, inbound: false });
     }
     return json(200, { now: world.now, rate: world.rate });
   }],
@@ -182,7 +185,8 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ["GET", /^\/v1\/proposals\/([^/]+)$/, (m) => { const p = world.proposals.find((x) => x.id === m[1]); return p ? json(200, p) : err(404, "NotFound", "No proposal"); }],
   ["POST", /^\/v1\/proposals\/([^/]+)\/(approve|deny|dismiss|start)$/, (m, _q, b, who) => decide(m[1]!, m[2] as "approve", who, b as { reasonCode?: string; note?: string })],
-  ["GET", /^\/v1\/stats$/, () => json(200, { employees: 48, contractors: 3, simulatedAgencies: 7, runsLogged: world.agentRuns.size, actionsLogged: world.actions.length, realAgenciesContacted: 0, payrollsProcessed: 3 })],
+  // Employees employed today under the one headcount definition, as the API counts them (wrk_0036's Oct 23 last day is past).
+  ["GET", /^\/v1\/stats$/, () => json(200, { employees: headcountOf(world.workers, new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(new Date(world.now))).employees, contractors: 3, simulatedAgencies: 7, runsLogged: world.agentRuns.size, actionsLogged: world.actions.length, realAgenciesContacted: 0, payrollsProcessed: 3 })],
   ["GET", /^\/v1\/tax\/accounts$/, () => json(200, world.accounts)],
   ["GET", /^\/v1\/tax\/rates$/, (_m, q) => json(200, world.rates.filter((r) => !q.get("jurisdiction") || r.jurisdiction === q.get("jurisdiction")))],
   ["GET", /^\/v1\/notices$/, (_m, q) => json(200, page([...world.notices].sort((a, b) => b.receivedAt.localeCompare(a.receivedAt)).filter((n) => !q.get("status") || n.status === q.get("status")).map(({ bodyText: _b, ...n }) => n), q, (n) => n.id))],

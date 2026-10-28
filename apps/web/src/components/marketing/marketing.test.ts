@@ -56,6 +56,6 @@ describe("landing stats", () => {
   it("falls back to the seed's numbers, labeled, when the route is down or a stub", () => {
     expect(toLandingStats(null)).toEqual(FALLBACK_STATS);
     expect(toLandingStats({ _tag: "NotImplemented" } as never)).toEqual(FALLBACK_STATS);
-    expect(FALLBACK_STATS).toMatchObject({ source: "fallback", employees: 48, simulatedAgencies: 7, realAgenciesContacted: 0 });
+    expect(FALLBACK_STATS).toMatchObject({ source: "fallback", employees: 47, simulatedAgencies: 7, realAgenciesContacted: 0 });
   });
 });

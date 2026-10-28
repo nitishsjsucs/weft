@@ -13,3 +13,4 @@ export { REPORT_CATALOG, type CatalogEntry } from "./commands/w4-admin";   // wa
 export { offerLetterFor } from "./portal/offers";   // the rich seed writes sent offers' letters with the app's own template
 export { confidentialityText } from "./documents/templates";
 export { routeRequest } from "./time-off/store";   // the rich seed routes its time-off history the way time_off.submit routes a request
+export { cobraNotice, COBRA_FROM } from "./offboarding/steps";   // the rich seed writes its leavers' COBRA notices with the step's own template

@@ -68,12 +68,29 @@ export async function idpAccount(L: { tx: DbTx; bump: Bump }, workerId: string, 
   L.bump("it_accounts");
 }
 
-async function email(L: MotionApi, to: string, subject: string, body: string, kind: string, ref: string, ts: string) {
-  await L.tx.insert(simEmailMessages).values({ id: await newId(L.tx, "eml_"), toAddr: to, fromAddr: "people@larkspur.example", subject, body, kind, relatedRef: ref, ts });
+async function email(L: MotionApi, to: string, subject: string, body: string, kind: string, ref: string, ts: string): Promise<string> {
+  const id = await newId(L.tx, "eml_");
+  await L.tx.insert(simEmailMessages).values({ id, toAddr: to, fromAddr: "people@larkspur.example", subject, body, kind, relatedRef: ref, ts });
   L.bump("sim_email_messages");
+  return id;
 }
 
-/** Offers in every lifecycle state, with their mail and checks; one accepted hire who starts Nov 9. */
+/** An offer as documents.create_offer drafted it, on the action log with that command's arguments and summary. */
+export function logOfferDraft(L: { action: ActionFn }, o: { id: string; candidateFirst: string; candidateLast: string; candidateEmail: string; title: string; departmentId: string; workplaceId: string; workState: string;
+  managerId: string | null; baseCents: number; payKind: string; startDate: string; expiresOn: string | null; createdAt: string | null }, by = "usr_sam"): void {
+  const args = { candidate_first: o.candidateFirst, candidate_last: o.candidateLast, candidate_email: o.candidateEmail, title: o.title, department_id: o.departmentId, workplace_id: o.workplaceId,
+    work_state: o.workState, ...(o.managerId ? { manager_id: o.managerId } : {}), base_cents: o.baseCents, pay_kind: o.payKind, start_date: o.startDate, ...(o.expiresOn ? { expires_on: o.expiresOn } : {}) };
+  L.action({ ts: o.createdAt, actorKind: "human", actorId: by, command: "documents.create_offer", args, summary: `Drafted offer ${o.id} for ${o.candidateFirst} ${o.candidateLast} as ${o.title}`, reversible: "no" });
+}
+
+/** An offer's send on the action log, as documents.send_offer summarizes it: the invite email and the two documents. */
+export function logOfferSend(L: { action: ActionFn }, o: { id: string; candidateFirst: string; candidateLast: string }, at: string, mailId: string, docs: { letter: string; nda: string }, by = "usr_sam"): void {
+  L.action({ ts: at, actorKind: "human", actorId: by, command: "documents.send_offer", args: { offer_id: o.id },
+    summary: `Sent offer ${o.id} to ${o.candidateFirst} ${o.candidateLast}: invite ${mailId}, documents ${docs.letter} and ${docs.nda}`, reversible: "no" });
+}
+
+/** Offers in every lifecycle state, with their mail and checks; one accepted hire who starts Nov 30. Tess and Marisol
+ * came in from Greenhouse (seedIntegrations logs their import); the others were drafted in Weft. */
 async function seedHiring(L: MotionApi, ws: W[]): Promise<string | null> {
   const { tx } = L;
   const imani = "wrk_0004";
@@ -83,7 +100,7 @@ async function seedHiring(L: MotionApi, ws: W[]): Promise<string | null> {
   const list: O[] = [
     { first: "Tess", last: "Harlow", title: "Firmware Test Engineer", dept: "dpt_hardware", wkp: "wkp_remote", state: "CO", base: 13_800_000, start: "2026-12-07", status: "draft", created: pt("2026-10-23", 15) },
     { first: "Marisol", last: "Quint", title: "Field Robotics Technician", dept: "dpt_operations", wkp: "wkp_austin", state: "TX", base: 7_600_000, start: "2026-11-16", status: "viewed", created: pt("2026-10-19", 10), sent: pt("2026-10-19", 11), viewed: pt("2026-10-20", 19), expires: "2026-10-30" },
-    { first: "Elias", last: "Brandt", title: "Robotics Integration Engineer", dept: "dpt_hardware", wkp: "wkp_oakland", state: "CA", base: 15_200_000, start: "2026-11-09", status: "accepted", created: pt("2026-10-05", 10), sent: pt("2026-10-05", 11), viewed: pt("2026-10-05", 18), accepted: pt("2026-10-07", 9), expires: "2026-10-12" },
+    { first: "Elias", last: "Brandt", title: "Robotics Integration Engineer", dept: "dpt_hardware", wkp: "wkp_oakland", state: "CA", base: 15_200_000, start: "2026-11-30", status: "accepted", created: pt("2026-10-05", 10), sent: pt("2026-10-05", 11), viewed: pt("2026-10-05", 18), accepted: pt("2026-10-07", 9), expires: "2026-10-12" },
     { first: "Priscilla", last: "Vane", title: "Account Executive", dept: "dpt_gtm", wkp: "wkp_brooklyn", state: "NY", base: 11_000_000, start: "2026-10-19", status: "expired", created: pt("2026-09-21", 10), sent: pt("2026-09-21", 11), expires: "2026-09-28" },
     { first: "Gideon", last: "Achterberg", title: "Mechanical Engineer", dept: "dpt_hardware", wkp: "wkp_oakland", state: "CA", base: 14_600_000, start: "2026-11-02", status: "voided", created: pt("2026-09-28", 10), sent: pt("2026-09-28", 11), voided: pt("2026-10-02", 14), expires: "2026-10-05" },
   ];
@@ -114,15 +131,22 @@ async function seedHiring(L: MotionApi, ws: W[]): Promise<string | null> {
       workState: o.state, managerId: leadOf.get(o.dept) ?? null, baseCents: o.base, payKind: "salary", startDate: o.start, status: o.status, acceptedAt: o.accepted ?? null,
       workerId, createdAt: o.created, sentAt: o.sent ?? null, viewedAt: o.viewed ?? null, voidedAt: o.voided ?? null, expiresOn: o.expires ?? null, documentId: null });
     L.bump("offers");
+    const greenhouse = ["Tess", "Marisol"].includes(o.first);
+    const [row] = await tx.select().from(offers).where(eq(offers.id, id));
+    if (!greenhouse && row) logOfferDraft(L, row);
+    let docs: { letter: string; nda: string } | null = null;
     if (o.status !== "draft") {
       // The letter and the agreement documents.send_offer writes (core offerLetterFor and confidentialityText), so the
       // portal shows and signs the same text, and its sha256, as for an offer sent from the app.
       // An expired or voided offer's unsigned documents are voided, as documents.expire_offers and void_offer leave them.
       const status = o.status === "accepted" ? "signed" : o.status === "voided" || o.status === "expired" ? "voided" : "sent";
-      const ids = await offerDocuments(L, id, reserved, status, o.sent ?? o.created, o.accepted ?? null);
-      await tx.update(offers).set({ documentId: ids.letter }).where(eq(offers.id, id));
+      docs = await offerDocuments(L, id, reserved, status, o.sent ?? o.created, o.accepted ?? null);
+      await tx.update(offers).set({ documentId: docs.letter }).where(eq(offers.id, id));
     }
-    if (o.sent) await email(L, mail, `Your offer from Larkspur Robotics: ${o.title}`, `Hi ${o.first}, your offer is ready to review and sign in the Weft portal. It expires on ${o.expires}.`, "offer_sent", id, o.sent);
+    if (o.sent) {
+      const mailId = await email(L, mail, `Your offer from Larkspur Robotics: ${o.title}`, `Hi ${o.first}, your offer is ready to review and sign in the Weft portal. It expires on ${o.expires}.`, "offer_sent", id, o.sent);
+      if (docs) logOfferSend(L, { id, candidateFirst: o.first, candidateLast: o.last }, o.sent, mailId, docs);
+    }
     if (o.accepted) await email(L, mail, "Welcome to Larkspur Robotics", `Hi ${o.first}, thanks for signing. Your first day is ${o.start}. Your checklist is in the portal.`, "offer_accepted", id, o.accepted);
     if (o.voided) await email(L, mail, "Your Larkspur Robotics offer was withdrawn", `Hi ${o.first}, the ${o.title} offer was withdrawn after the role was put on hold.`, "offer_voided", id, o.voided);
     // A background check is ordered once an offer is accepted (the screening follow-up routine's trigger); a sent or
@@ -133,19 +157,18 @@ async function seedHiring(L: MotionApi, ws: W[]): Promise<string | null> {
         etaOn: null, createdAt: pt("2026-10-07", 10), completedAt: pt("2026-10-09", 12) });
       L.bump("screening_orders");
     }
-    L.action({ ts: o.created, actorKind: "human", actorId: "usr_sam", command: "offers.create", args: { offer_id: id }, summary: `Drafted offer ${id} for ${o.first} ${o.last}, ${o.title}`, reversible: "no" });
   }
   // The accepted hire's checklist: four of seven done; bank, I-9 and benefits still open. Benefits wait for the
   // new-hire window that opens on the first day (below). Each finished form leaves its signed record, as the portal's
   // own steps write them.
   if (hireId) {
     const done = pt("2026-10-12", 11);
+    const elias = list.find((o) => o.status === "accepted")!;
     for (const [kind, status, owner] of [["sign_offer", "done", "employee"], ["sign_confidentiality", "done", "employee"], ["federal_w4", "done", "employee"], ["state_withholding", "done", "employee"], ["direct_deposit", "pending", "employee"],
       ["i9_sim", "pending", "hr"], ["benefits_selection", "pending", "employee"], ["it_accounts", "done", "agent"]] as const) {
-      await tx.insert(onboardingTasks).values({ id: await newId(tx, "obt_"), workerId: hireId, kind, status, owner, dueOn: "2026-11-09", doneAt: status === "done" ? done : null });
+      await tx.insert(onboardingTasks).values({ id: await newId(tx, "obt_"), workerId: hireId, kind, status, owner, dueOn: elias.start, doneAt: status === "done" ? done : null });
       L.bump("onboarding_tasks");
     }
-    const elias = list.find((o) => o.status === "accepted")!;
     for (const [kind, title] of [["w4", "Form W-4, employee's withholding certificate"], ["state_withholding", "DE 4: California employee withholding allowance certificate"]] as const) {
       const body = `${title}\nLarkspur Robotics\n${elias.first} ${elias.last}\nSigned ${payroll.shortDay(done.slice(0, 10), 0)}.`;
       await tx.insert(documents).values({ id: await newId(tx, "doc_"), companyId: CO, workerId: hireId, offerId: null, kind, title, status: "signed", bodyText: body, sha256: sha256Hex(body), createdAt: done, sentAt: done, signedAt: done });
@@ -171,8 +194,9 @@ async function seedNoorSend(L: MotionApi): Promise<void> {
   await tx.update(offers).set({ createdAt: created, sentAt: sent, expiresOn: "2026-11-01" }).where(eq(offers.id, noor.id));
   const ids = await offerDocuments(L, noor.id, null, "sent", sent, null);
   await tx.update(offers).set({ documentId: ids.letter }).where(eq(offers.id, noor.id));
-  await email(L, noor.candidateEmail, `Your offer from Larkspur Robotics: ${noor.title}`, `Hi ${noor.candidateFirst}, your offer is ready to review and sign in the Weft portal. It expires on 2026-11-01.`, "offer_sent", noor.id, sent);
-  L.action({ ts: created, actorKind: "human", actorId: "usr_sam", command: "offers.create", args: { offer_id: noor.id }, summary: `Drafted offer ${noor.id} for ${noor.candidateFirst} ${noor.candidateLast}, ${noor.title}`, reversible: "no" });
+  const mailId = await email(L, noor.candidateEmail, `Your offer from Larkspur Robotics: ${noor.title}`, `Hi ${noor.candidateFirst}, your offer is ready to review and sign in the Weft portal. It expires on 2026-11-01.`, "offer_sent", noor.id, sent);
+  logOfferDraft(L, { ...noor, createdAt: created, expiresOn: "2026-11-01" });
+  logOfferSend(L, noor, sent, mailId, ids);
 }
 
 /** Paid claims from January to August, reimbursed on the previous provider's payroll (the imported runs carry them).
@@ -220,25 +244,47 @@ async function seedExpenseHistory(L: MotionApi, ws: W[]): Promise<void> {
     await L.tx.insert(expenses).values({ id, companyId: CO, workerId: w.id, category, merchant, amountCents: cents, transactionDate: date, submittedAt: pt(submitted, 9), businessPurpose: purpose,
       attendees: who, milesX10: miles, receiptUploadId, receiptExtractJson: extract ? JSON.stringify(extract) : null, status: "paid",
       checksJson: JSON.stringify(checks),
-      approverPrincipalId: decider, decidedBy: decider, decidedAt: pt(decided, 11), decisionReasonCode: late ? "taxable_late" : null,
+      approverPrincipalId: decider, decidedBy: decider, decidedAt: pt(decided, 11), decisionReasonCode: null,
       decisionNote: late ? "Paid as taxable wages (accountable plan window passed). Reimbursed on the previous provider's payroll." : "Reimbursed on the previous provider's payroll.", policyVersion: 1, source: i % 5 === 0 ? "email" : "portal" });
     L.action({ ts: pt(decided, 11), actorKind: "human", actorId: decider, command: "expenses.decide", args: { expense_id: id, decision: late ? "approve_taxable" : "approve" }, summary: `Approved expense ${id} for ${w.firstName} ${w.lastName}${late ? " as taxable wages" : ""}`, reversible: "no" });
     L.bump("expenses");
   }
 }
 
-/** Two earlier Greenhouse deliveries that became draft offers, and one resolved and one open sync item. */
+/**
+ * A Greenhouse delivery as the webhook route and the hire handler apply it: integrations.record_delivery stores it
+ * (svc_events), and integrations.record_ats_hire re-reads the application and applies it, both on the action log with
+ * the commands' own summaries.
+ */
+async function greenhouseDelivery(L: MotionApi, key: string, action: string, at: string, app: string, outcome: string, offerId: string): Promise<void> {
+  const raw = createHash("sha256").update(key).digest("hex");
+  const id = await newId(L.tx, "dlv_");
+  await L.tx.insert(integrationDeliveries).values({ id, vendor: "greenhouse", dedupeKey: key, action, receivedAt: at, verified: true, rawSha256: raw, appliedAt: at, error: null });
+  L.bump("integration_deliveries");
+  L.action({ ts: at, actorKind: "system", actorId: "svc_events", command: "integrations.record_delivery", args: { vendor: "greenhouse", dedupe_key: key, action, raw_sha256: raw, application_ref: app },
+    summary: `Stored greenhouse delivery ${id} (${action})`, reversible: "no" });
+  L.action({ ts: at, actorKind: "system", actorId: "svc_events", command: "integrations.record_ats_hire", args: { vendor: "greenhouse", application_ref: app, delivery_id: id },
+    summary: `Greenhouse application ${app}: ${outcome} (offer ${offerId})`, reversible: "no" });
+}
+
+/** Two earlier Greenhouse hire deliveries that became draft offers (Tess and Marisol), Marisol's later offer update,
+ * and one resolved and one open sync item. */
 async function seedIntegrations(L: MotionApi): Promise<void> {
   const { tx } = L;
   const offs = await tx.select().from(offers).orderBy(asc(offers.id));
   const linked = offs.filter((o) => ["Tess", "Marisol"].includes(o.candidateFirst));
-  for (const [i, o] of linked.entries()) {
-    const key = `gh-hire-${6600090 + i}`;
-    await tx.insert(integrationDeliveries).values({ id: await newId(tx, "dlv_"), vendor: "greenhouse", dedupeKey: key, action: "candidate_hired", receivedAt: o.createdAt ?? pt("2026-10-19", 10),
-      verified: true, rawSha256: createHash("sha256").update(key).digest("hex"), appliedAt: o.createdAt ?? pt("2026-10-19", 10), error: null });
-    await tx.insert(extLinks).values({ id: await newId(tx, "extl_"), companyId: CO, vendor: "greenhouse", extType: "application", extId: String(6600090 + i), weftType: "offer", weftId: o.id,
-      extVersion: 1, status: "linked", createdAt: o.createdAt ?? pt("2026-10-19", 10), updatedAt: o.createdAt ?? pt("2026-10-19", 10) });
-    L.bump("integration_deliveries");
+  // The deliveries in the order Greenhouse sent them: Marisol's hire (Oct 19), her later offer version (Oct 22) and
+  // Tess's hire (Oct 23).
+  const app = (o: (typeof linked)[number]) => String(6600090 + linked.indexOf(o));
+  const later = linked.find((o) => o.candidateFirst === "Marisol");
+  const sent = [...linked.map((o) => ({ at: o.createdAt ?? pt("2026-10-19", 10), o, update: false })), ...(later ? [{ at: pt("2026-10-22", 16), o: later, update: true }] : [])]
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  for (const d of sent) {
+    // A later offer version on a linked application: a changed start date is a sync conflict (below), never an overwrite.
+    if (d.update) { await greenhouseDelivery(L, `gh-offer-${app(d.o)}-v2`, "offer_updated", d.at, app(d.o), "conflict", d.o.id); continue; }
+    await greenhouseDelivery(L, `gh-hire-${app(d.o)}`, "hire_candidate", d.at, app(d.o), "imported", d.o.id);
+    await tx.insert(extLinks).values({ id: await newId(tx, "extl_"), companyId: CO, vendor: "greenhouse", extType: "application", extId: app(d.o), weftType: "offer", weftId: d.o.id,
+      extVersion: 1, status: "linked", createdAt: d.at, updatedAt: d.at });
   }
   // Same detail shapes the Greenhouse engine writes (packages/core/src/integrations/ats.ts): a hire at an office Weft
   // has not mapped imports at Remote US with the state from the office location and opens an unmapped-value item on
@@ -255,14 +301,10 @@ async function seedIntegrations(L: MotionApi): Promise<void> {
       createdAt: tess.createdAt ?? pt("2026-10-23", 15), resolvedAt: new Date(Date.parse(tess.createdAt ?? pt("2026-10-23", 15)) + 3_600_000).toISOString(), resolvedBy: "usr_sam" });
   }
   if (marisol) {
-    const app = String(6600091);
-    await tx.update(extLinks).set({ extVersion: 2, updatedAt: pt("2026-10-22", 16) }).where(and(eq(extLinks.vendor, "greenhouse"), eq(extLinks.extId, app)));
-    const key = `gh-offer-${app}-v2`;
-    await tx.insert(integrationDeliveries).values({ id: await newId(tx, "dlv_"), vendor: "greenhouse", dedupeKey: key, action: "candidate_hired", receivedAt: pt("2026-10-22", 16),
-      verified: true, rawSha256: createHash("sha256").update(key).digest("hex"), appliedAt: pt("2026-10-22", 16), error: null });
-    L.bump("integration_deliveries");
+    const ref = app(marisol);
+    await tx.update(extLinks).set({ extVersion: 2, updatedAt: pt("2026-10-22", 16) }).where(and(eq(extLinks.vendor, "greenhouse"), eq(extLinks.extId, ref)));
     await tx.insert(syncItems).values({ id: await newId(tx, "syn_"), companyId: CO, vendor: "greenhouse", kind: "sync_conflict", subjectRef: marisol.id, status: "open",
-      detailJson: JSON.stringify({ field: "start_date", label: "Start date", weft_value: marisol.startDate, vendor_value: "2026-11-23", offer_version: "2", application_ref: app, key: "start_date:2026-11-23" }), createdAt: pt("2026-10-22", 16), resolvedAt: null, resolvedBy: null });
+      detailJson: JSON.stringify({ field: "start_date", label: "Start date", weft_value: marisol.startDate, vendor_value: "2026-11-23", offer_version: "2", application_ref: ref, key: "start_date:2026-11-23" }), createdAt: pt("2026-10-22", 16), resolvedAt: null, resolvedBy: null });
   }
   L.bump("sync_items", 2);
   if (tess && marisol) await seedGreenhouseHires(L, tess, marisol);
@@ -428,10 +470,10 @@ async function seedItAndContractors(L: MotionApi, ws: W[], hireId: string | null
       }
     }
   }
-  // New-hire benefits election windows: Mira's opened on the first day; Elias's was scheduled at signing and opens on
-  // the start date. No reminder has gone out: Mira's first falls 14 days before the close.
+  // New-hire benefits election windows, 30 days from the first day: Mira's opened on hers; Elias's was scheduled at
+  // signing and opens on his start date, Nov 30. No reminder has gone out: Mira's first falls 14 days before the close.
   const signed = hireId ? (await tx.select().from(workers).where(eq(workers.id, hireId)))[0]?.createdAt ?? null : null;
-  for (const [wid, opens, closes, status, created] of [["wrk_0022", "2026-10-19", "2026-11-18", "open", pt("2026-10-19", 8)], [hireId, "2026-11-09", "2026-12-09", "scheduled", signed]] as const) {
+  for (const [wid, opens, closes, status, created] of [["wrk_0022", "2026-10-19", "2026-11-18", "open", pt("2026-10-19", 8)], [hireId, "2026-11-30", "2026-12-30", "scheduled", signed]] as const) {
     if (!wid || !created) continue;
     await tx.insert(enrollmentWindows).values({ id: await newId(tx, "ewn_"), companyId: CO, workerId: wid, kind: "new_hire", lifeEventId: null, opensOn: opens, closesOn: closes, status, remindersSent: 0, createdAt: created });
     L.bump("enrollment_windows");

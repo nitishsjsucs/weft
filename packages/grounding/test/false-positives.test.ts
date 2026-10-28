@@ -146,3 +146,26 @@ describe("3d: a stated count total of figures listed from one result", () => {
     expect(check("The total is $150.50: $120.00 and $30.50.", [{ lines: pay[0]!.lines, range_totals: { amount_cents: 15050 } }]).ok).toBe(true);
   });
 });
+
+describe("a date never runs across a line break or out of a figure", () => {
+  // comms.send_report's text for payroll_cost_by_month: one line per month, each ending in cents, the next starting
+  // with its month label. "$7,105.00\nOct 2026" once read as the day-first date "00 Oct 2026" and was refused.
+  const rows = [{ from: "2026-01-01", to: "2026-12-31", rows: [
+    { month: "2026-09", month_label: "Sep 2026", total_cost_cents: 710_500 }, { month: "2026-10", month_label: "Oct 2026", total_cost_cents: 1_215_012 },
+  ], totals: { total_cost_cents: 1_925_512 } }];
+
+  it("reads a figure that ends a line and the month label that starts the next one", () => {
+    const text = "Payroll cost by month, 2026-01-01 to 2026-12-31, by month.\n\nSep 2026: total cost $7,105.00\nOct 2026: total cost $12,150.12\nTotal: $19,255.12";
+    expect(check(text, rows)).toEqual({ ok: true, offending: [] });
+    expect(check("Sep 2026: headcount 12\nOct 2026: headcount 14", [{ rows: [{ month_label: "Sep 2026", n: 12 }, { month_label: "Oct 2026", n: 14 }] }]).ok).toBe(true);
+  });
+
+  it("never takes the cents of a figure as the day of a date on the same line", () => {
+    expect(check("Sep 2026 cost $7,105.00 Oct 2026 cost $12,150.12", rows)).toEqual({ ok: true, offending: [] });
+  });
+
+  it("still reads a day-first date and refuses one no record holds", () => {
+    expect(check("It is due 30 October 2026.", [{ due_on: "2026-10-30" }]).ok).toBe(true);
+    expect(check("It is due 29 October 2026.", [{ due_on: "2026-10-30" }])).toEqual({ ok: false, offending: ["29 October 2026"] });
+  });
+});

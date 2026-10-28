@@ -15,6 +15,7 @@ import { parseSeedProfile, seedWorldProfile, type SeedProfile } from "../src/pro
 import { cronSlot } from "../src/rich/index";
 import { readShowcaseFixture } from "../src/rich/showcase";
 import { PREBUILT } from "@weft/routines";
+import { ExpenseDeclineReason, HandoffReason } from "@weft/contracts";
 
 async function seeded<T>(profile: SeedProfile | "world", read: (db: Db, verify: () => Promise<{ ok: boolean; gitLag: number }>, dir: string) => Promise<T>): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), "weft-profile-"));
@@ -424,11 +425,13 @@ describe("seed profiles", () => {
         const [step] = await db.all<{ d: string }>(sql`SELECT s.detail AS d FROM offboarding_steps s JOIN offboarding_cases c ON c.id = s.case_id WHERE c.worker_id = ${l.id} AND s.kind = 'final_pay'`);
         expect(step!.d, l.id).toMatch(last.subtype === "dismissal" ? /^Final pay on a dismissal run on the last day/ : /regular run$/);
       }
-      // The claim paid as taxable wages is an earning on top of the salary of the paycheck it rode, and that paycheck's
-      // gross is in the claimant's imported year-to-date.
-      const late = await db.all<{ w: string; a: number; e: string; g: number }>(sql`SELECT e.worker_id AS w, e.amount_cents AS a, p.earnings_json AS e, p.gross_cents AS g FROM expenses e JOIN paychecks p ON p.id = e.paycheck_id
-        WHERE e.decision_reason_code = 'taxable_late'`);
+      // The claim paid as taxable wages (past the 60-day window, so approved as taxable, with no reason code: those name
+      // a decline) is an earning on top of the salary of the paycheck it rode, and that paycheck's gross is in the
+      // claimant's imported year-to-date.
+      const late = await db.all<{ w: string; a: number; e: string; g: number; code: string | null }>(sql`SELECT e.worker_id AS w, e.amount_cents AS a, p.earnings_json AS e, p.gross_cents AS g,
+        e.decision_reason_code AS code FROM expenses e JOIN paychecks p ON p.id = e.paycheck_id WHERE e.checks_json LIKE '%"ACCOUNTABLE_WINDOW"%'`);
       expect(late).toHaveLength(1);
+      expect(late[0]!.code).toBeNull();
       const lines = JSON.parse(late[0]!.e) as { type: string; amountCents: number }[];
       expect(lines.find((x) => x.type === "taxable_reimbursement")?.amountCents).toBe(late[0]!.a);
       expect(lines.reduce((a, x) => a + x.amountCents, 0)).toBe(late[0]!.g);
@@ -490,6 +493,42 @@ describe("seed profiles", () => {
       // Step details read as days, never ISO dates.
       const isoSteps = await db.all<{ d: string }>(sql`SELECT detail AS d FROM offboarding_steps WHERE detail GLOB '*[0-9][0-9][0-9][0-9]-[0-9][0-9]*'`);
       expect(isoSteps).toEqual([]);
+      // Leftovers: the history agrees with the records it implies.
+      // Weft's own processed runs (Sep 1 to Oct 15) are planted with no leave lines, so no day off falls inside one.
+      const inWeftRun = await db.all<{ id: string }>(sql`SELECT DISTINCT t.id FROM time_off_requests t, json_each(t.days_json) j, payroll_runs r WHERE t.status IN ('approved', 'taken')
+        AND r.status = 'processed' AND r.subtype = 'regular' AND r.tax_data_version != 'imported' AND json_extract(j.value, '$.minutes') > 0
+        AND json_extract(j.value, '$.date') BETWEEN r.period_start AND r.period_end`);
+      expect(inWeftRun).toEqual([]);
+      // A cancelled request was withdrawn before anyone decided it, as time_off.cancel leaves a pending one.
+      expect(await db.all(sql`SELECT id FROM time_off_requests WHERE status = 'cancelled' AND (decided_by IS NOT NULL OR decided_at IS NOT NULL)`)).toEqual([]);
+      // A done benefits selection left an election: enrollments, or the signed Benefits election record of a waiver.
+      expect(await db.all(sql`SELECT t.worker_id FROM onboarding_tasks t JOIN workers w ON w.id = t.worker_id WHERE w.type = 'employee' AND t.kind = 'benefits_selection' AND t.status = 'done'
+        AND NOT EXISTS (SELECT 1 FROM benefit_enrollments e WHERE e.worker_id = t.worker_id) AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.worker_id = t.worker_id AND d.kind = 'benefits_election')`)).toEqual([]);
+      // A done access step names accounts the person held, now suspended; a COBRA step that emailed has its email.
+      const access = await db.all<{ id: string; d: string; n: number }>(sql`SELECT s.id, s.detail AS d, (SELECT COUNT(*) FROM it_accounts a WHERE a.worker_id = c.worker_id AND a.status = 'suspended'
+          AND (s.kind != 'directory_suspend' OR a.system = 'google_ws')) AS n FROM offboarding_steps s JOIN offboarding_cases c ON c.id = s.case_id
+        WHERE s.status = 'done' AND s.kind IN ('directory_suspend', 'app_removal', 'group_removal')`);
+      expect(access.length).toBeGreaterThan(0);
+      for (const a of access) expect(a.n, `${a.id} ${a.d}`).toBeGreaterThan(0);
+      const cobra = await db.all<{ id: string; to: string; mail: number }>(sql`SELECT s.id, substr(s.detail, 25) AS "to", (SELECT COUNT(*) FROM sim_email_messages m WHERE m.kind = 'cobra_notice'
+          AND m.related_ref = s.case_id AND m.to_addr = substr(s.detail, 25)) AS mail FROM offboarding_steps s WHERE s.kind = 'cobra_notice' AND s.detail LIKE 'COBRA notice emailed to %'`);
+      expect(cobra.length).toBeGreaterThanOrEqual(4);
+      for (const c of cobra) expect(c.mail, `${c.id} ${c.to}`).toBe(1);
+      // A life event is reported by the employee from their own sign-in, as benefits.report_life_event records it.
+      const reporters = await db.all<{ w: string; p: string | null }>(sql`SELECT l.worker_id AS w, p.worker_id AS p FROM life_events l LEFT JOIN principals p ON p.id = l.reported_by`);
+      expect(reporters.length).toBeGreaterThan(0);
+      for (const r of reporters) expect(r.p, r.w).toBe(r.w);
+      // The returns for periods before Weft's first payday were filed by the previous provider: no one prepared or filed
+      // them in Weft and Weft sent the agencies no return.
+      expect(await db.all(sql`SELECT seq FROM actions WHERE command IN ('tax.prepare_filing', 'tax.file_return')`)).toEqual([]);
+      expect(await db.all(sql`SELECT id FROM sim_agency_mail WHERE kind = 'return_filing'`)).toEqual([]);
+      // Offers, Greenhouse imports and offboarding cases are logged under the registry's own commands.
+      const logged = await db.all<{ c: string }>(sql`SELECT DISTINCT command AS c FROM actions WHERE command LIKE 'offers.%' OR command LIKE 'documents.%' OR command LIKE 'integrations.%' OR command LIKE 'offboarding.%'`);
+      expect(logged.length).toBeGreaterThan(0);
+      for (const l of logged) expect(commands.some((c) => c.name === l.c), l.c).toBe(true);
+      // Stored codes are values of their enums: hand-off reasons, and expense reason codes (a decline's; null otherwise).
+      for (const h of await db.all<{ id: string; r: string }>(sql`SELECT id, reason AS r FROM handoff_cases`)) expect(HandoffReason.safeParse(h.r).success, `${h.id} ${h.r}`).toBe(true);
+      for (const e of await db.all<{ id: string; r: string }>(sql`SELECT id, decision_reason_code AS r FROM expenses WHERE decision_reason_code IS NOT NULL`)) expect(ExpenseDeclineReason.safeParse(e.r).success, `${e.id} ${e.r}`).toBe(true);
       return { digest: await digestDb(db), planted: await planted(db) };
     });
     // Planted rows stay exactly as the base seed wrote them.

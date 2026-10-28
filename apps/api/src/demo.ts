@@ -157,7 +157,7 @@ const sign = async (persona: string, name: string, kinds: string[]) => {
 head("GP11 benefits reconciliation, open enrollment and contractor payouts");
 const recon = (await post("/v1/benefits/reconciliation/run", { month: "2026-10" })) as { data: { count: number; invoice_lines: number } };
 const findings = (await get("/v1/benefits/reconciliation?month=2026-10")) as unknown as { id: string; kind: string; billedCents: number; expectedCents: number; deductedCents: number }[];
-say(`   October carrier invoice: ${recon.data.invoice_lines} lines, ${recon.data.count} findings`);
+say(`   October carrier invoice: ${recon.data.invoice_lines} lines, ${recon.data.count} ${recon.data.count === 1 ? "finding" : "findings"}`);
 for (const f of findings) say(`   ${f.kind}: billed ${f.billedCents}, expected ${f.expectedCents}, deducted ${f.deductedCents} cents`);
 const dispute = (await viaKey("/v1/tools/benefits__dispute_finding", { finding_id: findings[0]!.id })) as { status: string; proposalId: string };
 await post(`/v1/proposals/${dispute.proposalId}/approve`, { reasonCode: null, note: null });

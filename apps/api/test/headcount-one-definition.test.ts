@@ -12,6 +12,7 @@ import { seedWorldProfile } from "@weft/seed/profile";
 import { groundingFacts } from "../../../packages/core/src/comms/send";
 import { execFigures, execReportText } from "../../../packages/core/src/parity/exec-report";
 import { registered } from "../src/agent/chat-allowlist";
+import { digestSources } from "../src/memory/digest";
 import { createChatContextSource } from "../src/routes/agent";
 import { createTestWeft, type TestWeft } from "../src/testing";
 
@@ -71,6 +72,12 @@ describe("one headcount on Oct 26", () => {
     const digest = await PRECHECKS.people_digest!({ companyId: CO, now: NOW, triggerRef: "manual:probe", payload: { slot: "manual:probe" } }, weft.executor.readOnly);
     const text = (digest as { derivedArgs: Record<string, { text: string }> }).derivedArgs["comms.send_message"]!.text;
     expect(text).toContain("Weekly people digest: 47 employees on 2026-10-26 by work state (CA 22, NY 13, TX 12). Not counted: 3 contractors and 3 hires who have not started yet.");
+
+    // The memory one-pager and the state dossiers count the same people, not workers by status ("CA 21 active, 2 onboarding").
+    const mem = await digestSources(weft.db, CO, NOW, []);
+    expect(mem.onePager!.headcount.map((f) => f.text)).toEqual(["47 employees on 2026-10-26", "CA 22 employees", "NY 13 employees", "TX 12 employees",
+      "Not counted: 3 contractors and 3 hires who have not started yet"]);
+    expect(mem.states.find((x) => x.code === "CA")!.facts[0]!.text).toBe("Employees 22 on 2026-10-26");
   });
 });
 
