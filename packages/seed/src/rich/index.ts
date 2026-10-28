@@ -983,9 +983,13 @@ async function escalateDepositNotice(L: Layer): Promise<void> {
 }
 
 /**
- * The returns filed this year, after the pay history they report exists: each prepared with tax.prepare_filing from
- * the processed runs paid in its quarter, then filed and accepted, with the due date the filing rules give it. The
- * 2025 annual returns have a due date and no prepared lines: the import holds 2026 only.
+ * The returns for the periods before Weft's first payday (the 2025 annual returns and the 2026 first and second
+ * quarters): the previous provider ran those payrolls and filed them, and Weft holds them as accepted records imported
+ * with the pay history, never as its own filings (compliance WEFT_FIRST_PAYDAY: those periods are not on Weft's
+ * calendar). So no one at Larkspur prepared or filed them in Weft, and Weft sent the agencies nothing. Each carries the
+ * due date the filing rules give it, the day the previous provider filed it and the agency's confirmation; a 2026
+ * quarter also carries its return as the imported runs give it (tax.prepare_filing's own lines, run on the import). The
+ * 2025 annual returns have no lines: the import holds 2026 only.
  */
 async function seedFiledReturns(L: Layer): Promise<void> {
   const { tx } = L;
@@ -1003,19 +1007,10 @@ async function seedFiledReturns(L: Layer): Promise<void> {
     const confirmation = `SIM-${form.replace(/^(ca|ny|tx)_/, "").toUpperCase()}-${period.replace("-", "")}-${String(4100 + k)}`;
     const id = await newId(tx, "fil_");
     await tx.insert(filings).values({ id, taxAccountId, form, period, status: "draft", filedAt: null, confirmation: null, dueOn: complianceRules.dueOn(form as never, period) });
-    let lines: unknown = null;
-    if (period.startsWith("2026")) {
-      const prep = await L.exec<unknown>("tax.prepare_filing", { filing_id: id }, pt(day, 10), THEO);
-      L.action({ ts: pt(day, 10), actorKind: "human", actorId: THEO.id, command: "tax.prepare_filing", args: { filing_id: id }, summary: prep.summary, reversible: "no" });
-      const [row] = await tx.select().from(filings).where(eq(filings.id, id));
-      lines = (JSON.parse(row?.preparedJson ?? "null") as { lines?: unknown } | null)?.lines ?? null;
-    }
+    // The figures of the return as filed, from the imported runs paid in the quarter (the engine's preparation; no action:
+    // nobody prepared it in Weft).
+    if (period.startsWith("2026")) await L.exec<unknown>("tax.prepare_filing", { filing_id: id }, pt(day, 10), THEO);
     await tx.update(filings).set({ status: "accepted", filedAt: pt(day, 11), confirmation }).where(eq(filings.id, id));
-    // The return as the agency simulator received it, with the confirmation it gave back.
-    await tx.insert(simAgencyMail).values({ id: await newId(tx, "simm_"), agency: a.split(":")[0]!, direction: "out", kind: "return_filing", body: canonicalJson(lines ? { form, period, lines } : { form, period, note: "Filed from Weft" }),
-      relatedNoticeId: null, confirmation, credentialName: null, ts: pt(day, 11) });
-    L.bump("sim_agency_mail");
-    L.action({ ts: pt(day, 11), actorKind: "human", actorId: THEO.id, command: "tax.file_return", args: { filing_id: id }, summary: `Filed ${form.replace(/^(ca|ny|tx)_/, "").toUpperCase()} for ${period} with ${a.split(":")[0]}; accepted`, reversible: "no" });
     L.bump("filings");
   }
 }
