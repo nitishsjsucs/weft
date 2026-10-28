@@ -16,10 +16,12 @@ import { readsAsChange } from "../packages/agent/src/assist/resolver";
 
 const ROOT = join(import.meta.dirname, "..");
 /**
- * sha256 over evals/suite/tasks and evals/suite/reference (paths and bytes, sorted) at b6f91af, then after fix/data-reports
- * changed RT-21's expected digest to 46 employees (Owen is past his last day in the base world; no world digest moved).
+ * sha256 over evals/suite/tasks and evals/suite/reference (paths and bytes, sorted) at b6f91af, re-pinned on 2026-10-28
+ * after the data cleanup: the payroll engine counts each health plan's employer share (every dev and test world digest
+ * moved), RT-21's expected digest says 46 employees (Owen is past his last day in the base world), and OF-01's final
+ * pay card names the people who can approve it.
  */
-const SUITE_FILES_SHA = "673720e2788123014d89fa6afc75c56d036fc7031db2ccba50d6173208673992";
+const SUITE_FILES_SHA = "04308f16f94f8b9cd04363194242ea584615ba8cd8d39f3acf6c889025c124e4";
 const EVAL_CI = { trials: 128, passed: 72 } as const;
 
 function walk(d: string): string[] {
