@@ -341,7 +341,7 @@ function Turn({ run, question, last, onRetry }: { run: { id: string; createdAt: 
       ) : (
         <p className="text-1 text-gray-10">{C.questionNotSaved(run.createdAt)}</p>
       )}
-      <RunFeed runId={run.id} latest={last} reading onRetry={onRetry} quietFooter={!last} />
+      <RunFeed runId={run.id} latest={last} reading question={question ?? undefined} onRetry={onRetry} quietFooter={!last} />
     </div>
   );
 }

@@ -93,11 +93,32 @@ function deliveredLine(file: string, agency: string): string {
   return form ? `Delivered the ${noticeName(form)} from ${who}` : `Delivered a notice from ${who}`;
 }
 
+/** What may stand before an id the sentence needs as a noun: a preposition, a joining word, a verb that takes it. */
+const NOUN_SLOT_RE = /(?:[(:;,]|\b(?:on|and|or|nor|to|for|with|of|about|from|by|at|in|into|onto|after|before|than|between|like|via|is|are|was|were|be|approve|deny|open|review|see|check|decide|both|either|neither))\s*$/i;
+/** A line's start: nothing, or only its list marker ("- ", "1. "). */
+const LINE_START_RE = /^\s*(?:[-*\u2022+]|\d{1,2}[.)])?\s*$/;
+
+/**
+ * Ids in square brackets ("[prp_0015]"), which are labels or pointers, never words ("[prp_0015] File" once read
+ * "[the proposal] File"). At a line's start one labels the line and goes. After words that already name its record it
+ * points at them and goes ("File the reply [prp_0015] today"). Where the sentence needs it as a noun ("Waiting on
+ * [prp_0015] and [prp_0016]") it stays as a bare id, which then reads as its record's name or its generic word.
+ * `id`: the ids it reads (every row id by default).
+ */
+export function bracketedIds(text: string, id: string = ID): string {
+  return text.replace(new RegExp(`([ \\t]*)\\[\\s*\`?(${id})\`?\\s*\\]([ \\t]*)`, "g"), (_m, pre: string, x: string, post: string, at: number, all: string) => {
+    const before = all.slice(all.lastIndexOf("\n", at - 1) + 1, at);
+    if (LINE_START_RE.test(before)) return before ? pre : "";
+    return NOUN_SLOT_RE.test(before) ? `${pre}${x}${post}` : post;
+  });
+}
+
 /**
  * A tool's step line, a routine's summary or a proposal headline as copy. Times and dates read as on the payroll page,
- * a payroll run id reads as its payday ("the Oct 30 run"), parenthesized id lists and action numbers go, an id after
- * the noun it names goes, a bare id becomes its noun, a numbered draft reads "the reply", agency and system codes read
- * as names, and a count of one is singular. Ids of kinds not listed here stay as written.
+ * a payroll run id reads as its payday ("the Oct 30 run"), parenthesized id lists and action numbers go, a bracketed id
+ * goes or reads as a bare one (bracketedIds), an id after the noun it names goes, a bare id becomes its noun, a
+ * numbered draft reads "the reply", agency and system codes read as names, and a count of one is singular. Ids of
+ * kinds not listed here stay as written.
  */
 export function humanLine(text: string): string {
   // A file path keeps the ids it is named by ("entities/people/wrk_0026.md" is a path, not "the person").
@@ -120,7 +141,7 @@ export function explanationsLine(text: string): string {
 }
 
 function humanLineBody(text: string): string {
-  return humanDates(humanTimes(humanDateLists(text)))
+  return humanDates(humanTimes(humanDateLists(bracketedIds(text))))
     .replace(/\bDelivered (\S+\.txt) from ([a-z_]+) as [a-z]{2,5}_\w+/g, (_m, f: string, a: string) => deliveredLine(f, a))
     .replace(new RegExp(`\\s*\\((?:${ID}|#\\d+)(?:,\\s*(?:${ID}|#\\d+))*\\)`, "g"), "")
     .replace(/\b(?:(?:the|pay|payroll) )?(?:run )?pay_(\d{4})_(\d{2})_(\d{2})\b/g, (_m, y: string, mo: string, d: string) => `the ${fmtDate(`${y}-${mo}-${d}`)} run`)

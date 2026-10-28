@@ -53,7 +53,10 @@ describe("chat role rules (FM4, FM5)", () => {
   it("asks one direct question naming the options when no single change follows or a name matches several records", () => {
     expect(chat).toContain("no single record or change follows from it");
     expect(chat).toContain("a name in it matches more than one record");
-    expect(chat).toContain("one direct question, with a question mark, that names the options with their short ids");
+    // am.r3 (2026-10-27): the options are named in words, not by their short ids. An answer holds no record id, and the
+    // choice buttons that read them are archived: the person types or says the name instead.
+    expect(chat).toContain("one direct question, with a question mark, that names the options in words");
+    expect(chat).not.toContain("short ids");
     const ex = /<example name="unclear_change">[\s\S]*?Good answer shape: "([^"]+)"/.exec(chat)?.[1] ?? "";
     expect(ex.endsWith("?")).toBe(true);
     expect((ex.match(/\?/g) ?? []).length).toBe(1);
@@ -91,6 +94,36 @@ describe("chat role rules (FM4, FM5)", () => {
   });
 });
 
+describe("chat answers hold no record id (am.r3)", () => {
+  const chat = frozenPrompt("chat");
+  it("says a [res_...] citation is the only id an answer holds, even as a line label, unless task_mode asks", () => {
+    expect(chat).toContain("Cite the result id that answers the question as [res_...] at the end of its sentence");
+    expect(chat).toContain("Name every other record in words, never by id, even as a line label, unless task_mode asks.");
+  });
+
+  it("agrees with the task block, whose per-card lines start with the card's id (parseFinaleLines reads them)", () => {
+    // A task waiting on a decision ends with "[prp_...] What it does" lines, which become each approval card's line
+    // (loop.ts taskEnd, finale.perCard). The chat rule names that exception, and the task block says it is the only one.
+    const task = frozenPrompt("chat", "task");
+    const block = task.slice(task.indexOf("<task_mode>"));
+    expect(task.startsWith(chat)).toBe(true);
+    expect(block).toContain("never by their id, except at the start of the lines below");
+    expect(block).toContain("one line per card that starts with its id in square brackets");
+    expect(block).toContain("[prp_...] Approves the meal expense");
+    expect(chat).toMatch(/even as a line label, unless task_mode asks\./);
+    // No other rule of the chat prompt forbids an id outright: each says where the exception is.
+    expect(chat).not.toContain("It is the only id an answer holds, even as a line label:");
+  });
+
+  it("no example answer or question carries a record id: only [res_...] citations and audit numbers", () => {
+    // The live model copies an example's shape: "(proposal prp_...)" and "(exp_...)" in the examples taught it ids.
+    const role = chat.slice(chat.indexOf('<role kind="chat">'));
+    const quoted = [...role.matchAll(/"([^"\n]{12,})"/g)].map((m) => m[1]!);
+    expect(quoted.length).toBeGreaterThan(4);
+    for (const q of quoted) expect(q.replace(/\[res_\.\.\.\]/g, ""), q).not.toMatch(/\b[a-z]{2,5}_(?:\.\.\.|\d)/);
+  });
+});
+
 describe("routine role (FM1)", () => {
   it("the agency notice examples cover an escalation as well as a rate change", () => {
     const r = frozenPrompt("routine");
@@ -115,7 +148,8 @@ describe("prompt version and hygiene", () => {
     expect(version).not.toBe("p-fd1776ba7e9d");   // dp.r2
     expect(version).not.toBe("p-7598a57275fd");   // cu.r1
     expect(version).not.toBe("p-66f0eabe2331");   // am.r1
-    expect({ revision: PROMPT_REVISION, version }).toEqual({ revision: "am.r2", version: "p-9aa24e902c9a" });
+    expect(version).not.toBe("p-9aa24e902c9a");   // am.r2
+    expect({ revision: PROMPT_REVISION, version }).toEqual({ revision: "am.r3", version: "p-7450325457d5" });
   });
 
   it("new rules replace text: no prompt is longer than its round 1 (w4.r1) length", () => {

@@ -84,6 +84,26 @@ export function reportOf(s: RunStepRow): ReportRef | null {
   if (inline.success) return { stepN: s.n, report: inline.data };
   return typeof o.artifactRef === "string" && o.artifactRef.startsWith("art_") ? { stepN: s.n, artifactRef: o.artifactRef } : null;
 }
+
+/**
+ * A question that asks for a chart: it names one (a chart, graph or plot), a trend, or a breakdown by month, quarter,
+ * week, year, state, department, team or location, or over time ("Show payroll cost by month", "how has headcount
+ * changed over the last six months"). "A breakdown by state" asks by its "by state"; a breakdown of nothing over time
+ * or across a dimension is a list, not a chart.
+ */
+const CHART_ASK_RE = /\b(?:charts?|graphs?|plot(?:ted)?|visuali[sz]e|trends?|trending|over time|over the (?:last|past) (?:\w+ )?(?:days|weeks|months|quarters|years?)|(?:month|quarter|week|year) over (?:month|quarter|week|year)|month by month|(?:by|per|each|every) (?:month|quarter|week|year|state|work state|department|team|location|office|period))\b/i;
+export const asksForChart = (question: string | null | undefined): boolean => !!question && CHART_ASK_RE.test(question);
+
+/**
+ * The charts a turn draws (Nitish, 2026-10-27): a reports.query result is a chart only when the person's question asks
+ * for one (asksForChart); otherwise the report is an ordinary source of the answer, as any read is ("Can you explain
+ * the approvals that are waiting for me" once drew payroll cost by month under its answer). A routine's run answers
+ * no question: its reports draw as before.
+ */
+export function chartsFor(steps: readonly RunStepRow[], question: string | null | undefined, routine = false): ReportRef[] {
+  if (!routine && !asksForChart(question)) return [];
+  return steps.map(reportOf).filter((r): r is ReportRef => r !== null);
+}
 export function ranToolsLine(steps: RunStepRow[]): string | null {
   const n = steps.filter(isChipStep).length;
   return n > 0 ? `Ran ${n} ${n === 1 ? "tool" : "tools"}` : null;

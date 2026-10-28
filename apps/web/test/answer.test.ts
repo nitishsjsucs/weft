@@ -1,7 +1,7 @@
 // A chat answer as copy: the model's Markdown habits render as a safe subset, cited results become numbered chips, and
 // no worker id, pay rate id, enum code, ISO date or stray "Source: ." reaches the reader. The stored text never changes.
 import { describe, expect, it } from "vitest";
-import { answerPlain, parseAnswer, type ParsedAnswer } from "../src/components/app/agent/answer";
+import { answerPlain, parseAnswer, recordNames, type ParsedAnswer } from "../src/components/app/agent/answer";
 
 /** The answer as one string with chips as [n] and bold as <b>, for readable expectations. */
 function flat(p: ParsedAnswer): string {
@@ -67,6 +67,117 @@ describe("chat answers as copy", () => {
   });
   it("the plain line for Recent answers has no marks and no chips", () => {
     expect(answerPlain("Recently, Lena Brooks (wrk_0026) had a salary change to **$139,240.00 annually**.\nSource: `res_0001`.")).toBe("Recently, Lena Brooks had a salary change to $139,240.00 annually.");
+  });
+});
+
+describe("record ids in an answer (Nitish, 2026-10-27)", () => {
+  // run_0058, "Can you explain the approvals that are waiting for me": the live model labelled each waiting card's line
+  // with its proposal's id, and the panel showed "[the proposal] File one CA EDD response...".
+  const RUN_0058 = [
+    "Two approvals are waiting for you, both about the CA EDD benefit charge notice [res_0041].",
+    "[prp_0015] File one CA EDD response to the benefit charge notice, disputing the charge.",
+    "[prp_0014] Pay the CA EDD benefit charge of $412.00 before Nov 20.",
+  ].join("\n");
+  // The run's reads, as proposals.list and notices.list return them.
+  const steps = [
+    { kind: "context", result: { pack: true } },
+    { kind: "tool_call", result: { outcome: { ok: true, data: { status: "pending", count: 2, proposals: [
+      { id: "prp_0015", headline: "File response to the CA EDD DE 428T notice", subject: { id: "ntc_0004", name: null }, status: "pending" },
+      { id: "prp_0014", headline: "Off-cycle pay (bonus) for 1 worker, 2026-10-16 to 2026-10-31", subject: { id: "wrk_0031", name: "Hollis Grey" }, status: "pending" },
+    ] } } } },
+    { kind: "tool_call", result: { outcome: { ok: true, data: { notices: [{ id: "ntc_0004", agency_label: "CA EDD", kind: "benefit_charge", form_code: "DE 428T", respond_by: "2026-11-20" }] } } } },
+    { kind: "tool_call", result: { outcome: { ok: true, data: { worker: "Lena Brooks (wrk_0026)", requests: [{ id: "tor_0003", worker_id: "wrk_0003", worker_name: "Ruth Okoro", status: "pending" }] } } } },
+    // A read that failed names nothing.
+    { kind: "tool_call", result: { outcome: { ok: false, data: { id: "wrk_0099", name: "Nobody" } } } },
+  ];
+  const names = recordNames(steps);
+
+  it("run_0058: the ids used as line labels go, and the lines they labelled read as a list", () => {
+    const p = parseAnswer(RUN_0058);
+    expect(p.blocks.map((b) => b.kind)).toEqual(["p", "ul"]);
+    expect(flat(p)).toBe([
+      "Two approvals are waiting for you, both about the CA EDD benefit charge notice [1].",
+      "",
+      "- File one CA EDD response to the benefit charge notice, disputing the charge.",
+      "- Pay the CA EDD benefit charge of $412.00 before Nov 20.",
+    ].join("\n"));
+    expect(flat(p)).not.toMatch(/prp_|\[the proposal\]|the proposal/);
+    expect(flat(parseAnswer(RUN_0058, names))).toBe(flat(p));
+    expect(answerPlain(RUN_0058)).toBe("Two approvals are waiting for you, both about the CA EDD benefit charge notice. File one CA EDD response to the benefit charge notice, disputing the charge. Pay the CA EDD benefit charge of $412.00 before Nov 20.");
+  });
+
+  it("other label shapes, a task's Next line after them, and a lone labelled line that stays in its paragraph", () => {
+    expect(flat(parseAnswer("Waiting on you:\n\n- [prp_0015] File the reply.\n\n- **prp_0014**: Pay the bonus.\nNext: I will read the outcomes.")))
+      .toBe("Waiting on you:\n\n- File the reply.\n- Pay the bonus.\n\nNext: I will read the outcomes.");
+    expect(flat(parseAnswer("One card waits for you.\n[prp_0015] Files the CA EDD reply [res_0002]."))).toBe("One card waits for you.\nFiles the CA EDD reply [1].");
+    // A bare id that runs on into the sentence is prose, not a label.
+    expect(flat(parseAnswer("prp_0015 files the CA EDD reply.", names))).toBe("The proposal to file response to the CA EDD DE 428T notice files the CA EDD reply.");
+  });
+
+  it("a bare id in prose takes its record's name from the run's results", () => {
+    expect(names.get("ntc_0004")).toBe("the CA EDD benefit charge notice");
+    expect(names.get("tor_0003")).toBe("Ruth Okoro's time-off request");
+    expect(names.get("wrk_0026")).toBe("Lena Brooks");
+    expect(names.has("wrk_0099")).toBe(false);
+    expect(flat(parseAnswer("The reply waits on ntc_0004 [res_0012].", names))).toBe("The reply waits on the CA EDD benefit charge notice [1].");
+    expect(flat(parseAnswer("ntc_0004 is due Nov 20. The notice ntc_0004 asks for a reply.", names))).toBe("The CA EDD benefit charge notice is due Nov 20. The CA EDD benefit charge notice asks for a reply.");
+    expect(flat(parseAnswer("wrk_0026's raise took effect, and tor_0003 overlaps payday.", names))).toBe("Lena Brooks's raise took effect, and Ruth Okoro's time-off request overlaps payday.");
+    // A proposal reads by what it does, or by its subject when its headline does not start with a verb.
+    expect(flat(parseAnswer("Approve prp_0014 first.", names))).toBe("Approve the proposal for Hollis Grey first.");
+    // A noun that already names the record keeps its words; only the id goes.
+    expect(flat(parseAnswer("Ruth Okoro's request tor_0003 overlaps.", names))).toBe("Ruth Okoro's request overlaps.");
+  });
+
+  it("an id the results do not name reads as the generic word, and a path keeps its id", () => {
+    expect(flat(parseAnswer("Approve prp_0099 first.", names))).toBe("Approve the proposal first.");
+    expect(flat(parseAnswer("Approve prp_0015 first."))).toBe("Approve the proposal first.");
+    expect(flat(parseAnswer("The reason is on entities/people/wrk_0026.md.", names))).toBe("The reason is on entities/people/wrk_0026.md.");
+    expect(flat(parseAnswer("File the reply [prp_0015] today.", names))).toBe("File the reply today.");
+  });
+
+  it("an id in square brackets the sentence needs as a noun reads as its record, never as a hole in the prose", () => {
+    // It once read "Waiting on and [1].": every bracketed id went, wherever it stood.
+    expect(flat(parseAnswer("Waiting on [prp_0015] and [prp_0014] [res_1].", names)))
+      .toBe("Waiting on the proposal to file response to the CA EDD DE 428T notice and the proposal for Hollis Grey [1].");
+    expect(flat(parseAnswer("Waiting on [prp_0015] and [prp_0014] [res_1]."))).toBe("Waiting on the proposal and the proposal [1].");
+    // After the words that name its record it only points at them, and goes.
+    expect(flat(parseAnswer("The CA EDD response [prp_0015] waits [res_1].", names))).toBe("The CA EDD response waits [1].");
+  });
+
+  it("a line label that is the item's only name keeps it in words: a pay run by its payday, a person by their name", () => {
+    // Dropping every label once left "draft, 4 paychecks flagged" with no run named.
+    expect(flat(parseAnswer("- pay_2026_10_30: draft, 4 paychecks flagged [res_1].\n- pay_2026_10_15: processed [res_1].")))
+      .toBe("- The Oct 30 run: draft, 4 paychecks flagged [1].\n- The Oct 15 run: processed [1].");
+    expect(flat(parseAnswer("- wrk_0026: raise to $95,000 pending [res_1].\n- wrk_0031: bonus pending [res_1].", names)))
+      .toBe("- Lena Brooks: raise to $95,000 pending [1].\n- Hollis Grey: bonus pending [1].");
+    // A line that already says the name, or a card's headline after its id, needs no more.
+    expect(flat(parseAnswer("- wrk_0026: Lena Brooks's raise is pending [res_1].", names))).toBe("- Lena Brooks's raise is pending [1].");
+  });
+
+  it("a run of short item lines after a line that introduces them is a list, with or without labels (am.r3 writes none)", () => {
+    // run_0058 as the model writes it once it follows am.r3.
+    const plain = RUN_0058.replace(/\[prp_\d+\] /g, "");
+    expect(plain).not.toContain("prp_");
+    expect(parseAnswer(plain).blocks.map((b) => b.kind)).toEqual(["p", "ul"]);
+    expect(flat(parseAnswer(plain))).toBe(flat(parseAnswer(RUN_0058)));
+    // Counted, with fewer items than the count, each with its citation.
+    const some = parseAnswer("You have 8 approvals waiting [res_1].\nFile one CA EDD response to the benefit charge notice [res_1]\nApprove Ruth Okoro's time off, Nov 23 to 27 [res_1]\nPay Lena Brooks's meal expense [res_1]");
+    expect(some.blocks.map((b) => [b.kind, b.items.length])).toEqual([["p", 1], ["ul", 3]]);
+    // Introduced by a colon.
+    expect(parseAnswer("Eight cards wait for you [res_0003]:\nFile one CA EDD response [res_0003].\nApprove Ruth Okoro's time off, Nov 23 to 27 [res_0003].").blocks.map((b) => b.kind)).toEqual(["p", "ul"]);
+    // Prose lines stay prose: no introducing line, a day is no count, a line that goes on with a pronoun, a question.
+    expect(parseAnswer("Ruth Okoro's request from November 23 waits for a decision [res_1].\nThe recent pay runs are all on record [res_2].\nThe employer tax rates in effect are the ones on file [res_3].").blocks.map((b) => b.kind)).toEqual(["p"]);
+    expect(parseAnswer("Lena Brooks had 3 raises this year [res_1].\nHer last one took effect Oct 16 [res_2].\nNothing else changed.").blocks.map((b) => b.kind)).toEqual(["p"]);
+    expect(parseAnswer("Two people match:\nAvery Chen in Sales\nWhich one do you mean?").blocks.map((b) => b.kind)).toEqual(["p"]);
+  });
+
+  it("a citation inside bold is a chip where it stands, so every citation keeps its place in the count", () => {
+    // The server counts this answer's res_0007 twice (Ruth's request, then Grace's); the bold one once hid inside the
+    // bold span with its sentinel showing, and Grace's line took Ruth's source.
+    const p = parseAnswer("**Ruth Okoro, November 23 to 27 [res_0007]** waits for you.\nGrace Adeyemi is out November 23 to 25 [res_0007].");
+    expect(flat(p)).toBe("<b>Ruth Okoro, November 23 to 27</b> [1] waits for you.\nGrace Adeyemi is out November 23 to 25 [1].");
+    expect(p.blocks.flatMap((b) => b.items.flat()).filter((s) => s.t === "cite")).toHaveLength(2);
+    expect(JSON.stringify(p)).not.toContain("\\u0001");
   });
 });
 

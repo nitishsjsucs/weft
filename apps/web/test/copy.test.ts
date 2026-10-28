@@ -116,6 +116,12 @@ describe("chat answers at display", () => {
     expect(answerText("Source: res_0234").text).toBe("");
     expect(answerText("There is no approve tool.").text).toBe("There is no approve tool.");
   });
+  it("an id in square brackets is a label, never words (it once read \"[the proposal] File...\")", () => {
+    expect(answerText("[prp_0015] File one CA EDD response to the benefit charge notice.").text).toBe("File one CA EDD response to the benefit charge notice.");
+    expect(humanLine("Filed the reply [prp_0015] for the notice")).toBe("Filed the reply for the notice");
+    // One the sentence needs as a noun reads as its generic word, not as a hole ("Waiting on and").
+    expect(humanLine("Waiting on [prp_0015] and [prp_0016]")).toBe("Waiting on the proposal and the proposal");
+  });
 });
 
 describe("untrusted text in words", () => {
