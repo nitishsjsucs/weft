@@ -176,10 +176,12 @@ export async function derivedCalendarRows(tx: DbTx, companyId: string, today: st
     const open = oe.filter((r) => r.status === "not_started" || r.status === "in_progress").length;
     const closed = open === 0 || today > OPEN_ENROLLMENT_DEADLINE;
     const last = oe.map((r) => r.electedAt).filter((x): x is string => !!x).sort().at(-1) ?? null;
+    // On the calendar since the first choice or nudge it records (open enrollment rows carry no created time).
+    const since = oe.flatMap((r) => [r.electedAt, r.lastNudgedAt]).filter((x): x is string => !!x).sort()[0] ?? `${today}T00:00:00.000Z`;
     out.push({ id: `cal_oe_${OPEN_ENROLLMENT_PLAN_YEAR}`, companyId, kind: "benefits_window_close", jurisdiction: null, agency: null, form: null, period: String(OPEN_ENROLLMENT_PLAN_YEAR),
       title: `Open enrollment for the ${OPEN_ENROLLMENT_PLAN_YEAR} plan year closes${open ? ` (${open} of ${oe.length} employees have not chosen)` : ""}`,
       dueOn: OPEN_ENROLLMENT_DEADLINE, status: closed ? "done" : "upcoming", subjectRef: subject, ownerPrincipalId: null, proposalId: null,
-      createdAt: `${OPEN_ENROLLMENT_DEADLINE}T00:00:00.000Z`, doneAt: !closed ? null : open === 0 && last ? last : `${OPEN_ENROLLMENT_DEADLINE}T00:00:00.000Z` });
+      createdAt: since, doneAt: !closed ? null : open === 0 && last ? last : `${OPEN_ENROLLMENT_DEADLINE}T00:00:00.000Z` });
   }
   return out;
 }
