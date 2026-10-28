@@ -1,26 +1,28 @@
 "use client";
-// The guided tour (owner: tour). Lives in the root layout so it survives the hop from /app to /portal, and renders
-// nothing unless a tour is active. engine.ts holds the state machine; this file runs each step: navigate, locate the
-// target, ring it, then wait for Next, a click's observed effect, or an agent run (soft and budget-capped hard
-// timeouts with fallback copy). It never moves the simulated clock and never approves anything but the one rate
-// change the person approves on step 7. Autoplay clicks Approve only for the proposal this session's own notice run
-// made (autoApproveAllowed); a deep link or a stale pending card waits for a person.
+// The guided tour (owner: tour). Lives in the root layout so it survives every route change, and renders nothing
+// unless a tour is active. engine.ts holds the state machine; this file runs each step: navigate, locate the target,
+// ring it, then wait for Next or, on an ask step, for the agent's answer (soft and budget-capped hard timeouts with
+// fallback copy). An ask step types its question where the agent is asked (at the cursor through the assistant's tour
+// seam, or in the panel's composer), sends it once, and waits for what the step names: the answer card, the turn in
+// the panel, a proposal card. The tour never approves, denies or undoes anything, and never moves the clock. The one
+// thing it changes is the agent setting chatCanPropose, switched on for the proposal step and put back at the end.
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { currentPathname, useAppPathname } from "@/lib/pathname";
 import { getPrincipal, invalidate, rawFetch, setPrincipal } from "@/lib/api/hooks";
 import { ApiError } from "@/lib/api/client";
 import { getBridge } from "./bridge";
-import { activate, closeAppLayers, isTypingTarget, reducedMotion, scrollToView, scrollWithRoomAbove, sleep, typeInto, waitForAny } from "./dom";
+import { activate, findFirst, isTypingTarget, reducedMotion, scrollToView, sleep, typeInto, waitForAny } from "./dom";
 import { clearNavigation, clearTour, hasSeen, IDLE, loadTour, markNavigation, markSeen, preflightReasons, readPreflight, reduce, resetErrorText, restorePlan, saveTour, takeOwnNavigation } from "./engine";
 import {
-  autoApproveAllowed, budgetHardMs, budgetSoftMs, fill, lingerMs, stepBody, stepIndex, targetCandidates, TOUR_CHART_PROMPT, TOUR_COPY, TOUR_PRINCIPAL, TOUR_STEPS,
-  type TourMemo, type TourStep,
+  askedAlready, budgetHardMs, budgetSoftMs, fill, lingerMs, resultSelectors, stepIndex, targetCandidates, TOUR_COPY, TOUR_PRINCIPAL, TOUR_RESET_COPY, TOUR_STEPS,
+  type TourAsk, type TourMemo, type TourStep,
 } from "./steps";
 import { TourCard, type CardView, type StatusTone } from "./tour-card";
 import { TourRing } from "./tour-ring";
 import { TourResetDialog } from "./tour-reset-dialog";
-import { TOUR_RESET_COPY } from "./steps";
+import { tourAgent } from "../assist/tour-seam";
+import { answerPlain } from "../app/agent/answer";
 import { HOSTED } from "@/lib/hosted/flags";
 import { afterHostedReset, hostedStore } from "@/lib/hosted/session";
 import { hostedResetError, resetNote } from "../hosted/copy";
@@ -45,31 +47,6 @@ async function apiGet<T>(path: string): Promise<T> {
   if (!res.ok) throw new ApiError(res.status, json ?? { _tag: "Internal", message: res.statusText });
   return json as T;
 }
-/** A step-entry lookup never holds a step past its own seconds: the read gives up after `ms` (the caller falls back). */
-async function apiGetWithin<T>(path: string, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([apiGet<T>(path), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`timeout ${path}`)), ms); })]);
-  } finally { clearTimeout(timer); }
-}
-
-type PendingRate = { id: string; command: string | null; proposerRunId: string | null; routineRunId?: string | null };
-/**
- * The pending tax.update_rate proposal the notice run filed: by proposer run, or by the run's routine run when a child
- * run filed it. The live model files its proposals in either order (the reply first in some runs), so the step never
- * guesses by position.
- */
-async function ownRateProposal(runId: string, ms: number): Promise<{ own: string | null; any: string | null }> {
-  const [run, props] = await Promise.all([
-    apiGetWithin<{ routineRunId?: string | null }>(`/v1/agent/runs/${encodeURIComponent(runId)}`, ms).catch(() => null),
-    apiGetWithin<{ data: PendingRate[] }>("/v1/proposals?status=pending&limit=100", ms),
-  ]);
-  const rate = props.data.filter((p) => p.command === "tax.update_rate");
-  const rr = run?.routineRunId ?? null;
-  const own = rate.filter((p) => p.proposerRunId === runId || (!!rr && p.routineRunId === rr)).at(-1);
-  return { own: own?.id ?? null, any: rate[0]?.id ?? null };
-}
-
 async function apiPost<T>(path: string, body: unknown): Promise<T> {
   const res = await rawFetch(`/api${path}`, { method: "POST", headers: { accept: "application/json", "content-type": "application/json", "x-weft-principal": getPrincipal() }, body: JSON.stringify(body) });
   const text = await res.text();
@@ -78,7 +55,15 @@ async function apiPost<T>(path: string, body: unknown): Promise<T> {
   return json as T;
 }
 
-type Mode = "next" | "proxy" | "finish" | "back-to-step";
+async function apiPut<T>(path: string, body: unknown): Promise<T> {
+  const res = await rawFetch(`/api${path}`, { method: "PUT", headers: { accept: "application/json", "content-type": "application/json", "x-weft-principal": getPrincipal() }, body: JSON.stringify(body) });
+  const text = await res.text();
+  const json = text ? JSON.parse(text) : null;
+  if (!res.ok) throw new ApiError(res.status, json ?? { _tag: "Internal", message: res.statusText });
+  return json as T;
+}
+
+type Mode = "next" | "proxy" | "finish";
 interface Ui {
   stepId: string;
   ready: boolean;
@@ -95,12 +80,13 @@ interface Ui {
   nextEnabled: boolean;
   mode: Mode;
   extra: { label: string; onClick: () => void; testid?: string }[];
-  link: { href: string; label: string } | null;
   offPage: boolean;
 }
-const freshUi = (stepId: string): Ui => ({ stepId, ready: false, target: null, found: false, match: null, secondary: [], avoid: [], status: null, note: null, body: null, nextEnabled: false, mode: "next", extra: [], link: null, offPage: false });
+const freshUi = (stepId: string): Ui => ({ stepId, ready: false, target: null, found: false, match: null, secondary: [], avoid: [], status: null, note: null, body: null, nextEnabled: false, mode: "next", extra: [], offPage: false });
 
 const RUN_TERMINAL_BAD = new Set(["failed", "refused", "escalated", "expired", "cancelled"]);
+/** A sent question shows its run in the thread within a second or two; past this, the send failed. */
+const NO_RUN_MS = 8_000;
 
 function useMedia(q: string): boolean {
   const [m, setM] = useState(false);
@@ -208,6 +194,10 @@ export function TourProvider({ children }: { children: ReactNode }) {
     if (plan.principal) setPrincipal(plan.principal);
     const b = getBridge();
     if (b && plan.agentOpen !== null) b.setAgentOpen(plan.agentOpen);
+    tourAgent()?.leave();
+    tourAgent()?.stopSpeaking();
+    // The agent setting the proposal step switched on goes back to what it was.
+    if (plan.canPropose !== null) void apiPut("/v1/settings/agent", { chatCanPropose: plan.canPropose }).catch(() => undefined);
   }, []);
   const exit = useCallback(() => {
     restore();
@@ -248,11 +238,12 @@ export function TourProvider({ children }: { children: ReactNode }) {
     else dispatch({ type: "next" });
   }, [finish]);
 
-  const resolveHref = useCallback(async (index: number): Promise<string | "skip"> => {
+  /** Where a step goes: its path (with placeholders filled), the draft payroll, or "stay" (no navigation). */
+  const resolveHref = useCallback(async (index: number): Promise<string | "stay"> => {
     let i = index;
     while (i > 0 && TOUR_STEPS[i]!.route.kind === "same") i--;
     const r = TOUR_STEPS[i]!.route;
-    if (r.kind === "path") return r.path;
+    if (r.kind === "path") return fill(r.path, memo()) ?? "stay";
     if (r.kind === "draft") {
       if (!memo().draftId) {
         try {
@@ -263,42 +254,35 @@ export function TourProvider({ children }: { children: ReactNode }) {
       }
       return memo().draftId ? `/app/payroll/${memo().draftId}` : "/app/payroll";
     }
-    if (r.kind === "portal") {
-      if (!memo().personaId) {
-        try {
-          const offers = await apiGet<{ data: { status: string; personaPrincipalId?: string | null; candidateFirst: string; candidateLast: string }[] }>("/v1/offers?limit=100");
-          const rank = (st: string) => (st === "accepted" ? 0 : st === "viewed" ? 1 : st === "sent" ? 2 : 9);
-          const o = offers.data.filter((x) => x.personaPrincipalId && rank(x.status) < 9).sort((a, b) => rank(a.status) - rank(b.status))[0];
-          patchMemo({ personaId: o?.personaPrincipalId ?? null, hireName: o ? `${o.candidateFirst} ${o.candidateLast}` : null });
-        } catch { patchMemo({ personaId: null }); }
-      }
-      return memo().personaId ? `/portal?as=${encodeURIComponent(memo().personaId!)}` : "skip";
-    }
-    return "/app";
+    return "stay";
   }, [patchMemo]);
 
-  /** Per-step lookups of dynamic ids (proposal, action seq) from the API at step entry. */
-  const resolveMemo = useCallback(async (step: TourStep) => {
-    if (step.id === "inbox-proposal" || (step.id === "approve" && !memo().rateProposalId)) {
-      if (memo().approved && memo().rateProposalId) return;
-      // Step 5 resolves the notice run's own card the moment the run settles; nothing to look up again.
-      if (memo().rateProposalOwn && memo().rateProposalId) return;
-      try {
-        const runId = memo().noticeRunId;
-        const found = runId ? await ownRateProposal(runId, Math.min(3_000, step.seconds * 1000)) : null;
-        const ids = found ?? { own: null, any: (await apiGetWithin<{ data: PendingRate[] }>("/v1/proposals?status=pending&limit=100", 3_000)).data.find((p) => p.command === "tax.update_rate")?.id ?? null };
-        // Step 6 may show any pending rate card; only the one this session's notice run made counts as the tour's own.
-        const pick = ids.own ?? (step.id === "inbox-proposal" ? ids.any : null);
-        patchMemo({ rateProposalId: pick, rateProposalOwn: !!ids.own });
-      } catch { /* the step falls back to any pending card */ }
-    }
-    if (step.id === "audit" && memo().rateProposalId && !memo().rateSeq) {
-      try {
-        const p = await apiGet<{ executedActionSeq: number | null }>(`/v1/proposals/${encodeURIComponent(memo().rateProposalId!)}`);
-        patchMemo({ rateSeq: p.executedActionSeq });
-      } catch { /* no secondary mark */ }
-    }
+  /**
+   * The agent setting an ask step needs, switched on for the tour: what it was before is kept in the memo once, so
+   * the end of the tour puts it back (restorePlan). A failure leaves it as it was; the step then falls back.
+   */
+  const ensureSetting = useCallback(async (need: TourAsk["needs"]) => {
+    if (need !== "chatCanPropose") return;
+    try {
+      const cur = await apiGet<{ chatCanPropose?: boolean }>("/v1/settings/agent");
+      if (cur.chatCanPropose === true) { if (memo().canProposeBefore === undefined) patchMemo({ canProposeBefore: true }); return; }
+      if (memo().canProposeBefore === undefined) patchMemo({ canProposeBefore: false });
+      await apiPut("/v1/settings/agent", { chatCanPropose: true });
+    } catch { /* the step falls back if no proposal comes */ }
   }, [patchMemo]);
+
+  /** What the voice step reads aloud: an answer from this tour (the refusal, else the first answer), in plain words. */
+  const answerToRead = useCallback(async (): Promise<string> => {
+    for (const id of [memo().refuseRunId, memo().cursorRunId]) {
+      if (!id) continue;
+      try {
+        const run = await apiGet<{ summary?: string | null }>(`/v1/agent/runs/${encodeURIComponent(getBridge()?.resolve?.(id) ?? id)}`);
+        const plain = run.summary ? answerPlain(run.summary).trim() : "";
+        if (plain) return plain.slice(0, 400);
+      } catch { /* the next one, or the sample line */ }
+    }
+    return TOUR_COPY.voiceSample;
+  }, []);
 
   useEffect(() => {
     if (s.status !== "running") return;
@@ -314,15 +298,6 @@ export function TourProvider({ children }: { children: ReactNode }) {
     primaryRef.current = null;
     hover.current = { pointer: false, focus: false };
 
-    /**
-     * The room a `block: "start"` scroll leaves above the target: 16 px, or on a phone with the sheet docked at the
-     * top, the sheet's height and its gaps, so the target's head (what the copy names) lands below the sheet.
-     */
-    const sheetRoom = (st: TourStep): number => {
-      if (!phone || st.block !== "start" || (st.sheet ?? (st.agent ? "top" : null)) !== "top") return 16;
-      const h = document.querySelector("[data-tour-card]")?.getBoundingClientRect().height || 220;
-      return Math.round(h) + 24;
-    };
     const ring = (el: HTMLElement | null) => {
       if (!el) return;
       if (described) described.el.setAttribute("aria-describedby", described.prev ?? "");
@@ -343,34 +318,48 @@ export function TourProvider({ children }: { children: ReactNode }) {
     /** Moves on only while this step is still the current one (a sleep cut short by Back must not advance). */
     const advance = () => { if (!signal.aborted) goNext(); };
     const dwell = () => Math.max(0, step.seconds * 1000 - (Date.now() - enteredAt));
+    /** The agent did not get there: the step's own words, and Next. */
+    const fallBack = (ask: TourAsk, status: { text: string; tone: StatusTone } | null = null) => {
+      setUi({ note: ask.fallback, status, mode: "next", nextEnabled: true });
+      setAnnounce(ask.fallback);
+      primaryRef.current = advance;
+      void autoplayAfter(Math.min(2_000, dwell()), advance);
+    };
+    /** Rings what the agent produced and keeps it on screen: a reader moves on with Next, autoplay after a while. */
+    const showResult = async (el: HTMLElement, done: boolean, keep?: { key: TourAsk["memo"]; runId: string }) => {
+      // After a hand-off the turn is the chat run's: later steps ring and open that one.
+      if (keep && memo()[keep.key] !== keep.runId) patchMemo({ [keep.key]: keep.runId } as Partial<TourMemo>);
+      await scrollToView(el, "nearest", motion);
+      if (signal.aborted) return;
+      ring(el);
+      setUi({ target: el, found: true, match: "primary", nextEnabled: true, mode: "next" });
+      if (done) statusLine(TOUR_COPY.agentDone, "done", "The agent answered");
+      primaryRef.current = advance;
+      void autoplayAfter(lingerMs(index, elapsed(), dwell(), 4_000), advance);
+    };
 
     void (async () => {
       // 1. Route.
       const href = await resolveHref(index);
       if (signal.aborted) return;
-      if (href === "skip") { advance(); return; }
-      if (pathOnly(href) !== currentPathname() || (href.includes("?") && here() !== href.split("#")[0])) {
-        if (currentPathname().startsWith("/portal") && !href.startsWith("/portal")) setPrincipal(TOUR_PRINCIPAL);
+      if (href !== "stay" && (pathOnly(href) !== currentPathname() || (href.includes("?") && here() !== href.split("#")[0]))) {
         markNavigation(session(), pathOnly(href), Date.now());
         router.push(href);
-      } else if (href.includes("#") && window.location.hash !== `#${href.split("#")[1]}`) {
+      } else if (href !== "stay" && href.includes("#") && window.location.hash !== `#${href.split("#")[1]}`) {
         window.location.hash = href.split("#")[1]!;
       }
-      expected.current = pathOnly(href);
+      expected.current = href === "stay" ? currentPathname() : pathOnly(href);
       const until = Date.now() + 15_000;
       while (!signal.aborted && currentPathname() !== expected.current && Date.now() < until) await sleep(50, signal);
       if (signal.aborted) return;
       clearNavigation(session());
 
-      // 2. Shell: the agent panel for agent steps, the nav drawer below 1024 px.
+      // 2. The agent panel, as the step wants it (a phone keeps it closed unless the step is about it).
       const b = getBridge();
-      if (step.agent === true || (step.agent === "after" && b?.desktop())) b?.setAgentOpen(true);
-      else if (b && !b.desktop()) b.setAgentOpen(false);
-      if (step.nav && b && !b.laptop()) b.openNav();
+      if (step.panel === "open") b?.setAgentOpen(true);
+      else if (b && (step.panel === "closed" || !b.desktop())) b.setAgentOpen(false);
 
-      // 3. Dynamic ids, then the controls the step clicks first (a tab, a flag, a row).
-      await resolveMemo(step);
-      if (signal.aborted) return;
+      // 3. The controls the step clicks first (a file in a tree).
       for (const list of step.prepare ?? []) {
         const hit = await waitForAny(list.map((x) => fill(x, memo())).filter((x): x is string => !!x), 5_000, signal);
         if (signal.aborted) return;
@@ -383,12 +372,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
       const hit = step.target ? await waitForAny(cands, Math.max(1_000, Math.min(5_000, step.seconds * 1000 - (Date.now() - enteredAt))), signal) : null;
       if (signal.aborted) return;
       if (hit) {
-        // Card height (about 220 px) plus its gap and padding, so it fits between the pane's top and the ring. The ring
-        // and the card wait for the scroll to settle, so they are never drawn a frame behind a smooth scroll.
-        await (step.cardAbove ? scrollWithRoomAbove(hit.el, 268, motion) : scrollToView(hit.el, step.block ?? "center", motion, "nearest", sheetRoom(step)));
-        // A column the copy names, inside a table that scrolls sideways on a phone (the rate's notice source).
-        const inner = step.reveal ? hit.el.querySelector<HTMLElement>(step.reveal) : null;
-        if (inner) await scrollToView(inner, "nearest", motion, "nearest");
+        await scrollToView(hit.el, step.block ?? "center", motion, "nearest", 16);
         if (signal.aborted) return;
         ring(hit.el);
       }
@@ -398,13 +382,10 @@ export function TourProvider({ children }: { children: ReactNode }) {
         if (!f) continue;
         try { const el = document.querySelector(f); if (el && el !== hit?.el) secondary.push(el); } catch { /* bad selector */ }
       }
-      const avoid = (step.avoid ?? []).map((sel) => fill(sel, memo())).filter((x): x is string => !!x);
+      const avoid = [...(step.avoid ?? []).map((sel) => fill(sel, memo())).filter((x): x is string => !!x), ...(step.ask?.via === "cursor" ? ['[data-tour~="assist-card"]'] : [])];
       const missing = !!step.target && !hit;
-      const body = step.id === "rate-live" && !memo().approved ? TOUR_COPY.rateNotApproved : null;
-      setUi({ ready: true, target: hit?.el ?? null, found: !!hit || step.target === null, match: hit ? (hit.selector === cands[0] ? "primary" : "fallback") : null, secondary, avoid, note: missing ? TOUR_COPY.missing : null, body, nextEnabled: true, mode: step.action === "finish" ? "finish" : "next" });
+      setUi({ ready: true, target: hit?.el ?? null, found: !!hit || step.target === null, match: hit ? (hit.selector === cands[0] ? "primary" : "fallback") : null, secondary, avoid, note: missing ? TOUR_COPY.missing : null, nextEnabled: true, mode: step.action === "finish" ? "finish" : "next" });
       setAnnounce(`Step ${index + 1} of ${TOUR_STEPS.length}: ${step.title}`);
-      // The card focuses its title (tour-card.tsx), except on steps that open an app popover or drawer: moving focus
-      // out of the flag popover would close it (Radix dismisses on focus outside); the live region still announces.
 
       // 5. The step's action.
       if (step.action === "finish") {
@@ -420,256 +401,172 @@ export function TourProvider({ children }: { children: ReactNode }) {
       }
       primaryRef.current = advance;
 
-      if (step.id === "audit" && memo().rateSeq && !memo().undoneSeq) {
-        const seq = memo().rateSeq!;
-        const undoEl = document.querySelector<HTMLElement>(`[data-tour~="audit-undo"][data-seq="${seq}"]`);
-        if (undoEl) {
-          setUi({
-            extra: [{
-              label: "Try Undo", onClick: () => {
-                activate(undoEl);
-                patchMemo({ undoneSeq: seq });
-                setUi({ extra: [] });
-                void waitForAny([`[data-tour~="audit-row"][data-reverses="${seq}"]`], 8_000, signal).then(async (row) => {
-                  if (!row || signal.aborted) return;
-                  await scrollToView(row.el, "center", motion);
-                  if (signal.aborted) return;
-                  ring(row.el);
-                  setUi({ target: row.el, found: true, secondary: [], avoid: [] });
-                });
-              },
-            }],
-          });
-        }
+      if (step.readAloud) {
+        // Read aloud on an answer from this tour, through voice out; never the microphone. Pressed again, it stops.
+        let reading = false;
+        const button = (): { label: string; onClick: () => void; testid: string } => ({
+          label: reading ? TOUR_COPY.stopReading : TOUR_COPY.readAloud, testid: "tour-read-aloud",
+          onClick: () => {
+            const seam = tourAgent();
+            if (!seam) { setUi({ note: TOUR_COPY.noVoice }); return; }
+            if (reading) { seam.stopSpeaking(); reading = false; setUi({ extra: [button()] }); return; }
+            reading = true;
+            setUi({ extra: [button()], note: null });
+            void answerToRead().then((text) => (signal.aborted ? false : seam.readAloud(text))).then((ok) => {
+              if (signal.aborted) return;
+              reading = false;
+              setUi({ extra: [button()], ...(ok ? {} : { note: TOUR_COPY.noVoice }) });
+            });
+          },
+        });
+        setUi({ extra: [button()] });
       }
 
-      if (step.action === "next" || missing && step.action !== "wait-run") {
-        if (missing && step.action !== "next") setUi({ mode: "next", nextEnabled: true });
+      if (step.action === "next" || missing || !step.ask) {
         void autoplayAfter(dwell(), advance);
         return;
       }
 
-      if (step.action === "click") {
-        const once = step.id === "deliver-notice" ? memo().delivered : memo().approved;
-        if (once) {
-          setUi({ note: step.id === "deliver-notice" ? TOUR_COPY.alreadyDelivered : TOUR_COPY.alreadyDecided, mode: "next", nextEnabled: true });
-          void autoplayAfter(dwell(), advance);
-          return;
-        }
-        const el = hit!.el;
-        let clickedAt = 0;
-        el.addEventListener("click", () => { if (!clickedAt) { clickedAt = Date.now(); statusLine(TOUR_COPY.agentWorking, "working"); } }, { capture: true, signal });
-        const proxy = () => { if (!clickedAt) activate(el); };
-        // Autoplay approves only the proposal this session's own notice run made; anything else waits for a person.
-        const autoOk = step.id !== "approve" || autoApproveAllowed(memo());
-        let waitNoted = false;
-        primaryRef.current = proxy;
-        setUi({ mode: "proxy", nextEnabled: false });
-        const hard = budgetHardMs(index, elapsed());
-        const before = new Set(getBridge()?.runIds() ?? []);
-        const readyAt = Date.now();
-        let lastPoll = 0;
-        while (!signal.aborted) {
-          await sleep(150, signal);
-          if (signal.aborted) return;
-          if (!clickedAt && autoplayRef.current && !paused() && Date.now() - readyAt >= 1500) {
-            if (autoOk) proxy();
-            else if (!waitNoted) { waitNoted = true; setUi({ note: TOUR_COPY.approveYourself }); }
-          }
-          if (step.id === "deliver-notice") {
-            const fresh = (getBridge()?.runIds() ?? []).find((id) => !before.has(id));
-            if (fresh) { patchMemo({ noticeRunId: fresh, delivered: true }); advance(); return; }
-            if (clickedAt && Date.now() - clickedAt > hard) { patchMemo({ delivered: true, noticeRunId: null }); advance(); return; }
-          } else if (Date.now() - lastPoll > (clickedAt ? 400 : 1000)) {
-            lastPoll = Date.now();
-            const pid = memo().rateProposalId;
-            const errEl = el.closest('[data-tour~="inbox-card"]')?.querySelector('[role="alert"]:not([data-testid="inbox-tainted-banner"])');
-            try {
-              const p = await apiGet<{ status: string; executedActionSeq: number | null }>(`/v1/proposals/${encodeURIComponent(pid ?? "")}`);
-              if (p.status === "executed") {
-                patchMemo({ approved: true, rateSeq: p.executedActionSeq });
-                statusLine(TOUR_COPY.agentDone, "done", "Approved and executed");
-                await sleep(600, signal);
-                advance();
-                return;
-              }
-              if (p.status !== "pending" && p.status !== "approved") {
-                setUi({ note: errEl?.textContent?.trim() || `The approval did not go through: ${p.status}.`, status: null, mode: "next", nextEnabled: true });
-                patchMemo({ approveError: p.status });
-                void autoplayAfter(2_000, advance);
-                return;
-              }
-            } catch { /* keep polling until the hard timeout */ }
-            if (!clickedAt) continue;
-            if (errEl?.textContent?.trim()) {
-              setUi({ note: errEl.textContent.trim(), status: null, mode: "next", nextEnabled: true });
-              void autoplayAfter(2_000, advance);
-              return;
-            }
-            if (Date.now() - clickedAt > hard) {
-              setUi({ note: "The approval is taking longer than usual. Nothing else changes, so carry on.", status: null, mode: "next", nextEnabled: true });
-              void autoplayAfter(0, advance);
-              return;
-            }
-          }
-        }
-        return;
-      }
-
-      if (step.action === "wait-run") {
-        const runId = memo().noticeRunId;
-        if (!runId) {
-          setUi({ note: TOUR_COPY.noticeStopped, nextEnabled: true });
-          void autoplayAfter(dwell(), advance);
-          return;
-        }
-        setUi({ nextEnabled: false });
-        statusLine(TOUR_COPY.agentWorking, "working");
-        const soft = budgetSoftMs(index, elapsed());
-        const hard = budgetHardMs(index, elapsed());
-        const t0 = Date.now();
-        let apiStatus: string | null = null;
-        let lastApi = 0;
-        let softShown = false;
-        while (!signal.aborted) {
-          await sleep(200, signal);
-          if (signal.aborted) return;
-          const dom = document.querySelector<HTMLElement>(`[data-tour~="agent-run"][data-run-id="${runId}"]`)?.dataset.status ?? null;
-          if (Date.now() - lastApi > 1000) {
-            lastApi = Date.now();
-            void apiGet<{ status: string }>(`/v1/agent/runs/${encodeURIComponent(runId)}`).then((r) => { apiStatus = r.status; }, () => undefined);
-          }
-          const st = dom && dom !== "starting" && dom !== "queued" && dom !== "running" ? dom : apiStatus;
-          if (st === "waiting" || st === "held" || st === "done") {
-            // The run's own rate card, read now, so step 6 rings it at once instead of searching the Inbox for it.
-            if (step.id === "agent-run") void ownRateProposal(runId, 4_000).then((ids) => { if (ids.own && !memo().approved) patchMemo({ rateProposalId: ids.own, rateProposalOwn: true }); }, () => undefined);
-            if (st === "done") statusLine(TOUR_COPY.agentDone, "done", "The agent finished");
-            else statusLine(TOUR_COPY.agentWaiting, "waiting", "The agent finished and is waiting for your approval");
-            // The finished run stays on screen: a reader moves on with Next, autoplay after the step's own seconds.
-            const first = document.querySelector<HTMLElement>(`[data-tour~="agent-run"][data-run-id="${runId}"] [data-tour~="agent-tool-lines"]`);
-            if (first) void scrollToView(first, phone ? "start" : "center", motion);
-            setUi({ nextEnabled: true, mode: "next" });
-            primaryRef.current = advance;
-            void autoplayAfter(lingerMs(index, elapsed(), dwell(), 4_000), advance);
-            return;
-          }
-          if (st && RUN_TERMINAL_BAD.has(st)) {
-            setUi({ note: TOUR_COPY.noticeStopped, status: { text: st, tone: "error" }, nextEnabled: true });
-            setAnnounce(TOUR_COPY.noticeStopped);
-            void autoplayAfter(2_000, advance);
-            return;
-          }
-          const waited = Date.now() - t0;
-          if (!softShown && waited >= soft) { softShown = true; statusLine(TOUR_COPY.stillWorking, "working"); setUi({ nextEnabled: true }); }
-          if (waited >= hard) {
-            setUi({ note: TOUR_COPY.noticeSlow, status: { text: TOUR_COPY.stillWorking, tone: "muted" }, nextEnabled: true });
-            setAnnounce(TOUR_COPY.noticeSlow);
-            void autoplayAfter(0, advance);
-            return;
-          }
-        }
-        return;
-      }
-
-      if (step.action === "ask") {
-        const stored = memo().chartRunId;
-        // A panel question is an assist run that may hand off: its turn is then the chat run it handed to.
-        const prev = stored ? getBridge()?.resolve?.(stored) ?? stored : null;
-        if (prev) {
-          const chart = document.querySelector<HTMLElement>(`[data-run-id="${prev}"] [data-tour~="agent-chart"]`);
-          if (chart) { await scrollToView(chart, "center", motion); if (signal.aborted) return; ring(chart); setUi({ target: chart }); }
-          setUi({ mode: "next", nextEnabled: true });
-          void autoplayAfter(dwell(), advance);
-          return;
-        }
-        const box = hit!.el;
-        const field = (box.matches("textarea") ? box : box.querySelector("textarea")) as HTMLTextAreaElement | null;
-        const before = new Set(getBridge()?.runIds() ?? []);
-        if (field) await typeInto(field, TOUR_CHART_PROMPT, signal);
+      // An ask step. Back over one shows what came of it and never asks again.
+      const ask = step.ask;
+      if (askedAlready(step, memo())) {
+        const runId = memo()[ask.memo] ?? null;
+        const tracked = runId ? getBridge()?.resolve?.(runId) ?? runId : null;
+        const shown = ask.done === "card" ? null : await waitForAny(resultSelectors(ask, tracked), 3_000, signal);
         if (signal.aborted) return;
-        let sentAt = 0;
-        // One send per step: once Send is clicked the composer empties, and a later tick must not type or send again.
-        let clickedAt = 0;
-        let typing = false;
-        const send = () => {
-          if (sentAt || typing) return;
-          if (clickedAt) {
-            // A click that never reached the agent leaves the prompt in the composer; only then try once more.
-            if (Date.now() - clickedAt < 4_000 || !field || field.value.trim() !== TOUR_CHART_PROMPT) return;
-          }
-          const btn = document.querySelector<HTMLElement>('[data-tour~="agent-send"]');
-          if (field && !field.value.trim()) {
-            if (clickedAt) return;
-            typing = true;
-            void typeInto(field, TOUR_CHART_PROMPT, signal).finally(() => { typing = false; });
-            return;
-          }
-          if (btn) { clickedAt = Date.now(); activate(btn); }
-        };
-        primaryRef.current = send;
-        setUi({ mode: "proxy", nextEnabled: false });
-        const readyAt = Date.now();
-        let soft = budgetSoftMs(index, elapsed());
-        let hard = budgetHardMs(index, elapsed());
-        let runId: string | null = null;
-        let softShown = false;
-        while (!signal.aborted) {
-          await sleep(150, signal);
+        if (shown) await showResult(shown.el, false);
+        else { setUi({ note: TOUR_COPY.asked }); void autoplayAfter(dwell(), advance); }
+        return;
+      }
+      if (ask.needs) await ensureSetting(ask.needs);
+      if (signal.aborted) return;
+
+      // Where the question is typed: the cursor's composer, opened in agent mode on the target, or the panel's.
+      let field: HTMLTextAreaElement | null = null;
+      if (ask.via === "cursor") {
+        const seam = tourAgent();
+        if (seam) {
+          const r = hit!.el.getBoundingClientRect();
+          seam.openAt({ x: Math.round(r.left + Math.min(180, r.width / 2)), y: Math.round(r.top + Math.min(20, r.height / 2)) });
+          field = (await waitForAny(['[data-tour~="assist-input"]'], 3_000, signal))?.el as HTMLTextAreaElement | null;
           if (signal.aborted) return;
-          if (!sentAt && autoplayRef.current && !paused() && Date.now() - readyAt >= 1500) send();
-          if (!runId) {
-            const fresh = (getBridge()?.runIds() ?? []).find((id) => !before.has(id));
-            if (fresh) {
-              runId = fresh;
-              sentAt = Date.now();
-              soft = budgetSoftMs(index, elapsed());
-              hard = budgetHardMs(index, elapsed());
-              patchMemo({ chartRunId: fresh, asked: true });
-              setUi({ mode: "next", nextEnabled: false });
-              primaryRef.current = advance;
-              statusLine(TOUR_COPY.agentWorking, "working");
-            }
-            continue;
-          }
-          // After a handoff the assist run's place in the thread is the chat run's: the chart is in that run's feed.
-          const tracked = getBridge()?.resolve?.(runId) ?? runId;
-          const chart = document.querySelector<HTMLElement>(`[data-run-id="${tracked}"] [data-tour~="agent-chart"]`);
-          if (chart) {
-            await scrollToView(chart, "center", motion);
-            if (signal.aborted) return;
-            ring(chart);
-            setUi({ target: chart, found: true, nextEnabled: true, mode: "next" });
-            statusLine(TOUR_COPY.agentDone, "done", "The chart is ready");
-            primaryRef.current = advance;
-            void autoplayAfter(lingerMs(index, elapsed(), dwell(), 5_000), advance);
-            return;
-          }
-          const feed = document.querySelector<HTMLElement>(`[data-tour~="agent-run"][data-run-id="${tracked}"]`);
-          // An assist run that handed off is done without a chart of its own: the chat run it handed to draws it.
-          const status = feed?.dataset.terminalReason === "HANDED_OFF" ? "running" : feed?.dataset.status;
-          const waited = Date.now() - sentAt;
-          if (!softShown && waited >= soft) { softShown = true; statusLine(TOUR_COPY.stillWorking, "working"); setUi({ nextEnabled: true }); }
-          if (waited >= hard || (status && RUN_TERMINAL_BAD.has(status)) || (status === "done" && waited > 2500)) {
-            setUi({ note: TOUR_COPY.chartSlow, link: { href: "/app/reports", label: "Open Reports" }, status: null, nextEnabled: true });
-            setAnnounce(TOUR_COPY.chartSlow);
-            void autoplayAfter(0, advance);
-            return;
-          }
         }
+      } else {
+        const box = hit!.el;
+        field = (box.matches("textarea") ? box : box.querySelector("textarea")) as HTMLTextAreaElement | null;
+      }
+      if (!field) { fallBack(ask); return; }
+      const sendSel = ask.via === "cursor" ? '[data-tour~="assist-send"]' : '[data-tour~="agent-send"]';
+      const before = new Set(getBridge()?.runIds() ?? []);
+      await typeInto(field, ask.prompt, signal);
+      if (signal.aborted) return;
+      // One send per step: once Send is pressed the composer empties, and a later tick must not type or send again.
+      let clickedAt = 0;
+      let typing = false;
+      const box = field;
+      const send = () => {
+        if (typing || (clickedAt && (Date.now() - clickedAt < 4_000 || !box.isConnected || box.value.trim() !== ask.prompt))) return;
+        if (!box.isConnected) return;
+        if (!box.value.trim()) {
+          typing = true;
+          void typeInto(box, ask.prompt, signal).finally(() => { typing = false; });
+          return;
+        }
+        const btn = findFirst([sendSel])?.el;
+        if (btn) { clickedAt = Date.now(); activate(btn); }
+      };
+      primaryRef.current = send;
+      setUi({ mode: "proxy", nextEnabled: false });
+      const readyAt = Date.now();
+      let soft = budgetSoftMs(index, elapsed());
+      let hard = budgetHardMs(index, elapsed());
+      let runId: string | null = null;
+      let sentAt = 0;
+      let softShown = false;
+      /** When the turn was first seen settled without the result the step waits for (a chart or a card may land a moment later). */
+      let settledAt = 0;
+      /** When a hand-off step's answer was first seen on the card at the cursor instead of in the panel. */
+      let cardAt = 0;
+      /** When the composer went before the tour pressed Send (the person sent, or closed it). */
+      let goneAt = 0;
+      while (!signal.aborted) {
+        await sleep(150, signal);
+        if (signal.aborted) return;
+        if (!runId) {
+          if (!clickedAt && autoplayRef.current && !paused() && Date.now() - readyAt >= 1_500) send();
+          const fresh = (getBridge()?.runIds() ?? []).find((id) => !before.has(id));
+          if (fresh) {
+            runId = fresh;
+            sentAt = Date.now();
+            soft = budgetSoftMs(index, elapsed());
+            hard = budgetHardMs(index, elapsed());
+            patchMemo({ [ask.memo]: fresh, asked: [...(memo().asked ?? []), step.id] } as Partial<TourMemo>);
+            setUi({ mode: "next", nextEnabled: false });
+            primaryRef.current = advance;
+            statusLine(TOUR_COPY.agentWorking, "working");
+          } else if (!clickedAt && !box.isConnected) {
+            // The composer went without the tour's Send: the person sent it themselves (its run shows in a moment),
+            // or closed it before asking (Escape at the cursor), and then the step is a plain card.
+            if (!goneAt) { goneAt = Date.now(); setUi({ mode: "next", nextEnabled: true }); primaryRef.current = advance; }
+            else if (Date.now() - goneAt > NO_RUN_MS) { void autoplayAfter(dwell(), advance); return; }
+          } else if (clickedAt && Date.now() - clickedAt > Math.min(hard, NO_RUN_MS)) {
+            // The question was sent and no run came of it (the request failed): say so now, not at the hard timeout.
+            fallBack(ask);
+            return;
+          }
+          continue;
+        }
+        const waited = Date.now() - sentAt;
+        // After a hand-off the assist run's place in the thread is the chat run's: the answer is in that run's turn.
+        const tracked = getBridge()?.resolve?.(runId) ?? runId;
+        const card = document.querySelector<HTMLElement>('[data-tour~="assist-card"]');
+        const view = card?.dataset.view ?? null;
+        const turn = document.querySelector<HTMLElement>(`[data-tour~="agent-run"][data-run-id="${tracked}"]`);
+        const turnStatus = turn?.dataset.terminalReason === "HANDED_OFF" ? "running" : turn?.dataset.status ?? null;
+        const result = findFirst(resultSelectors(ask, tracked));
+        const keepRun = { key: ask.memo, runId: tracked };
+        if (ask.done === "card") {
+          if (result) { await showResult(result.el, true, keepRun); return; }
+          if (view === "failed" || view === "error" || view === "stopped") { fallBack(ask, { text: TOUR_COPY.stillWorking, tone: "muted" }); return; }
+        } else if (ask.done === "panel") {
+          const open = getBridge()?.agentOpen() ?? false;
+          const [chartSel, turnSel] = resultSelectors(ask, tracked);
+          // A short answer that stayed at the cursor: the panel opens on its turn, where every turn is kept.
+          if (!open && view === "answer") {
+            if (!cardAt) cardAt = Date.now();
+            else if (Date.now() - cardAt > 1_500) getBridge()?.setAgentOpen(true);
+          }
+          const chart = open ? findFirst([chartSel!]) : null;
+          if (chart) { await showResult(chart.el, true, keepRun); return; }
+          const done = open && (turnStatus === "done" || turnStatus === "waiting") ? findFirst([turnSel!]) : null;
+          // A turn settled with no chart (a chart can land a moment after the turn says it is done).
+          if (done) {
+            if (!settledAt) settledAt = Date.now();
+            else if (Date.now() - settledAt > 2_500) { await showResult(done.el, true, keepRun); return; }
+          }
+          if (turnStatus && RUN_TERMINAL_BAD.has(turnStatus)) { fallBack(ask, { text: TOUR_COPY.stillWorking, tone: "muted" }); return; }
+        } else if (ask.done === "proposal") {
+          if (result) { await showResult(result.el, true, keepRun); return; }
+          if (turnStatus === "done" || turnStatus === "waiting") {
+            if (!settledAt) settledAt = Date.now();
+            else if (Date.now() - settledAt > 2_500) { fallBack(ask); return; }
+          }
+          if (turnStatus && RUN_TERMINAL_BAD.has(turnStatus)) { fallBack(ask); return; }
+        } else {
+          if (result && (turnStatus === "done" || turnStatus === "waiting")) { await showResult(result.el, true, keepRun); return; }
+          if (turnStatus && RUN_TERMINAL_BAD.has(turnStatus)) { fallBack(ask); return; }
+        }
+        if (!softShown && waited >= soft) { softShown = true; statusLine(TOUR_COPY.stillWorking, "working"); setUi({ nextEnabled: true }); }
+        if (waited >= hard) { fallBack(ask, { text: TOUR_COPY.stillWorking, tone: "muted" }); return; }
       }
     })();
 
     return () => {
       ctrl.abort();
       if (described) { if (described.prev) described.el.setAttribute("aria-describedby", described.prev); else described.el.removeAttribute("aria-describedby"); }
-      if (step.dock === "side") {
-        // Close the popover or drawer the step opened, so it never lingers into the next step (or over the agent sheet).
-        // A trigger still open after the outside press is toggled on the next task: clicking it inside React's commit
-        // phase would make Radix flush synchronously.
-        closeAppLayers();
-        window.setTimeout(() => document.querySelectorAll<HTMLElement>('[data-tour~="payroll-flag"][aria-expanded="true"]').forEach((el) => activate(el)), 0);
-      }
-      if (step.nav) { const b = getBridge(); if (b && !b.laptop()) b.closeNav(); }
+      // The cursor's agent mode is the step's own: it ends with the step, and a voice step's reading stops.
+      if (step.ask?.via === "cursor") tourAgent()?.leave();
+      if (step.readAloud) tourAgent()?.stopSpeaking();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.status, s.stepId, nonce]);
@@ -708,18 +605,18 @@ export function TourProvider({ children }: { children: ReactNode }) {
   const index = Math.max(0, stepIndex(s.stepId));
   const step = TOUR_STEPS[index]!;
   const lowerHalf = (() => { try { const r = ui.target?.getBoundingClientRect(); return !!r && r.top + r.height / 2 > window.innerHeight / 2; } catch { return false; } })();
-  const sheet: CardView["sheet"] = phone && step.target !== null ? (step.sheet ?? (step.agent || lowerHalf ? "top" : "bottom")) : null;
+  const sheet: CardView["sheet"] = phone && step.target !== null ? (step.panel === "open" || lowerHalf ? "top" : "bottom") : null;
   const primaryLabel = ui.offPage ? "Back to step" : ui.mode === "finish" ? "Finish" : ui.mode === "proxy" ? (step.proxyLabel ?? "Next") : "Next";
   const view: CardView = {
     step, index, ready: ui.ready && ui.stepId === step.id, found: ui.found && !ui.offPage, match: ui.offPage ? null : ui.match, target: ui.offPage ? null : ui.target,
-    body: ui.offPage ? "Go back to where the tour was, or exit." : ui.body ?? stepBody(step, s.memo),
+    body: ui.offPage ? "Go back to where the tour was, or exit." : ui.body ?? step.body,
     status: ui.offPage ? null : ui.status, note: ui.offPage ? null : ui.note,
     nextEnabled: ui.offPage || ui.nextEnabled || ui.mode !== "next",
     primary: {
       label: primaryLabel, kbd: primaryLabel === "Next",
       onClick: () => { if (ui.offPage) setNonce((n) => n + 1); else if (ui.mode === "finish") finish(); else primaryRef.current?.(); },
     },
-    secondary: ui.offPage ? [] : ui.extra, link: ui.offPage ? null : ui.link, offPage: ui.offPage, sheet, avoid: ui.avoid, marks: ui.secondary,
+    secondary: ui.offPage ? [] : ui.extra, link: null, offPage: ui.offPage, sheet, avoid: ui.avoid, marks: ui.secondary,
   };
 
   return (
@@ -730,7 +627,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
           {ui.ready && !ui.offPage && step.target !== null ? <TourRing target={ui.target} found={ui.found} secondary={ui.secondary} /> : null}
           <TourCard
             v={view}
-            h={{ onBack: () => dispatch({ type: "back" }), onExit: exit, onToggleAutoplay: () => dispatch({ type: "autoplay", on: !s.autoplay }), onHover: (kind, v) => { hover.current = { ...hover.current, [kind]: v }; }, titleRef, bodyId, titleId, autoplay: s.autoplay, desktop: desktopKeys, focusTitle: step.dock !== "side" }}
+            h={{ onBack: () => dispatch({ type: "back" }), onExit: exit, onToggleAutoplay: () => dispatch({ type: "autoplay", on: !s.autoplay }), onHover: (kind, v) => { hover.current = { ...hover.current, [kind]: v }; }, titleRef, bodyId, titleId, autoplay: s.autoplay, desktop: desktopKeys, focusTitle: true }}
           />
         </>
       ) : null}

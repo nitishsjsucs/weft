@@ -2,7 +2,7 @@
 // object, so vitest drives it with fakes. tour-provider.tsx wires it to the router, the API and the shell bridge.
 //
 // idle > preflight > (reset dialog) > running{step, phase} > done. A reload mid-tour comes back as "resume".
-import { TOUR_STEPS, TOUR_STATE_KEY, TOUR_SEEN_KEY, stepIndex, type TourMemo } from "./steps";
+import { TOUR_BONUS_WORKER, TOUR_STEPS, TOUR_STATE_KEY, TOUR_SEEN_KEY, stepIndex, type TourMemo } from "./steps";
 
 export type TourPhase = "navigating" | "locating" | "ready" | "acting" | "waiting";
 export type TourStatus = "idle" | "preflight" | "reset" | "resume" | "running" | "done";
@@ -96,7 +96,8 @@ export function reduce(s: TourState, e: TourEvent): TourState {
     case "autoplay":
       return { ...s, autoplay: e.on };
     case "replay":
-      return { ...s, status: "preflight", stepId: firstId, memo: {}, startedAt: e.at, phase: "navigating" };
+      // The agent setting the tour switched on is still on: what it was before stays known, so the end restores it.
+      return { ...s, status: "preflight", stepId: firstId, memo: s.memo.canProposeBefore === undefined ? {} : { canProposeBefore: s.memo.canProposeBefore }, startedAt: e.at, phase: "navigating" };
     case "exit":
       return { ...IDLE, prevPrincipal: s.prevPrincipal, prevAgentOpen: s.prevAgentOpen };
   }
@@ -167,42 +168,43 @@ export const SEED_NOW = "2026-10-26T15:30:00.000Z";
 export interface PreflightFacts {
   seedProfile: string | null | undefined;
   clockNow: string | null | undefined;
-  noticeForms: string[];
-  pendingCommands: (string | null)[];
+  /** Pending proposals: their command and arguments. */
+  pending: { command: string | null; args: unknown }[];
 }
 
 /** Reasons the world does not suit the tour; empty means start straight away. */
 export function preflightReasons(f: PreflightFacts): string[] {
   const out: string[] = [];
   if (f.seedProfile !== "rich") out.push("This workspace has the smaller base data set, not the fuller one the tour uses.");
-  if (f.noticeForms.some((x) => /DE ?2088/i.test(x))) out.push("The DE 2088 notice was already delivered.");
   if (f.clockNow && Date.parse(f.clockNow) !== Date.parse(SEED_NOW)) out.push("The clock has moved since the data was seeded.");
-  if (f.pendingCommands.includes("tax.update_rate")) out.push("A rate change is already waiting in the Inbox.");
+  if (f.pending.some((p) => p.command === "payroll.propose_off_cycle" && JSON.stringify(p.args ?? null).includes(TOUR_BONUS_WORKER))) out.push("A bonus for Elise Navarro from an earlier tour is already waiting in the Inbox.");
   return out;
 }
 
 /** Reads the preflight facts through a fetcher that returns parsed JSON or throws. */
 export async function readPreflight(get: (path: string) => Promise<unknown>): Promise<PreflightFacts> {
   const safe = async <T>(p: string, fb: T): Promise<T> => { try { return ((await get(p)) as T) ?? fb; } catch { return fb; } };
-  const [health, clock, notices, props] = await Promise.all([
+  const [health, clock, props] = await Promise.all([
     safe<{ seedProfile?: string | null }>("/v1/health", {}),
     safe<{ now?: string }>("/v1/sim/clock", {}),
-    safe<{ data?: { formCode?: string }[] }>("/v1/notices?limit=100", {}),
-    safe<{ data?: { command?: string | null }[] }>("/v1/proposals?status=pending&limit=100", {}),
+    safe<{ data?: { command?: string | null; args?: unknown }[] }>("/v1/proposals?status=pending&limit=100", {}),
   ]);
   return {
     seedProfile: health.seedProfile ?? null,
     clockNow: clock.now ?? null,
-    noticeForms: (notices.data ?? []).map((n) => n.formCode ?? ""),
-    pendingCommands: (props.data ?? []).map((p) => p.command ?? null),
+    pending: (props.data ?? []).map((p) => ({ command: p.command ?? null, args: p.args ?? null })),
   };
 }
 
 // ---- exit and reset helpers (pure, so the unit tests cover them) --------------------------------------------
 
-/** What exit or finish puts back: the principal and agent panel the person had before the tour (null: leave it). */
-export function restorePlan(s: Pick<TourState, "prevPrincipal" | "prevAgentOpen">, currentPrincipal: string): { principal: string | null; agentOpen: boolean | null } {
-  return { principal: s.prevPrincipal && s.prevPrincipal !== currentPrincipal ? s.prevPrincipal : null, agentOpen: s.prevAgentOpen };
+/**
+ * What exit or finish puts back: the principal and agent panel the person had before the tour, and the agent setting
+ * chatCanPropose when the tour switched it on (null: leave it).
+ */
+export function restorePlan(s: Pick<TourState, "prevPrincipal" | "prevAgentOpen" | "memo">, currentPrincipal: string): { principal: string | null; agentOpen: boolean | null; canPropose: boolean | null } {
+  const before = s.memo.canProposeBefore;
+  return { principal: s.prevPrincipal && s.prevPrincipal !== currentPrincipal ? s.prevPrincipal : null, agentOpen: s.prevAgentOpen, canPropose: before === undefined || before === true ? null : before };
 }
 
 /** The reset dialog's error line for a failed POST /v1/sim/reset. */
