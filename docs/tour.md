@@ -123,6 +123,9 @@ step's start, when each question was answered, and every note and status line a 
 | Run | World | Total | Notes |
 |---|---|---|---|
 | tour-complete, scripted, reading each card for its seconds | rich (AI tour, 2026-10-28) | 139 s | all 15 steps on their own targets; answers in 0.5 to 1.0 s after Send |
+| tour-autoplay, scripted | rich (AI tour, 2026-10-28) | 140 s | 15 steps, the four questions answered, no fallback |
+| tour-autoplay, live gpt-5.6-luna, pass 1 | rich (AI tour, 2026-10-28) | 144 s | answers 6.9 s (cursor), 9.0 s (hand-off and chart), 11.9 s (bonus proposal), 4.5 s (refusal) after each step started; no fallback; $0.0092 |
+| tour-autoplay, live gpt-5.6-luna, pass 2 | rich (AI tour, 2026-10-28) | 144 s | answers 6.0 s, 9.0 s, 12.4 s, 4.4 s; every step on its own target but Platform (no MCP card off the hosted build); $0.0077 |
 
 ## Screenshots
 

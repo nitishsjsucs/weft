@@ -610,7 +610,8 @@ export function TourProvider({ children }: { children: ReactNode }) {
   const view: CardView = {
     step, index, ready: ui.ready && ui.stepId === step.id, found: ui.found && !ui.offPage, match: ui.offPage ? null : ui.match, target: ui.offPage ? null : ui.target,
     body: ui.offPage ? "Go back to where the tour was, or exit." : ui.body ?? step.body,
-    status: ui.offPage ? null : ui.status, note: ui.offPage ? null : ui.note,
+    // A step that just started never shows the last one's status or note, even for the frame before its own reset.
+    status: ui.offPage || ui.stepId !== step.id ? null : ui.status, note: ui.offPage || ui.stepId !== step.id ? null : ui.note,
     nextEnabled: ui.offPage || ui.nextEnabled || ui.mode !== "next",
     primary: {
       label: primaryLabel, kbd: primaryLabel === "Next",

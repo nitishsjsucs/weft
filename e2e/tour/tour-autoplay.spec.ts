@@ -30,12 +30,16 @@ test("autoplay finishes the tour by itself within 180 s", async ({ page, weft, w
   const doneAt: Record<string, number> = {};
   // Notes (a missing target, a fallback) and status lines ("Still working" past a soft timeout) per step.
   const notes: Record<string, string[]> = {};
+  /** Which selector each step's card matched: its own target, a fallback, or none. */
+  const match: Record<string, string> = {};
   const poll = setInterval(() => {
     void readyCard(page).evaluate((el) => ({
       step: el.getAttribute("data-step"),
+      match: el.getAttribute("data-target-found") === "true" ? el.getAttribute("data-target-match") || "primary" : "missing",
       lines: [...el.querySelectorAll("[data-tour-note], [data-tour-status]")].map((n) => `${n.hasAttribute("data-tour-note") ? "note" : `status:${n.getAttribute("data-tour-status")}`} ${(n.textContent ?? "").trim()}`),
-    }), undefined, { timeout: 200 }).then(({ step: s, lines }) => {
+    }), undefined, { timeout: 200 }).then(({ step: s, match: m, lines }) => {
       if (!s) return;
+      match[s] = m;
       if (seen[seen.length - 1] !== s) { seen.push(s); at[s] = Date.now() - t0; }
       for (const l of lines) {
         if (!(notes[s] ??= []).includes(l)) notes[s]!.push(l);
@@ -52,6 +56,7 @@ test("autoplay finishes the tour by itself within 180 s", async ({ page, weft, w
   console.log(`autoplay step starts (ms): ${JSON.stringify(at)}`);
   console.log(`autoplay answers (ms after the step started): ${JSON.stringify(doneAt)}`);
   console.log(`autoplay notes and status lines: ${JSON.stringify(notes)}`);
+  console.log(`autoplay targets: ${JSON.stringify(match)}`);
   console.log(`autoplay total ${total} ms over ${seen.length} steps on the ${world.profile} world, ${after.provider.model} live=${after.provider.live}, live spend $${usd.toFixed(4)}`);
   await info.attach("autoplay.json", { body: JSON.stringify({ total, seen, at, doneAt, notes, usd, model: after.provider.model }, null, 2), contentType: "application/json" });
   expect(total).toBeLessThanOrEqual(180_000);
