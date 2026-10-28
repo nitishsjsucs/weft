@@ -1,178 +1,176 @@
 // Rich profile, part 3: the January to August pay history. The base seed says Larkspur ran payroll on a
-// previous provider until Aug 31 and imports the year-to-date totals into ytd_ledger (source "import"). This layer
-// shows that history as sixteen processed, imported runs whose paychecks add up exactly to each worker's imported
-// totals, code by code, so the Payroll list and the Reports charts have January to August.
+// previous provider until Aug 31 and imports the year-to-date totals into ytd_ledger (source "import"), computed with
+// the payroll engine period by period (payroll.writeOpeningYtd; ./turnover.ts for the 2026 leavers). This layer shows
+// that history as the processed, imported runs those totals came from: each paycheck is the engine's own result for
+// its period, from the same inputs, so a paycheck matches the pay rate, a partial first or last period is prorated,
+// each plan's employee and employer share is what compute.ts's benefitAmounts gives, and the paychecks add up to each
+// worker's imported totals exactly, code by code.
 //
 // It never writes ytd_ledger: the engine reads year-to-date from the ledger alone, so a recomputed draft (after a
-// rate change in the tour) gets the same numbers as on the base seed. Wage-base codes (FUTA, SUI, ETT) fill the
-// earliest periods first, as they did in the real year; the rest split evenly over the periods a worker was on payroll.
+// rate change in the tour) gets the same numbers as on the base seed.
 import { and, asc, eq, isNull } from "drizzle-orm";
-import { benefitEnrollments, benefitPlans, complianceItems, expenses, payRates, paychecks, payrollRuns, workers, ytdLedger, type DbTx } from "@weft/db";
-import { newId, payroll } from "@weft/core";
+import { complianceItems, expenses, paychecks, payrollRuns, workers, ytdLedger, type DbTx } from "@weft/db";
+import { complianceRules, expenses as expenseRules, newId, payroll } from "@weft/core";
 
 const CO = "cmp_larkspur";
-const usd = (amount: number) => ({ amount, currency: "USD", display: `${amount < 0 ? "-" : ""}$${(Math.abs(amount) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` });
+const SCHEDULE = "ps_us_semimonthly";
+type W = typeof workers.$inferSelect;
+type Check = payroll.ComputedPaycheck;
 
-/** Wage code each tax line is computed on. */
-function wageCodeFor(jur: string, code: string): string {
-  if (jur === "US") return ({ fit: "fit_wages", ss: "ss_wages", medicare: "medicare_wages", futa: "futa_wages" } as Record<string, string>)[code] ?? "gross";
-  if (code === "pit") return `state_pit_wages:${jur}`;
-  if (code === "ett") return "sui_wages:CA";
-  return `${code}_wages:${jur}`;
+/** The last day the previous provider paid. */
+export const IMPORT_THROUGH = "2026-08-31";
+/** The imported semi-monthly periods with their regular run dates. */
+export const importPeriods = () => payroll.semimonthlyPeriodsThrough(2026, IMPORT_THROUGH).map((p) => payroll.semimonthlyRunDates(p.periodEnd));
+const onPayroll = (w: Pick<W, "startDate" | "endDate">, p: { periodStart: string; periodEnd: string }) => w.startDate <= p.periodEnd && (w.endDate === null || w.endDate >= p.periodStart);
+const businessDayOnOrAfter = (d: string) => { let x = d; while (!payroll.isBusinessDay(x)) x = payroll.addDays(x, 1); return x; };
+/** The end (the 15th or the month end) of the semi-monthly period that holds `d`. */
+const periodEndOf = (d: string) => (Number(d.slice(8)) <= 15 ? `${d.slice(0, 7)}-15` : `${d.slice(0, 7)}-${payroll.lastDayOfMonth(Number(d.slice(0, 4)), Number(d.slice(5, 7)))}`);
+
+/**
+ * When a leaver's final wages are paid. California pays them on the last day (Labor Code 201 and 202), which is what
+ * offboarding.final_pay does: a dismissal run on the last day, or the next business day. New York and Texas allow the
+ * next regular payday, so there the final period rides the regular run.
+ */
+export function finalPay(w: Pick<W, "workState" | "endDate">): { payday: string; dismissal: boolean } | null {
+  if (!w.endDate) return null;
+  const regular = payroll.semimonthlyRunDates(periodEndOf(w.endDate)).payday;
+  return w.workState === "CA" && regular > w.endDate ? { payday: businessDayOnOrAfter(w.endDate), dismissal: true } : { payday: regular, dismissal: false };
 }
-const CAPPED = (code: string) => code.startsWith("futa_wages") || code.startsWith("sui_wages") || /^tax:[A-Z]+:(futa|sui|ett):/.test(code);
 
-/** Splits `total` over n periods: evenly (remainder on the last), or front-loaded up to each period's cap. */
-function split(total: number, n: number, caps?: number[]): number[] {
-  if (!caps) {
-    const base = Math.trunc(total / n);
-    return Array.from({ length: n }, (_, i) => (i === n - 1 ? total - base * (n - 1) : base));
+export interface ImportedCheck { index: number; spec: payroll.PeriodSpec; dismissal: boolean; cp: Check }
+
+/**
+ * The imported paychecks of `ws`, period by period, as the engine computes them from the world as it stood at the
+ * import: an enrollment ended since (Owen Mercer's, the leavers') still covers the periods inside its dates, no Weft
+ * time off or reimbursement applies, and a late claim the previous provider paid as taxable wages is a
+ * taxable_reimbursement earning on the paycheck it rode (the first imported run whose approval deadline is on or after
+ * the decision). The base seed's writeOpeningYtd and ./turnover.ts's leaver import sum exactly these results.
+ */
+export async function importedChecks(tx: DbTx, ws: readonly W[]): Promise<Map<string, ImportedCheck[]>> {
+  const periods = importPeriods();
+  const world = await payroll.loadWorld(tx, CO, ws.map((w) => w.id));
+  for (const [wid, rows] of world.enrollments) world.enrollments.set(wid, rows.map((e) => (e.status === "terminated" ? { ...e, status: "active" } : e)));
+  const specs = new Map<string, Omit<ImportedCheck, "cp">[]>();
+  for (const w of ws) {
+    const fin = finalPay(w);
+    specs.set(w.id, periods.flatMap((p, index) => {
+      if (!onPayroll(w, p)) return [];
+      const last = fin?.dismissal === true && w.endDate! <= p.periodEnd;
+      return [{ index, dismissal: last, spec: { companyId: CO, payScheduleId: SCHEDULE, periodStart: p.periodStart, periodEnd: p.periodEnd, payday: last ? fin.payday : p.payday } }];
+    }));
   }
-  let left = total;
-  return caps.map((c, i) => { const v = i === n - 1 ? left : Math.min(left, c); left -= v; return v; });
-}
-/** A tax spread in proportion to its wages per period, remainder on the last period that has wages. */
-function proportional(total: number, wages: number[]): number[] {
-  const sum = wages.reduce((a, b) => a + b, 0);
-  if (sum === 0) return split(total, wages.length);
-  const out = wages.map((w) => Math.round((total * w) / sum));
-  const last = wages.map((w, i) => (w > 0 ? i : -1)).filter((i) => i >= 0).at(-1) ?? wages.length - 1;
-  out[last]! += total - out.reduce((a, b) => a + b, 0);
+  const late = (await tx.select().from(expenses).where(and(eq(expenses.companyId, CO), eq(expenses.status, "paid"), eq(expenses.decisionReasonCode, "taxable_late"), isNull(expenses.payrollRunId))))
+    .sort((a, b) => (a.id < b.id ? -1 : 1));
+  const scheduled: expenseRules.ScheduledExpense[] = [];
+  for (const e of late) {
+    const i = e.decidedAt ? periods.findIndex((p) => p.approvalDeadline >= e.decidedAt!) : -1;
+    const s = specs.get(e.workerId)?.find((x) => x.index === i)?.spec;
+    if (s) scheduled.push({ id: e.id, workerId: e.workerId, category: e.category as expenseRules.ScheduledExpense["category"], amountCents: e.amountCents, taxable: true, run: { payScheduleId: s.payScheduleId, periodStart: s.periodStart, periodEnd: s.periodEnd, payday: s.payday } });
+  }
+  world.w3 = { expenses: { scheduled }, timeOff: { approved: [] } };
+  const out = new Map<string, ImportedCheck[]>();
+  for (const w of ws) {
+    const ytd: Record<string, number> = {};
+    out.set(w.id, specs.get(w.id)!.map((s) => {
+      const cp = payroll.computeWorkerPaycheck(w, s.spec, world, { ...ytd }, { defaultHoursX100: payroll.IMPORT_DEFAULT_HOURS_X100 });
+      for (const [k, v] of Object.entries(cp.calc.ytdDeltas)) ytd[k] = (ytd[k] ?? 0) + v;
+      return { ...s, cp };
+    }));
+  }
   return out;
 }
 
+/** Each imported check's year-to-date deltas, summed per code. */
+export function importTotals(list: readonly ImportedCheck[]): Record<string, number> {
+  const ytd: Record<string, number> = {};
+  for (const c of list) for (const [k, v] of Object.entries(c.cp.calc.ytdDeltas)) ytd[k] = (ytd[k] ?? 0) + v;
+  return ytd;
+}
+
+/** IRS Publication 15: a deposit due on a Saturday, Sunday or legal holiday is on time on the next business day. These
+ * are the 2026 legal holidays in the District of Columbia, where the rule reads them. */
+const LEGAL_HOLIDAYS_2026 = new Set(["2026-01-01", "2026-01-19", "2026-02-16", "2026-04-16", "2026-05-25", "2026-06-19", "2026-07-03", "2026-09-07", "2026-10-12", "2026-11-11", "2026-11-26", "2026-12-25"]);
+const depositDay = (d: string) => payroll.isBusinessDay(d) && !LEGAL_HOLIDAYS_2026.has(d);
+const nextDepositDay = (d: string) => { let x = d; while (!depositDay(x)) x = payroll.addDays(x, 1); return x; };
+const prevDepositDay = (d: string) => { let x = payroll.addDays(d, -1); while (!depositDay(x)) x = payroll.addDays(x, -1); return x; };
+
 export async function seedImportedPayHistory(tx: DbTx, bump: (t: string, n?: number) => void): Promise<void> {
-  const periods = payroll.semimonthlyPeriodsThrough(2026, "2026-08-31").map((p) => payroll.semimonthlyRunDates(p.periodEnd));
-  const ws = new Map((await tx.select().from(workers).orderBy(asc(workers.id))).map((w) => [w.id, w]));
-  const hourly = new Set((await tx.select().from(payRates)).filter((r) => r.kind === "hourly").map((r) => r.workerId));
-  const rows = await tx.select().from(ytdLedger).where(eq(ytdLedger.source, "import"));
-  const byWorker = new Map<string, Map<string, number>>();
+  const periods = importPeriods();
+  const rows = await tx.select().from(ytdLedger).where(and(eq(ytdLedger.source, "import"), eq(ytdLedger.year, 2026)));
+  const want = new Map<string, Map<string, number>>();
   for (const r of rows) {
-    if (r.year !== 2026) continue;
-    const m = byWorker.get(r.workerId) ?? new Map<string, number>();
+    const m = want.get(r.workerId) ?? new Map<string, number>();
     m.set(r.code, (m.get(r.code) ?? 0) + r.amountCents);
-    byWorker.set(r.workerId, m);
+    want.set(r.workerId, m);
   }
-  // Per worker, per period: the paycheck numbers.
-  type Line = { gross: number; codes: Map<string, number> };
-  const lines = new Map<string, Line[]>();   // worker -> one entry per period index (undefined when not on payroll)
-  const onPayroll = new Map<string, number[]>();
-  for (const [wid, codes] of byWorker) {
-    const w = ws.get(wid);
-    if (!w) continue;
-    const idx = periods.map((p, i) => (w.startDate <= p.periodEnd && (w.endDate === null || w.endDate >= p.periodStart) ? i : -1)).filter((i) => i >= 0);
-    if (!idx.length) continue;
-    onPayroll.set(wid, idx);
-    const n = idx.length;
-    const grossSplit = split(codes.get("gross") ?? 0, n);
-    const per: Line[] = idx.map((_, k) => ({ gross: grossSplit[k]!, codes: new Map([["gross", grossSplit[k]!]]) }));
-    // Wage codes first (capped ones front-loaded against each period's gross), then the taxes on them.
-    for (const [code, total] of codes) {
-      if (code === "gross" || code.startsWith("tax:")) continue;
-      const s = CAPPED(code) ? split(total, n, grossSplit) : split(total, n);
-      s.forEach((v, k) => per[k]!.codes.set(code, v));
+  const ws = (await tx.select().from(workers).orderBy(asc(workers.id))).filter((w) => want.has(w.id));
+  const checks = await importedChecks(tx, ws);
+  // The ledger was written from these same engine results; anything else is a seed bug, not a rounding difference.
+  for (const w of ws) {
+    const got = importTotals(checks.get(w.id) ?? []);
+    const ledger = want.get(w.id)!;
+    for (const code of new Set([...ledger.keys(), ...Object.keys(got)])) {
+      if ((ledger.get(code) ?? 0) !== (got[code] ?? 0)) throw new Error(`rich seed: ${w.id}'s imported paychecks do not add up to its year-to-date import (${code}: ledger ${ledger.get(code) ?? 0}, paychecks ${got[code] ?? 0})`);
     }
-    for (const [code, total] of codes) {
-      if (!code.startsWith("tax:")) continue;
-      const [, jur, tcode] = code.split(":") as [string, string, string];
-      const wc = wageCodeFor(jur, tcode);
-      const s = proportional(total, per.map((p) => p.codes.get(wc) ?? 0));
-      s.forEach((v, k) => per[k]!.codes.set(code, v));
-    }
-    lines.set(wid, per);
   }
   // Paid expense claims ride the first imported run whose approval deadline is on or after the decision, on the
   // claimant's paycheck: outside gross and net, inside the bank entry and the totals. A claim past the 60-day window
-  // was paid as taxable wages, so it is an earning line carved out of the imported gross (the gross still equals the
-  // ledger). Claims decided after the last imported deadline stay with the runs Weft made.
+  // was paid as taxable wages, an earning line the engine already put on that paycheck. Claims decided after the last
+  // imported deadline stay with the runs Weft made.
   const paid = (await tx.select().from(expenses).where(and(eq(expenses.companyId, CO), eq(expenses.status, "paid"), isNull(expenses.payrollRunId)))).sort((a, b) => (a.id < b.id ? -1 : 1));
-  const claims = new Map<string, { id: string; category: string; amountCents: number; taxable: boolean }[]>();   // `${period}:${worker}`
+  const claims = new Map<string, typeof paid>();   // `${period}:${worker}`
   for (const e of paid) {
-    const decided = e.decidedAt;   // both are UTC instants
-    const i = decided ? periods.findIndex((p) => p.approvalDeadline >= decided) : -1;
-    if (i < 0 || !onPayroll.get(e.workerId)?.includes(i)) continue;
-    const key = `${i}:${e.workerId}`;
-    claims.set(key, [...(claims.get(key) ?? []), { id: e.id, category: e.category, amountCents: e.amountCents, taxable: e.decisionReasonCode === "taxable_late" }]);
+    const i = e.decidedAt ? periods.findIndex((p) => p.approvalDeadline >= e.decidedAt!) : -1;
+    if (i < 0 || !checks.get(e.workerId)?.some((c) => c.index === i)) continue;
+    claims.set(`${i}:${e.workerId}`, [...(claims.get(`${i}:${e.workerId}`) ?? []), e]);
   }
-  // Benefits on each imported paycheck, from the enrollments active in that period, as the engine reads them: the
-  // employer share per plan from the plan's match (so cost reports carry employer benefits from January), and the
-  // employee share split so the plan lines add up to the imported pretax deductions exactly.
-  const plans = new Map((await tx.select().from(benefitPlans)).map((p) => [p.id, p]));
-  const enrollments = (await tx.select().from(benefitEnrollments)).sort((a, b) => (a.id < b.id ? -1 : 1));
-  const benefitsFor = (wid: string, p: { periodStart: string; periodEnd: string }, gross: number, s125: number, k401: number) => {
-    // An enrollment ended since (Owen Mercer's, through October) still covered the periods inside its dates.
-    const mine = enrollments.filter((e) => e.workerId === wid && (e.status === "active" || e.status === "terminated") && e.effectiveFrom <= p.periodEnd && (e.effectiveTo === null || e.effectiveTo >= p.periodStart));
-    const lines = mine.flatMap((e) => { const plan = plans.get(e.planId); return plan ? [{ plan, b: payroll.benefitAmounts(plan, e, gross) }] : []; });
-    const health = lines.filter((x) => x.plan.type !== "401k");
-    const weights = health.map((x) => x.b.employeeCents);
-    const shares = proportional(s125, weights.length ? weights : []);
-    return lines.map((x) => {
-      const employeeCents = x.plan.type === "401k" ? k401 : (shares[health.indexOf(x)] ?? 0);
-      return { planId: x.b.planId, employeeCents, employerCents: x.b.employerCents };
-    });
-  };
-  // Runs, newest last so ids sort by period; the paychecks and the run totals.
-  for (const [i, p] of periods.entries()) {
-    const id = `pay_${p.periodEnd.replaceAll("-", "_")}`;
-    const checks: (typeof paychecks.$inferInsert)[] = [];
-    let gross = 0, net = 0, workerTaxes = 0, employerTaxes = 0, pretax = 0, reimb = 0, erBenefits = 0;
-    const linked: string[] = [];
-    for (const [wid, idx] of onPayroll) {
-      const k = idx.indexOf(i);
-      if (k < 0) continue;
-      const line = lines.get(wid)![k]!;
-      const w = ws.get(wid)!;
-      const c = (code: string) => line.codes.get(code) ?? 0;
-      const k401 = c("k401_deferral");
-      const s125 = Math.max(0, line.gross - c("fit_wages") - k401);
-      const taxes = [...line.codes.entries()].filter(([code]) => code.startsWith("tax:")).map(([code, amount]) => {
-        const [, jur, tcode, payer] = code.split(":") as [string, string, string, string];
-        return { code: tcode, jurisdiction: jur, payer, taxable_wages_cents: c(wageCodeFor(jur, tcode)), rate: null, amount_cents: amount };
-      });
-      const ee = taxes.filter((t) => t.payer === "employee").reduce((a, t) => a + t.amount_cents, 0);
-      const erTax = taxes.filter((t) => t.payer === "employer").reduce((a, t) => a + t.amount_cents, 0);
-      const deductions = [...(s125 ? [{ code: "section125_medical", pretax: true, amountCents: s125 }] : []), ...(k401 ? [{ code: "401k_traditional", pretax: true, amountCents: k401 }] : [])];
-      const netCents = line.gross - ee - s125 - k401;
-      const mine = claims.get(`${i}:${wid}`) ?? [];
-      const plain = mine.filter((x) => !x.taxable);
-      const taxable = mine.filter((x) => x.taxable && x.amountCents < line.gross).reduce((a, x) => a + x.amountCents, 0);
-      const reimbursementsCents = plain.reduce((a, x) => a + x.amountCents, 0);
-      const earnings = [{ type: hourly.has(w.id) ? "hourly" : "salary", amountCents: line.gross - taxable, hoursX100: null }, ...(taxable ? [{ type: "taxable_reimbursement", amountCents: taxable, hoursX100: null }] : [])];
-      linked.push(...mine.filter((x) => !x.taxable || x.amountCents < line.gross).map((x) => x.id));
-      const benefits = benefitsFor(wid, p, line.gross, s125, k401);
-      // A pretax amount with no enrollment line behind it (none expected) stays a deduction only.
-      const er = benefits.reduce((a, b) => a + b.employerCents, 0);
-      checks.push({
-        id: await newId(tx, "pyc_"), payrollRunId: id, workerId: wid, status: "processed", reviewGroup: "ready", hoursX100: null, grossCents: line.gross, netCents,
-        reimbursementsCents, reimbursementsJson: JSON.stringify(plain.map((x) => ({ expenseId: x.id, category: x.category, amountCents: x.amountCents }))), earningsJson: JSON.stringify(earnings),
-        deductionsJson: JSON.stringify(deductions), benefitsJson: JSON.stringify(benefits), taxesJson: JSON.stringify(taxes), flagsJson: "[]",
-        explanation: "Imported from the previous provider: totals per tax code match the year-to-date import.", explanationSource: "template",
-      });
-      gross += line.gross; net += netCents; workerTaxes += ee; employerTaxes += erTax; pretax += s125 + k401; reimb += reimbursementsCents; erBenefits += er;
+  // Runs in payday order, so ids sort by period: the regular run of each period, and a California leaver's final pay
+  // on its own dismissal run on the last day.
+  type Slot = { id: string; subtype: "regular" | "dismissal"; spec: payroll.PeriodSpec; createdAt: string; approvalDeadline: string; settleAt: string; items: { w: W; c: ImportedCheck }[] };
+  const slots: Slot[] = periods.map((p) => ({ id: `pay_${p.periodEnd.replaceAll("-", "_")}`, subtype: "regular", spec: { companyId: CO, payScheduleId: SCHEDULE, periodStart: p.periodStart, periodEnd: p.periodEnd, payday: p.payday },
+    createdAt: payroll.ptToUtc(p.periodStart, 9), approvalDeadline: p.approvalDeadline, settleAt: p.settleAt, items: [] }));
+  for (const w of ws) {
+    for (const c of checks.get(w.id) ?? []) {
+      if (!c.dismissal) { slots[c.index]!.items.push({ w, c }); continue; }
+      slots.push({ id: "", subtype: "dismissal", spec: c.spec, createdAt: payroll.ptToUtc(payroll.businessDaysBefore(c.spec.payday, 1), 15), approvalDeadline: payroll.ptToUtc(c.spec.payday, 5),
+        settleAt: payroll.ptToUtc(c.spec.payday, 6), items: [{ w, c }] });
     }
-    if (!checks.length) continue;
-    const total = gross + reimb + employerTaxes + erBenefits;
-    await tx.insert(payrollRuns).values({
-      id, companyId: CO, payScheduleId: "ps_us_semimonthly", type: "us", subtype: "regular", status: "processed", periodStart: p.periodStart, periodEnd: p.periodEnd, payday: p.payday,
-      approvalDeadline: p.approvalDeadline, fundingMethod: "ach",
-      totalsJson: JSON.stringify({ cashRequirement: usd(total), grossPay: usd(gross), netPay: usd(net), reimbursements: usd(reimb), workerTaxes: usd(workerTaxes), employerTaxes: usd(employerTaxes),
-        preTaxDeductions: usd(pretax), postTaxDeductions: usd(0), workerBenefitContributions: usd(pretax), employerBenefitContributions: usd(erBenefits), transactionFees: usd(0), totalCost: usd(total) }),
-      anomalySummaryJson: JSON.stringify({ needsReview: 0, ready: checks.length, blocked: 0, excluded: 0, runFlags: [] }), subjectHash: null, taxDataVersion: "imported",
-      previousRunId: null, excludedWorkerIdsJson: "[]", approvedBy: null, approvedAt: null, bankBatchId: null, settleAt: p.settleAt, processedAt: p.settleAt,
-      createdAt: payroll.ptToUtc(p.periodStart, 9), updatedAt: p.settleAt,
-    });
-    await tx.insert(paychecks).values(checks);
-    for (const eid of linked) await tx.update(expenses).set({ payrollRunId: id }).where(eq(expenses.id, eid));
-    bump("payroll_runs"); bump("paychecks", checks.length);
   }
-  // Monthly federal deposits for January to August, made on time.
+  slots.sort((a, b) => (a.spec.payday < b.spec.payday ? -1 : a.spec.payday > b.spec.payday ? 1 : a.subtype < b.subtype ? 1 : -1));
+  for (const s of slots) {
+    if (!s.items.length) continue;
+    // A dismissal run's id is the one offboarding.final_pay gives it: pay_<payday>_final_<n>.
+    if (s.subtype === "dismissal") s.id = `pay_${s.spec.payday.replaceAll("-", "_")}_final_${(await newId(tx, "pay_")).slice(4)}`;
+    await tx.insert(payrollRuns).values({
+      id: s.id, companyId: CO, payScheduleId: SCHEDULE, type: "us", subtype: s.subtype, status: "processed", periodStart: s.spec.periodStart, periodEnd: s.spec.periodEnd, payday: s.spec.payday,
+      approvalDeadline: s.approvalDeadline, fundingMethod: "ach", taxDataVersion: "imported", previousRunId: null, excludedWorkerIdsJson: "[]", approvedBy: null, approvedAt: null, bankBatchId: null,
+      settleAt: s.settleAt, processedAt: s.settleAt, createdAt: s.createdAt, updatedAt: s.settleAt,
+    });
+    for (const { w, c } of s.items) {
+      const cp = c.cp;
+      const mine = claims.get(`${c.index}:${w.id}`) ?? [];
+      const plain = mine.filter((e) => e.decisionReasonCode !== "taxable_late");
+      const id = await newId(tx, "pyc_");
+      await tx.insert(paychecks).values({
+        id, payrollRunId: s.id, workerId: w.id, status: "processed", reviewGroup: "ready", hoursX100: cp.hoursX100, grossCents: cp.calc.gross_cents, netCents: cp.calc.net_cents,
+        reimbursementsCents: plain.reduce((a, e) => a + e.amountCents, 0), reimbursementsJson: JSON.stringify(plain.map((e) => ({ expenseId: e.id, category: e.category, amountCents: e.amountCents }))),
+        earningsJson: JSON.stringify(cp.earnings), deductionsJson: JSON.stringify(cp.deductions), benefitsJson: JSON.stringify(cp.benefits), taxesJson: JSON.stringify(cp.calc.taxes),
+        flagsJson: "[]", explanation: "Imported from the previous provider: totals per tax code match the year-to-date import.", explanationSource: "template",
+      });
+      for (const e of mine) await tx.update(expenses).set({ payrollRunId: s.id, paycheckId: id }).where(eq(expenses.id, e.id));
+    }
+    await payroll.writeRunSummary(tx, { now: s.settleAt }, s.id, []);
+    bump("payroll_runs"); bump("paychecks", s.items.length);
+  }
+  // Monthly federal deposits for January to August, made on time: due the 15th of the next month, or the next business
+  // day after a weekend or legal holiday, and deposited the business day before.
   const [tmpl] = await tx.select().from(complianceItems).where(eq(complianceItems.subjectRef, "txa_0001:2026-09"));
   for (let m = 1; m <= 8; m++) {
     const period = `2026-${String(m).padStart(2, "0")}`;
-    const due = `2026-${String(m + 1).padStart(2, "0")}-15`;
+    const due = nextDepositDay(complianceRules.monthlyDepositDueOn(period));
     await tx.insert(complianceItems).values({ id: await newId(tx, "cal_"), companyId: CO, kind: "deposit", title: `Federal tax deposit for ${period} (monthly schedule)`, jurisdiction: tmpl?.jurisdiction ?? "US",
       agency: tmpl?.agency ?? "irs", form: tmpl?.form ?? null, period, dueOn: due, status: "done", subjectRef: `txa_0001:${period}`, ownerPrincipalId: tmpl?.ownerPrincipalId ?? null,
-      createdAt: payroll.ptToUtc(`${period}-01`, 9), doneAt: payroll.ptToUtc(payroll.businessDaysBefore(due, 1), 6) }).onConflictDoNothing();
+      createdAt: payroll.ptToUtc(`${period}-01`, 9), doneAt: payroll.ptToUtc(prevDepositDay(due), 6) }).onConflictDoNothing();
     bump("compliance_items");
   }
 }

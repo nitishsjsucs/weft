@@ -2,33 +2,38 @@
 // has data (WEFT_SEED_PROFILE=rich, the default for `pnpm dev`). Tests, `pnpm e2e`, `pnpm demo` and the eval worlds
 // keep the base profile, so their digests and golden numbers never see this layer.
 //
-// Rules: it adds rows and never changes what a planted row says (the four pay runs, Ruth's coverage conflict, the 8
-// expenses in review, the DE 2088 flow, Noor's offer, the open October reconciliation), except the few a year of
-// history would contradict (docs/tracks/rich-seed.md: the offboarded leavers, the opening time-off balances, Lucy
-// Harrow's past day off and the 2027 open enrollment elections). It also completes the records its own story implies:
-// Noor's offer gets its send records, base rows get dates before the history around them, and the base world's one
-// action takes its place in the time-ordered log, its references moving with it. Ids come from the same id counters
-// the app uses, timestamps are fixed sim-clock instants before the seed time, every domain is *.example, and nothing
-// here calls a model. The agent's runs are real: the showcase runs (./showcase.ts), recorded once on the live model by
-// `pnpm seed:record-showcase`, are replayed as the last step, on exactly the world this layer builds before them.
-import { and, asc, eq, sql } from "drizzle-orm";
+// Rules: it adds rows and never changes what a planted row says (the three processed pay runs, Ruth's coverage
+// conflict, the 8 expenses in review, the DE 2088 flow, Noor's offer, the open October reconciliation), except the few
+// a year of history would contradict (docs/tracks/rich-seed.md: the offboarded leavers, the opening time-off balances,
+// Lucy Harrow's past day off and the 2027 open enrollment elections). It also completes the records its own story
+// implies: Noor's offer gets its send records, base rows get dates before the history around them, and the base
+// world's one action takes its place in the time-ordered log, its references moving with it. Where its history changes
+// what the engine owes a planted row, it runs the engine's own code as of the moment that history happened: Owen
+// Mercer's final pay is offboarding.final_pay, the claims approved before the Oct 30 draft and the leave approved
+// inside it reach the draft as expenses.schedule and time_off.decide put them there (settleOpenDraft), and filed
+// returns are prepared with tax.prepare_filing. Ids come from the same id counters the app uses, timestamps are fixed
+// sim-clock instants before the seed time, every domain is *.example, and nothing here calls a model. The agent's runs
+// are real: the showcase runs (./showcase.ts), recorded once on the live model by `pnpm seed:record-showcase`, are
+// replayed as the last step, on exactly the world this layer builds before them.
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { PREBUILT } from "@weft/routines";
 import {
-  actions, approvalAudit, benefitEnrollments, complianceItems, contractorPayments, documents, employerTaxRates, enrollmentWindows, expensePolicies, filings, handoffCases,
+  actions, approvalAudit, benefitEnrollments, complianceItems, contractorPayments, documents, employerTaxRates, enrollmentWindows, expensePolicies, expenses, filings, handoffCases,
   itAccounts, lifeEvents as lifeEventRows, notices, offboardingCases, offboardingSteps, onboardingTasks, openEnrollment, paychecks, payRates, payrollRuns, principals, proposals,
   routines, simAgencyMail, simChatMessages, simIdpAccounts, simRailTransfers, simRegistrations, taxAccounts, taxProfiles, timeOffAssignments, timeOffLedger, timeOffPolicies,
   timeOffRequests, trainingAssignments, trainingCourses, workers, withWriteLock, type DbTx,
 } from "@weft/db";
 import {
-  canonicalJson, commands, directCtx, directDeps, eligibleForOpenEnrollment, lifeEvents, newId, offboarding, OPEN_ENROLLMENT_DEADLINE, payroll, routeRequest, runDirect, SEED_TIME, sha256Hex,
+  canonicalJson, commands, complianceRules, directCtx, directDeps, eligibleForOpenEnrollment, expenses as expenseRules, lifeEvents, newId, offboarding, OPEN_ENROLLMENT_DEADLINE, payroll,
+  routeRequest, runDirect, SEED_TIME, sha256Hex,
 } from "@weft/core";
 import { EXPENSE_RATES, type ExecContext, type Preview, type SimClock, type Simulators } from "@weft/contracts";
-import { createSimulators } from "@weft/sim";
+import { createSimulators, renderScenarioAt } from "@weft/sim";
 import type { SeedContext } from "../context";
 import { seedReconciliation, seedRichMotion, stoppedAt, type MotionApi } from "./motion";
 import { seedBlobMode } from "../blobs";
 import { seedImportedPayHistory } from "./pay-history";
-import { enrollLeaver, seedTurnover, terminateLeaverEnrollments } from "./turnover";
+import { enrollLeaver, finalPayDetail, seedTurnover, terminateLeaverEnrollments } from "./turnover";
 import { SEED_CHAT } from "../it";
 import { IMPORT_DATE, TIME_OFF_REQUESTS } from "../w3-timeoff";
 import { applyShowcaseFiles, applyShowcaseMemory, applyShowcaseRows, readShowcaseFixture } from "./showcase";
@@ -36,6 +41,11 @@ import { applyShowcaseFiles, applyShowcaseMemory, applyShowcaseRows, readShowcas
 const CO = "cmp_larkspur";
 const GENESIS = "0".repeat(64);
 const AGENT = "agt_weft";
+const THEO = { id: "usr_theo", kind: "human", role: "payroll_admin" } as const;
+const SYSTEM = { id: "svc_events", kind: "service", role: null } as const;
+/** Action keys whose seq a row records once flushActions has numbered the chain. */
+const NY_RATE_ACTION = "ny_sui_rate_2026";
+const OWEN_FINAL_PAY_ACTION = "owen_final_pay";
 type W = typeof workers.$inferSelect;
 
 /** Deterministic pseudo random numbers (no faker draw, so the base seed's faker sequence is untouched). */
@@ -64,8 +74,9 @@ interface PendingAction {
   reversible?: "yes" | "no" | "na"; reverse?: unknown; reverses?: string; key?: string;
 }
 
-/** One row of the action log as the layer wrote it; `planted` is the seq a row already on the log had before. */
-export interface FlushedAction { seq: number; hash: string; ts: string; command: string; summary: string; planted: number | null }
+/** One row of the action log as the layer wrote it; `planted` is the seq a row already on the log had before, `key`
+ * the key a pending action was logged under. */
+export interface FlushedAction { seq: number; hash: string; ts: string; command: string; summary: string; planted: number | null; key?: string }
 
 /** The columns that hold the seq of the action that wrote their row. */
 const SEQ_COLUMNS: readonly [string, string][] = [
@@ -157,13 +168,32 @@ class Layer {
   readonly audits: { proposalId: string; principalId: string; attempt: string; outcome: string; ts: string }[] = [];
 
   action(a: PendingAction) { this.pending.push(a); }
+  /** Rows that record an action's seq (by the action's key), written once flushActions has numbered the chain. */
+  readonly linkSeq: { key: string; write: (tx: DbTx, seq: number) => Promise<unknown> }[] = [];
+
+  /** Runs a write command's own run() at `at` as `who`, in this transaction and without the executor, so the rows it
+   * writes are the engine's (the caller logs the action; flushActions gives it its seq). */
+  async exec<T>(command: string, args: Record<string, unknown>, at: string, who: ExecContext["principal"]): Promise<{ data: T; summary: string }> {
+    if (!this.sims || !this.clock) throw new Error(`rich seed: no simulators for ${command}`);
+    const ctx = directCtx(this.clock, { principal: who, onBehalfOf: null, surface: who.kind === "human" ? "human_ui" : "system", agentKind: null, now: at });
+    const out = await runDirect(command, args, ctx, directDeps(this.tx, this.clock, this.sims));
+    return { data: out.data as T, summary: out.summary };
+  }
+
+  /** The bank settles a submitted run's batch at `at` and the run is marked processed, as payroll.mark_processed does. */
+  async settle(runId: string, at: string): Promise<void> {
+    if (!this.sims) throw new Error("rich seed: no simulators to settle a run");
+    await this.sims.bank.tick(at);
+    await payroll.markProcessed(this.tx, { now: at }, { runId });
+  }
 
   /**
    * Writes the action log in time order: the rows already on it (the base world's) and every pending action, sorted by
    * timestamp with a planted row first on a tie, numbered from #1 and hash-chained again, so the log reads forward in
    * time and still verifies. A planted row keeps its action and result ids and its contents, and every reference to its
    * seq (the columns that record the action that wrote a row, and a paycheck flag's evidence) moves with it. Then links
-   * executed proposals. Returns the rows in order; `planted` marks the ones that were on the log before.
+   * executed proposals, and writes each linkSeq row with the seq its keyed action ended up with. Returns the rows in
+   * order; `planted` marks the ones that were on the log before.
    */
   async flushActions(): Promise<FlushedAction[]> {
     const { tx } = this;
@@ -213,9 +243,10 @@ class Layer {
       if (a.key) byKey.set(a.key, seq);
       if (a.proposalId) await tx.update(proposals).set({ executedActionSeq: seq }).where(eq(proposals.id, a.proposalId));
       prev = hash;
-      out.push({ seq, hash, ts: a.ts, command: a.command, summary: a.summary, planted: null });
+      out.push({ seq, hash, ts: a.ts, command: a.command, summary: a.summary, planted: null, ...(a.key ? { key: a.key } : {}) });
     }
     this.bump("actions", out.filter((x) => x.planted === null).length);
+    for (const l of this.linkSeq) { const at = byKey.get(l.key); if (at !== undefined) await l.write(tx, at); }
     // The approval audit chain, in decision order.
     const [ah] = (await tx.select({ seq: approvalAudit.seq, hash: approvalAudit.hash }).from(approvalAudit).orderBy(asc(approvalAudit.seq))).slice(-1);
     let aseq = ah?.seq ?? 0;
@@ -256,18 +287,29 @@ async function seedHistory(L: Layer): Promise<void> {
     L.action({ ts: at, actorKind: "human", actorId: "usr_theo", command: "payroll.submit_run", args: { run_id: run.id }, summary: `Submitted ${run.id}: ${included} paychecks, ${money(bank)} to the bank`, reversible: "no" });
     L.action({ ts: run.processedAt ?? pt(run.payday, 6), actorKind: "system", actorId: "svc_events", command: "payroll.mark_processed", args: { run_id: run.id }, summary: `Processed ${run.id}: paychecks settled`, reversible: "no" });
   }
-  // The NY DOL 2026 rate notice (the notice row is planted and already resolved): Vic applied the new rate on Feb 14,
-  // as tax.update_rate records it, reversible through tax.revert_rate.
+  // The NY DOL 2026 rate notice (the notice row is planted and already resolved): Vic applied the new rate when the
+  // notice was resolved, as tax.update_rate records it, reversible through tax.revert_rate. The 3.80% row it replaced
+  // is kept, superseded by that action (both rows name its seq once flushActions has numbered the chain).
   {
     const [ny] = await L.tx.select().from(taxAccounts).where(eq(taxAccounts.agency, "ny_dol"));
     const [nyRate] = await L.tx.select().from(employerTaxRates).where(eq(employerTaxRates.source, "notice:ntc_0001"));
+    const [notice] = await L.tx.select().from(notices).where(eq(notices.id, "ntc_0001"));
+    const resolvedAt = (JSON.parse(notice?.resolutionJson ?? "{}") as { resolvedAt?: string }).resolvedAt ?? "2026-02-16T18:00:00.000Z";
     const args = { tax_account_id: ny?.id ?? "txa_ny_dol", code: "sui", rate: nyRate?.rate ?? "0.041", effective_from: nyRate?.effectiveFrom ?? "2026-01-01", source_notice_id: "ntc_0001" };
-    L.action({ ts: "2026-02-14T19:05:00.000Z", actorKind: "human", actorId: "usr_dana", command: "tax.update_rate", args, summary: `Updated NY SUI rate 3.80% to 4.10% effective 2026-01-01${nyRate ? ` (${nyRate.id})` : ""}`,
-      reversible: nyRate ? "yes" : "no", reverse: nyRate ? { rate_id: nyRate.id } : undefined });
+    L.action({ ts: resolvedAt, actorKind: "human", actorId: "usr_dana", command: "tax.update_rate", args, summary: `Updated NY SUI rate 3.80% to 4.10% effective 2026-01-01${nyRate ? ` (${nyRate.id})` : ""}`,
+      reversible: nyRate ? "yes" : "no", reverse: nyRate ? { rate_id: nyRate.id } : undefined, key: NY_RATE_ACTION });
+    const old = (JSON.parse(notice?.extractedJson ?? "{}") as { rates?: { code: string; oldRate: string }[] }).rates?.find((r) => r.code === "sui")?.oldRate;
+    if (nyRate && old) {
+      L.linkSeq.push({ key: NY_RATE_ACTION, write: async (t, seq) => {
+        await t.update(employerTaxRates).set({ createdActionSeq: seq }).where(eq(employerTaxRates.id, nyRate.id));
+        await t.insert(employerTaxRates).values({ id: await newId(t, "etr_"), companyId: CO, jurisdiction: "NY", code: "sui", rate: old, wageBaseCents: nyRate.wageBaseCents, effectiveFrom: nyRate.effectiveFrom,
+          effectiveTo: nyRate.effectiveTo, source: "seed", createdActionSeq: null, supersededActionSeq: seq });
+      } });
+    }
   }
   // Open hand-offs to a tax specialist, and one already resolved.
   const hand = [
-    { kind: "tax_specialist", reason: "deposit_schedule_question", summary: "The IRS letter asks whether Larkspur moves to a semiweekly deposit schedule next year; a tax specialist should confirm the lookback period.", status: "open", createdAt: pt("2026-10-22", 10), subjectRef: "txa_0001" },
+    { kind: "tax_specialist", reason: "judgment_needed", summary: "The IRS notice of Oct 19 moves Larkspur to the semiweekly deposit schedule from Jan 1, 2027, since the Jul 2025 to Jun 2026 lookback period had more than $50,000 of employment tax; a tax specialist should confirm the lookback total before the schedule changes.", status: "open", createdAt: pt("2026-10-22", 10), subjectRef: "txa_0001" },
     { kind: "tax_specialist", reason: "multi_state_withholding", summary: "Noor Castellanos's offer is for remote work from Colorado, starting Nov 2 if she accepts; confirm the CO withholding and FAMLI setup before her first payroll.", status: "acknowledged", createdAt: pt("2026-10-23", 14), subjectRef: "offr_0001", assignee: "usr_theo" },
     { kind: "hr_person", reason: "leave_question", summary: "Talia Brennan asked about paid family leave timing; Sam answered with the NY PFL guide.", status: "resolved", createdAt: pt("2026-09-08", 11), subjectRef: "wrk_0028", resolvedAt: pt("2026-09-09", 15), note: "Answered with the NY PFL guide." },
   ];
@@ -687,12 +729,12 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
   const done = await newId(tx, "ofb_");
   await tx.insert(offboardingCases).values({ id: done, companyId: CO, workerId: leaverId, kind: "voluntary", lastDay, reasonNote: "Relocating to be closer to family", status: "complete", createdAt: pt("2026-07-01", 10), closedAt: pt("2026-07-31", 12) });
   const stepsDone: [string, string][] = [
-    ["final_pay", "Final pay included on the Jul 31 regular run, with accrued vacation paid out"], ["directory_suspend", "Suspended Workspace rafael.ostrander"],
+    ["final_pay", finalPayDetail({ workState: "CA", endDate: lastDay })], ["directory_suspend", "Suspended Workspace rafael.ostrander"],
     ["sso_deactivate", "Suspended SSO rafael.ostrander"], ["group_removal", "Removed 3 group memberships"], ["app_removal", "Removed Chat rafael.ostrander"],
     ["device_lock", "Locked 1 device; returned to the Oakland office on Jul 20"], ["cobra_notice", "COBRA notice emailed to rafael.ostrander@mail.example"], ["benefits_terminate", "Terminated 4 enrollments, effective through Jul 31"],
   ];
   for (const [kind, detail] of stepsDone) {
-    await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId: done, kind, status: "done", detail, doneAt: pt(kind === "final_pay" ? "2026-07-31" : "2026-07-18", 10) });
+    await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId: done, kind, status: "done", detail, doneAt: pt(kind === "final_pay" ? lastDay : "2026-07-18", 10) });
   }
   L.action({ ts: pt("2026-07-01", 10), actorKind: "human", actorId: "usr_sam", command: "offboarding.start", args: { worker_id: leaverId, last_day: lastDay }, summary: `Started offboarding for Rafael Ostrander (${leaverId}), last day ${lastDay}`, reversible: "no" });
   // His 2024 onboarding checklist and signed documents, as every employee who joined before him has them, and the final
@@ -738,10 +780,14 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
   }
   // Owen Mercer: the base world gives him a last day of Oct 23 (the carrier reconciliation reads it) and pays him
   // through it on the Oct 30 draft, but never offboards him. Here he resigned on Oct 9 and the case ran as
-  // offboarding.start and its steps run it: he is offboarding, and his access and laptop were closed out at the end of
-  // his last day, through the identity provider as the steps do it. Final pay rides the Oct 30 run, and the COBRA notice
-  // and the benefits end wait for it (offboarding AFTER_FINAL_PAY), so his coverage still runs and the notice will go
-  // to the personal address he left on file. Every screen then agrees he no longer works here.
+  // offboarding.start and its steps run it, the SSO step skipped from the start (no one at Larkspur has an SSO account).
+  // Final pay came first, as offboarding.final_pay pays it (New York allows the next regular payday; Weft pays on the
+  // last day): on Thu Oct 22 Theo ran it, a dismissal run paying on Fri Oct 23 with his wages through the last day, the
+  // period's benefit deductions and his unused vacation, which the vacation policy pays out at separation. The run
+  // zeroed his vacation balance and dropped him from the Oct 30 draft, so he is paid once. At close of business on the
+  // last day his access and laptop were closed out, through the identity provider as the steps do it, and with final
+  // pay done (offboarding AFTER_FINAL_PAY) the COBRA notice went to the personal address he left on file and his
+  // benefits ended. The last step closed the case and made him inactive, so every screen agrees he no longer works here.
   const owen = ws.find((w) => w.firstName === "Owen" && w.lastName === "Mercer");
   if (owen?.endDate) {
     const login = `${owen.firstName.toLowerCase()}.${owen.lastName.toLowerCase()}`;
@@ -749,6 +795,7 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
     const last = owen.endDate;
     const closeOut = pt(last, 17, 30);
     const opened = pt("2026-10-09", 15);
+    const personalEmail = owen.personalEmail ?? `${login}@mail.example`;
     await tx.insert(offboardingCases).values({ id: caseId, companyId: CO, workerId: owen.id, kind: "voluntary", lastDay: last, reasonNote: "Resigned to join a customer's team", status: "open", createdAt: opened });
     // His accounts as the identity provider holds them (Workspace and chat; GTM has no GitHub), labelled as the steps
     // label them, and the group memberships the group removal step clears.
@@ -756,25 +803,57 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
     const label = (system: string) => offboarding.accountLabel(`${system} ${accts.find((a) => a.system === system)?.handle ?? login}`);
     const grouped = accts.filter((a) => (JSON.parse(a.groupsJson) as string[]).length);
     const memberships = grouped.reduce((n, a) => n + (JSON.parse(a.groupsJson) as string[]).length, 0);
+    const enrolled = (await tx.select().from(benefitEnrollments).where(eq(benefitEnrollments.workerId, owen.id))).filter((e) => e.status === "active");
+    const through = new Date(Date.UTC(Number(last.slice(0, 4)), Number(last.slice(5, 7)), 0, 12)).toISOString().slice(0, 10);
     const steps: [string, string, string][] = [
-      ["final_pay", "pending", `Final pay on the ${payroll.shortDay("2026-10-30", 2026)} regular run, through the last day, with unused PTO`],
       ["directory_suspend", "done", `Suspended ${label("google_ws")}`], ["sso_deactivate", "skipped", "No SSO account on file"],
       ["group_removal", "done", `Removed ${memberships} group memberships across ${grouped.map((a) => label(a.system)).join(", ")}`], ["app_removal", "done", `Removed ${label("chat")}`],
-      ["device_lock", "done", "Locked 1 device remotely"], ["cobra_notice", "pending", "Email the COBRA continuation notice"],
-      ["benefits_terminate", "pending", "End enrollments at the end of the month"],
+      ["device_lock", "done", "Locked 1 device remotely"], ["cobra_notice", "done", `COBRA notice emailed to ${personalEmail}`],
+      ["benefits_terminate", "done", `Terminated ${enrolled.length} ${enrolled.length === 1 ? "enrollment" : "enrollments"}, effective through ${payroll.shortDay(through, 2026)}`],
     ];
-    for (const [kind, status, detail] of steps) await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId, kind, status, detail, doneAt: status === "done" ? closeOut : status === "skipped" ? opened : null });
-    await tx.update(workers).set({ status: "offboarding", personalEmail: `${login}@mail.example`, updatedAt: closeOut }).where(eq(workers.id, owen.id));
+    // The case's steps as offboarding.start writes them: the SSO step skipped, with nothing to act on, and every other
+    // one open until it runs.
+    const stepIds = new Map<string, string>();
+    for (const [kind, status, detail] of [["final_pay", "pending", "Dismissal run through the last day, with unused PTO"], ...steps] as [string, string, string][]) {
+      const id = await newId(tx, "ofs_");
+      stepIds.set(kind, id);
+      const skipped = status === "skipped";
+      await tx.insert(offboardingSteps).values({ id, caseId, kind, status: skipped ? "skipped" : "pending", detail: skipped || kind === "final_pay" ? detail : "", doneAt: skipped ? opened : null });
+    }
+    await tx.update(workers).set({ status: "offboarding", personalEmail, updatedAt: opened }).where(eq(workers.id, owen.id));
+    L.action({ ts: opened, actorKind: "human", actorId: "usr_sam", command: "offboarding.start", args: { worker_id: owen.id, last_day: last }, summary: `Started offboarding for ${name(owen)} (${owen.id}), last day ${last}`, reversible: "no" });
+    const paidAt = pt(addDays(last, -1), 15);
+    const args = { case_id: caseId, pay_unused_pto: true };
+    const fp = await L.exec<{ run_id: string; settle_at: string }>("offboarding.final_pay", args, paidAt, THEO);
+    L.action({ ts: paidAt, actorKind: "human", actorId: THEO.id, command: "offboarding.final_pay", args, summary: fp.summary, reversible: "no", key: OWEN_FINAL_PAY_ACTION });
+    await L.settle(fp.data.run_id, fp.data.settle_at);
+    L.action({ ts: fp.data.settle_at, actorKind: "system", actorId: "svc_events", command: "payroll.mark_processed", args: { run_id: fp.data.run_id }, summary: `Processed ${fp.data.run_id}: paychecks settled`, reversible: "no" });
+    const payout = await L.exec<unknown>("time_off.record_payout", { run_id: fp.data.run_id }, fp.data.settle_at, SYSTEM);
+    L.action({ ts: fp.data.settle_at, actorKind: "system", actorId: "svc_events", command: "time_off.record_payout", args: { run_id: fp.data.run_id }, summary: payout.summary, reversible: "no" });
+    // The run and the step record the action's seq, as the executor gives it to the command.
+    L.linkSeq.push({ key: OWEN_FINAL_PAY_ACTION, write: async (t, seq) => {
+      await t.update(payrollRuns).set({ submittedActionSeq: seq }).where(eq(payrollRuns.id, fp.data.run_id));
+      await t.update(offboardingSteps).set({ actionSeq: seq }).where(eq(offboardingSteps.id, stepIds.get("final_pay")!));
+    } });
+    // Close of business on the last day, after final pay: every remaining step runs.
+    for (const [kind, status, detail] of steps) if (status === "done") await tx.update(offboardingSteps).set({ status, detail, doneAt: closeOut }).where(eq(offboardingSteps.id, stepIds.get(kind)!));
+    await tx.update(workers).set({ updatedAt: closeOut }).where(eq(workers.id, owen.id));
     // Suspended and out of every group, in Weft and in the simulated identity provider alike.
     for (const a of accts) {
       await tx.update(itAccounts).set({ status: "suspended", groupsJson: "[]" }).where(eq(itAccounts.id, a.id));
       if (a.simRef) await tx.update(simIdpAccounts).set({ status: "suspended", groupsJson: "[]" }).where(eq(simIdpAccounts.id, a.simRef));
     }
-    L.action({ ts: pt("2026-10-09", 15), actorKind: "human", actorId: "usr_sam", command: "offboarding.start", args: { worker_id: owen.id, last_day: last }, summary: `Started offboarding for ${name(owen)} (${owen.id}), last day ${last}`, reversible: "no" });
+    for (const e of enrolled) await tx.update(benefitEnrollments).set({ status: "terminated", effectiveTo: e.effectiveTo !== null && e.effectiveTo < through ? e.effectiveTo : through }).where(eq(benefitEnrollments.id, e.id));
     for (const [kind, status, detail] of steps) {
       if (status !== "done") continue;
       L.action({ ts: closeOut, actorKind: "human", actorId: "usr_sam", command: offboarding.STEP_COMMAND[kind as keyof typeof offboarding.STEP_COMMAND],
         args: { case_id: caseId, step: kind }, summary: `${detail} for ${name(owen)}`, reversible: "no" });
+    }
+    // Every step finished closes the case and makes him inactive, as offboarding's finishStep does.
+    const open = (await tx.select().from(offboardingSteps).where(eq(offboardingSteps.caseId, caseId))).filter((x) => x.status !== "done" && x.status !== "skipped");
+    if (!open.length) {
+      await tx.update(offboardingCases).set({ status: "complete", closedAt: closeOut }).where(eq(offboardingCases.id, caseId));
+      await tx.update(workers).set({ status: "inactive", endDate: last }).where(eq(workers.id, owen.id));
     }
   }
   L.bump("offboarding_cases", 3);
@@ -833,27 +912,7 @@ async function seedMoneyAndCompliance(L: Layer, ws: W[]): Promise<void> {
       month = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
     }
   }
-  // Filed returns with confirmations.
   const acct = new Map((await tx.select().from(taxAccounts)).map((a) => [`${a.agency}:${a.accountType}`, a.id]));
-  const filed: [string, string, string, string][] = [
-    ["irs:federal", "941", "2026-Q1", "2026-04-28"], ["irs:federal", "941", "2026-Q2", "2026-07-29"], ["irs:federal", "940", "2025", "2026-01-27"], ["irs:federal", "w2_w3", "2025", "2026-01-27"],
-    ["ca_edd:combined", "ca_de9", "2026-Q1", "2026-04-29"], ["ca_edd:combined", "ca_de9c", "2026-Q1", "2026-04-29"], ["ca_edd:combined", "ca_de9", "2026-Q2", "2026-07-30"], ["ca_edd:combined", "ca_de9c", "2026-Q2", "2026-07-30"],
-    ["ny_dtf:withholding", "ny_nys45", "2026-Q1", "2026-04-29"], ["ny_dtf:withholding", "ny_nys45", "2026-Q2", "2026-07-30"], ["tx_twc:unemployment", "tx_c3", "2026-Q1", "2026-04-28"], ["tx_twc:unemployment", "tx_c3", "2026-Q2", "2026-07-29"],
-  ];
-  let k = 0;
-  for (const [a, form, period, day] of filed) {
-    const taxAccountId = acct.get(a);
-    if (!taxAccountId) continue;
-    k += 1;
-    const confirmation = `SIM-${form.replace(/^(ca|ny|tx)_/, "").toUpperCase()}-${period.replace("-", "")}-${String(4100 + k)}`;
-    await tx.insert(filings).values({ id: await newId(tx, "fil_"), taxAccountId, form, period, status: "accepted", filedAt: pt(day, 11), confirmation, dueOn: null });
-    // The return as the agency simulator received it, with the confirmation it gave back.
-    await tx.insert(simAgencyMail).values({ id: await newId(tx, "simm_"), agency: a.split(":")[0]!, direction: "out", kind: "return_filing", body: canonicalJson({ form, period, note: "Filed from Weft" }),
-      relatedNoticeId: null, confirmation, credentialName: null, ts: pt(day, 11) });
-    L.bump("sim_agency_mail");
-    L.action({ ts: pt(day, 11), actorKind: "human", actorId: "usr_theo", command: "tax.file_return", args: { form, period }, summary: `Filed ${form.replace(/^(ca|ny|tx)_/, "").toUpperCase()} for ${period} with ${a.split(":")[0]}; accepted`, reversible: "no" });
-    L.bump("filings");
-  }
   // More agency notices across states and statuses, with their mail.
   const ntc: { agency: string; kind: string; form: string; title: string; at: string; status: string; body: string; resolution?: string; confirmation?: string }[] = [
     { agency: "tx_twc", kind: "rate_change", form: "C-1", title: "TWC 2026 tax rate notice", at: "2026-01-12T16:00:00.000Z", status: "resolved", body: "The 2026 Texas unemployment tax rate for Larkspur Robotics is unchanged.", resolution: "Rate confirmed unchanged; no update needed." },
@@ -870,11 +929,109 @@ async function seedMoneyAndCompliance(L: Layer, ws: W[]): Promise<void> {
     if (n.confirmation) await tx.insert(simAgencyMail).values({ id: await newId(tx, "simm_"), agency: n.agency, direction: "out", kind: "notice_response", body: "Acknowledged.", relatedNoticeId: id, confirmation: n.confirmation, credentialName: null, ts: new Date(Date.parse(n.at) + 2 * 86_400_000).toISOString() });
     L.bump("notices");
   }
-  // The 2023 registrations as completed simulator records (Colorado stays for the tour).
-  for (const [agency, type, at, num] of [["irs", "federal", "2023-02-20", "SIM-EIN"], ["ca_edd", "combined", "2023-03-06", "SIM-CA"], ["ny_dtf", "withholding", "2023-05-08", "SIM-NYW"], ["ny_dol", "unemployment", "2023-05-08", "SIM-NYU"], ["tx_twc", "unemployment", "2023-09-11", "SIM-TX"]] as const) {
-    await tx.insert(simRegistrations).values({ id: await newId(tx, "sima_"), agency, companyId: CO, accountType: type, requestJson: JSON.stringify({ legal_name: "Larkspur Robotics" }), status: "complete", completeAt: pt(at, 10), accountNumber: `${num}-****`, fault: null });
+  // This year's IRS deposit schedule notice, as the agency simulator writes it (sim.deliver_notice): the lookback period
+  // (Jul 1, 2025 to Jun 30, 2026) had more than $50,000 of employment tax, so Larkspur deposits on the semiweekly
+  // schedule from Jan 1, 2027 (IRS Publication 15, section 11); 2026 stays monthly. The open tax specialist hand-off is
+  // about this letter (escalateDepositNotice).
+  const irsAccount = await tx.select().from(taxAccounts).where(eq(taxAccounts.agency, "irs")).then((r) => r[0] ?? null);
+  const cp136 = renderScenarioAt("irs_deposit_schedule_change", CP136_AT);
+  const cp136Id = await newId(tx, "ntc_");
+  await tx.insert(notices).values({ id: cp136Id, companyId: CO, agency: cp136.agency, kind: cp136.kind, formCode: cp136.formCode, title: cp136.title, receivedAt: CP136_AT, respondBy: cp136.respondBy,
+    status: "new", taxAccountId: irsAccount?.id ?? null, fileName: cp136.fileName, bodyText: cp136.bodyText, extractedJson: JSON.stringify({ ...cp136.extracted, taxAccountId: irsAccount?.id ?? null }),
+    draftsJson: "[]", resolutionJson: null, responseConfirmation: null, source: "simulated" });
+  await tx.insert(simAgencyMail).values({ id: await newId(tx, "simm_"), agency: cp136.agency, direction: "in", kind: "notice", body: cp136.bodyText, relatedNoticeId: cp136Id, confirmation: null, credentialName: null, ts: CP136_AT });
+  L.bump("notices");
+  // The 2023 registrations as completed simulator records, one per active account (Colorado stays for the tour): each
+  // completed when the account was registered, with the number the account carries, and the account links to it.
+  for (const a of (await tx.select().from(taxAccounts).where(eq(taxAccounts.companyId, CO))).filter((x) => x.status === "active" && x.registeredAt).sort((x, y) => (x.id < y.id ? -1 : 1))) {
+    const id = await newId(tx, "sima_");
+    await tx.insert(simRegistrations).values({ id, agency: a.agency, companyId: CO, accountType: a.accountType, requestJson: JSON.stringify({ legal_name: "Larkspur Robotics" }), status: "completed", completeAt: a.registeredAt!, accountNumber: a.accountNumber, fault: null });
+    await tx.update(taxAccounts).set({ simApplicationId: id }).where(eq(taxAccounts.id, a.id));
     L.bump("sim_registrations");
   }
+}
+
+/** When the IRS deposit schedule notice for 2027 arrived (Mon Oct 19, 2026). */
+const CP136_AT = pt("2026-10-19", 9);
+
+/**
+ * The open tax specialist hand-off is about the IRS deposit schedule notice: it names the notice as its subject with
+ * the evidence pack handoffs.open builds (the notice, the IRS account, its filings, the parser extract), goes to the
+ * tax specialist, and escalates the notice, as handoffs.open does for a notice subject.
+ */
+async function escalateDepositNotice(L: Layer): Promise<void> {
+  const { tx } = L;
+  const [n] = await tx.select().from(notices).where(and(eq(notices.companyId, CO), eq(notices.kind, "deposit_schedule_change"), eq(notices.receivedAt, CP136_AT)));
+  if (!n) return;
+  const [h] = (await tx.select().from(handoffCases).where(and(eq(handoffCases.companyId, CO), eq(handoffCases.kind, "tax_specialist"), eq(handoffCases.status, "open"))))
+    .filter((x) => x.subjectRef === n.taxAccountId);
+  if (!h) return;
+  const fs = n.taxAccountId ? (await tx.select().from(filings).where(eq(filings.taxAccountId, n.taxAccountId))).sort((a, b) => (a.period < b.period ? -1 : 1)) : [];
+  const evidence = [{ label: "notice", ref: n.id }, ...(n.taxAccountId ? [{ label: "tax account", ref: n.taxAccountId }] : []), ...fs.map((f) => ({ label: `filing ${f.form} ${f.period}`, ref: f.id })),
+    { label: "parser extract", ref: `${n.id}#extract` }];
+  await tx.update(handoffCases).set({ subjectRef: n.id, evidenceJson: JSON.stringify(evidence), assigneePrincipalId: "sim_tax_specialist" }).where(eq(handoffCases.id, h.id));
+  await tx.update(notices).set({ status: "escalated", resolutionJson: JSON.stringify({ outcome: "escalated", reason_code: h.reason, reason: h.summary, specialist: "Tax specialist",
+    specialist_principal: "sim_tax_specialist", escalated_at: h.createdAt, escalated_by: h.openedBy, previous_status: n.status, evidence, handoff_id: h.id }) }).where(eq(notices.id, n.id));
+}
+
+/**
+ * The returns filed this year, after the pay history they report exists: each prepared with tax.prepare_filing from
+ * the processed runs paid in its quarter, then filed and accepted, with the due date the filing rules give it. The
+ * 2025 annual returns have a due date and no prepared lines: the import holds 2026 only.
+ */
+async function seedFiledReturns(L: Layer): Promise<void> {
+  const { tx } = L;
+  const acct = new Map((await tx.select().from(taxAccounts)).map((a) => [`${a.agency}:${a.accountType}`, a.id]));
+  const filed: [string, string, string, string][] = [
+    ["irs:federal", "941", "2026-Q1", "2026-04-28"], ["irs:federal", "941", "2026-Q2", "2026-07-29"], ["irs:federal", "940", "2025", "2026-01-27"], ["irs:federal", "w2_w3", "2025", "2026-01-27"],
+    ["ca_edd:combined", "ca_de9", "2026-Q1", "2026-04-29"], ["ca_edd:combined", "ca_de9c", "2026-Q1", "2026-04-29"], ["ca_edd:combined", "ca_de9", "2026-Q2", "2026-07-30"], ["ca_edd:combined", "ca_de9c", "2026-Q2", "2026-07-30"],
+    ["ny_dtf:withholding", "ny_nys45", "2026-Q1", "2026-04-29"], ["ny_dtf:withholding", "ny_nys45", "2026-Q2", "2026-07-30"], ["tx_twc:unemployment", "tx_c3", "2026-Q1", "2026-04-28"], ["tx_twc:unemployment", "tx_c3", "2026-Q2", "2026-07-29"],
+  ];
+  let k = 0;
+  for (const [a, form, period, day] of filed) {
+    const taxAccountId = acct.get(a);
+    if (!taxAccountId) continue;
+    k += 1;
+    const confirmation = `SIM-${form.replace(/^(ca|ny|tx)_/, "").toUpperCase()}-${period.replace("-", "")}-${String(4100 + k)}`;
+    const id = await newId(tx, "fil_");
+    await tx.insert(filings).values({ id, taxAccountId, form, period, status: "draft", filedAt: null, confirmation: null, dueOn: complianceRules.dueOn(form as never, period) });
+    let lines: unknown = null;
+    if (period.startsWith("2026")) {
+      const prep = await L.exec<unknown>("tax.prepare_filing", { filing_id: id }, pt(day, 10), THEO);
+      L.action({ ts: pt(day, 10), actorKind: "human", actorId: THEO.id, command: "tax.prepare_filing", args: { filing_id: id }, summary: prep.summary, reversible: "no" });
+      const [row] = await tx.select().from(filings).where(eq(filings.id, id));
+      lines = (JSON.parse(row?.preparedJson ?? "null") as { lines?: unknown } | null)?.lines ?? null;
+    }
+    await tx.update(filings).set({ status: "accepted", filedAt: pt(day, 11), confirmation }).where(eq(filings.id, id));
+    // The return as the agency simulator received it, with the confirmation it gave back.
+    await tx.insert(simAgencyMail).values({ id: await newId(tx, "simm_"), agency: a.split(":")[0]!, direction: "out", kind: "return_filing", body: canonicalJson(lines ? { form, period, lines } : { form, period, note: "Filed from Weft" }),
+      relatedNoticeId: null, confirmation, credentialName: null, ts: pt(day, 11) });
+    L.bump("sim_agency_mail");
+    L.action({ ts: pt(day, 11), actorKind: "human", actorId: THEO.id, command: "tax.file_return", args: { filing_id: id }, summary: `Filed ${form.replace(/^(ca|ny|tx)_/, "").toUpperCase()} for ${period} with ${a.split(":")[0]}; accepted`, reversible: "no" });
+    L.bump("filings");
+  }
+}
+
+/**
+ * The Oct 30 draft as the engine has it after this layer's history (the base world computed it before that history
+ * existed): the claims approved on Oct 14 and 15 rode it when it was created (expenses.schedule on
+ * payroll.draft_created), Owen Mercer's final pay dropped him (offboarding.final_pay refreshes open drafts), and the
+ * leave approved for days in the period put its lines and flags on (time_off.decide refreshes open drafts).
+ */
+async function settleOpenDraft(L: Layer): Promise<void> {
+  const { tx } = L;
+  const [run] = await tx.select().from(payrollRuns).where(and(eq(payrollRuns.companyId, CO), eq(payrollRuns.status, "draft"), eq(payrollRuns.subtype, "regular"))).orderBy(asc(payrollRuns.payday));
+  if (!run) return;
+  // expenses.schedule as it ran on payroll.draft_created: the items approved by then, each attached as the engine
+  // attaches one (a claim approved later went through expenses.decide, which attaches it itself).
+  const waiting = (await tx.select().from(expenses).where(and(eq(expenses.companyId, CO), isNull(expenses.payrollRunId))))
+    .filter((e) => (e.status === "approved" || e.status === "approved_taxable") && e.decidedAt !== null && e.decidedAt <= run.createdAt).sort((a, b) => (a.id < b.id ? -1 : 1));
+  for (const e of waiting) await expenseRules.attachToDraft(tx, { newId: (p) => newId(tx, p), now: run.createdAt }, e);
+  if (waiting.length) L.action({ ts: run.createdAt, actorKind: "system", actorId: "svc_events", command: "expenses.schedule", args: { payroll_run_id: run.id }, summary: `Scheduled ${waiting.length} approved expenses on ${run.id}`, reversible: "no" });
+  const decided = (await tx.select().from(timeOffRequests).where(eq(timeOffRequests.companyId, CO)))
+    .filter((r) => (r.status === "approved" || r.status === "taken") && r.decidedAt && r.startAt <= run.periodEnd && r.endAt >= run.periodStart).map((r) => r.decidedAt!).sort();
+  const at = [run.updatedAt, ...decided].sort().at(-1)!;
+  await payroll.previewRun(tx, { newId: (p) => newId(tx, p), now: at }, run.id);
 }
 
 // ---- memory -------------------------------------------------------------------------------------------------------
@@ -887,8 +1044,6 @@ const MEMORY_DOCS: { path: string; day: string; id: string; type: string; links:
   // The guided tour opens the SUI rate notice procedure; this thread links it, so its Backlinks are not empty.
   { path: "workstreams/2026-agency-notices.md", day: "2026-09-25", id: "ws-2026-agency-notices", type: "workstream", links: ["knowledge/procedures/state-sui-rate-notice.md", "entities/agencies/ca_edd-combined.md"], message: "workstream: 2026 agency notices",
     body: "# 2026 agency notices\n\nIn February, New York's unemployment rate notice went through [[knowledge/procedures/state-sui-rate-notice|the state SUI rate notice procedure]]: the rate change waited for Vic's approval. The Texas rate notice confirmed an unchanged rate. The [[entities/agencies/ca_edd-combined|EDD]] statement of benefit charges is still in review.\n" },
-  { path: "workstreams/october-payroll.md", day: "2026-10-23", id: "ws-october-payroll", type: "workstream", links: ["entities/people/wrk_0002", "knowledge/preferences/agent/autonomy.md", "knowledge/facts/payroll-tax-calendar.md"], message: "workstream: October payroll",
-    body: "# October payroll\n\nOct 15 settled. The Oct 30 draft has four flagged paychecks; [[entities/people/wrk_0002|Theo Marsh]] approves by the Wednesday deadline. The agent proposes the submit and waits, as [[knowledge/preferences/agent/autonomy|the autonomy preference]] asks. The Q3 returns and the October federal deposit follow on [[knowledge/facts/payroll-tax-calendar|the payroll tax calendar]].\n" },
   { path: "workstreams/october-expenses.md", day: "2026-10-23", id: "ws-october-expenses", type: "workstream", links: ["knowledge/facts/expense-policy.md", "entities/people/wrk_0001"], message: "workstream: October expenses",
     body: "# October expenses\n\nEight claims wait for a decision. Each one is checked against [[knowledge/facts/expense-policy|the expense policy]] when it is submitted; the Expense review routine, which drafts a decision per claim, stays off until [[entities/people/wrk_0001|Vic Akisole]] turns it on.\n" },
   { path: "timeline/monthly/2026-08.md", day: "2026-09-01", id: "timeline-2026-08", type: "timeline_monthly", links: [], message: "digest: monthly 2026-08", body: "# August 2026\n\n- Two semi-monthly payrolls ran on the previous provider.\n" },
@@ -930,13 +1085,24 @@ async function knowledgeDocs(db: SeedContext["db"]): Promise<typeof MEMORY_DOCS>
         `- Submit within ${r.accountableWindowDays} days of the expense; later claims can only be declined or paid as taxable wages ${src("IRS Publication 15, section 5, accountable plans")}`,
         `- California employees are reimbursed for necessary business expenses even above a limit, and the approver decides whether the purchase was necessary ${src("California Labor Code 2802")}`, ""].join("\n") });
   }
+  // The October payroll thread counts the draft's flagged paychecks as the Payroll screen shows them.
+  const flagged = (await db.select({ g: paychecks.reviewGroup }).from(paychecks).where(eq(paychecks.payrollRunId, "pay_2026_10_30"))).filter((x) => x.g === "needs_review").length;
+  const words = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+  out.push({ path: "workstreams/october-payroll.md", day: "2026-10-23", id: "ws-october-payroll", type: "workstream", links: ["entities/people/wrk_0002", "knowledge/preferences/agent/autonomy.md", "knowledge/facts/payroll-tax-calendar.md"], message: "workstream: October payroll",
+    body: `# October payroll\n\nOct 15 settled. The Oct 30 draft has ${words[flagged] ?? flagged} flagged paycheck${flagged === 1 ? "" : "s"}; [[entities/people/wrk_0002|Theo Marsh]] approves by the Wednesday deadline. The agent proposes the submit and waits, as [[knowledge/preferences/agent/autonomy|the autonomy preference]] asks. The Q3 returns and the October federal deposit follow on [[knowledge/facts/payroll-tax-calendar|the payroll tax calendar]].\n` });
   const rows = (await db.select().from(complianceItems).where(eq(complianceItems.companyId, CO)).orderBy(asc(complianceItems.dueOn), asc(complianceItems.id)))
     .filter((x) => (x.kind === "filing" || x.kind === "deposit") && x.dueOn >= "2026-10-19" && x.dueOn <= "2027-02-28");
   if (rows.length) {
     const byDay = new Map<string, string[]>();
     for (const x of rows) byDay.set(x.dueOn, [...(byDay.get(x.dueOn) ?? []), x.title]);
+    // The deposit schedule as the IRS notices state it: monthly for 2026, semiweekly from the date the 2027 notice gives.
+    const [cp136] = (await db.select().from(notices).where(and(eq(notices.companyId, CO), eq(notices.kind, "deposit_schedule_change"))).orderBy(asc(notices.receivedAt))).slice(-1);
+    const next = cp136 ? (JSON.parse(cp136.extractedJson ?? "{}") as { period?: string; effectiveFrom?: string }) : {};
+    const schedule = next.period && next.effectiveFrom
+      ? `Federal deposits are on the monthly schedule for 2026. The IRS notice of ${longDay(cp136!.receivedAt.slice(0, 10))} moves them to the ${next.period} schedule from ${longDay(next.effectiveFrom)}: the lookback period, Jul 1, 2025 to Jun 30, 2026, had more than $50,000 of employment tax (IRS Publication 15, section 11).`
+      : "Federal deposits are on the monthly schedule for 2026, per the IRS lookback notice.";
     out.push({ path: "knowledge/facts/payroll-tax-calendar.md", day: "2026-10-19", id: "fact-payroll-tax-calendar", type: "fact", links: ["entities/agencies/irs-federal.md", "entities/agencies/ca_edd-combined.md"], message: "fact: payroll tax calendar",
-      body: ["# Payroll tax calendar", "", "The filings and federal deposits due from the week of Oct 19, 2026, copied from the compliance calendar in Weft (Taxes & Compliance). Federal deposits are on the monthly schedule for 2026, per the IRS lookback notice.", "",
+      body: ["# Payroll tax calendar", "", `The filings and federal deposits due from the week of Oct 19, 2026, copied from the compliance calendar in Weft (Taxes & Compliance). ${schedule}`, "",
         ...[...byDay].map(([d, titles]) => `- ${longDay(d)}: ${titles.join("; ")} (2026-10-19, src: Weft compliance calendar)`), ""].join("\n") });
   }
   return out;
@@ -1038,6 +1204,9 @@ export async function seedRichProfile(ctx: SeedContext, opts: RichOptions = {}):
     await seedImportedPayHistory(tx, (t, n) => L.bump(t, n));
     await terminateLeaverEnrollments(tx);
     await seedReconciliation(api);
+    await seedFiledReturns(L);
+    await escalateDepositNotice(L);
+    await settleOpenDraft(L);
     await seedLifeEventHistory(L);
     await seedOpenEnrollmentHistory(L);
     await numberRichEmployees(L);

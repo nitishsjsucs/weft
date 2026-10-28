@@ -175,9 +175,12 @@ async function seedNoorSend(L: MotionApi): Promise<void> {
   L.action({ ts: created, actorKind: "human", actorId: "usr_sam", command: "offers.create", args: { offer_id: noor.id }, summary: `Drafted offer ${noor.id} for ${noor.candidateFirst} ${noor.candidateLast}, ${noor.title}`, reversible: "no" });
 }
 
-/** Paid claims from January to August, reimbursed on the previous provider's payroll (the imported runs carry them). */
+/** Paid claims from January to August, reimbursed on the previous provider's payroll (the imported runs carry them).
+ * The one claim past the 60-day window, paid as taxable wages, is Rafael Ostrander's: a leaver's year-to-date import
+ * is computed in this layer (./turnover.ts), so his imported gross, taxes and paycheck all carry it. */
 async function seedExpenseHistory(L: MotionApi, ws: W[]): Promise<void> {
   const emp = ws.filter((w) => w.type === "employee" && w.status === "active" && w.startDate < "2026-01-01");
+  const [rafael] = await L.tx.select().from(workers).where(and(eq(workers.firstName, "Rafael"), eq(workers.lastName, "Ostrander")));
   const claims: [string, string, number, string, string, number | null][] = [
     ["travel", "Bayline Air", 38_420, "2026-01-21", "Customer visit in Austin", null], ["meals", "Harbor Noodle Bar", 6_480, "2026-02-04", "Team lunch with a prospect", null],
     ["mileage", "Personal car", 0, "2026-02-18", "Drive to the Austin Yard test site", 603], ["software", "Sketchwell", 4_800, "2026-03-02", "Design tool seat", null],
@@ -196,9 +199,9 @@ async function seedExpenseHistory(L: MotionApi, ws: W[]): Promise<void> {
   const seen = new Map<string, policy.PolicyItem[]>();
   let meal = 0;
   for (const [i, [category, merchant, listed, date, purpose, miles]] of claims.entries()) {
-    const w = emp[(i * 7) % emp.length]!;
-    const decider = admin?.workerId === w.id ? "usr_theo" : "usr_dana";
     const late = purpose.includes("after 60 days");
+    const w = late && rafael ? rafael : emp[(i * 7) % emp.length]!;
+    const decider = admin?.workerId === w.id ? "usr_theo" : "usr_dana";
     const submitted = late ? "2026-06-15" : new Date(Date.parse(`${date}T12:00:00Z`) + 3 * 86_400_000).toISOString().slice(0, 10);
     const decided = new Date(Date.parse(`${submitted}T12:00:00Z`) + 2 * 86_400_000).toISOString().slice(0, 10);
     const id = await newId(L.tx, "exp_");

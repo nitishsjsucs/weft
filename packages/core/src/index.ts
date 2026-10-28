@@ -7,6 +7,7 @@ export * as offboarding from "./offboarding/cases";
 export * as expenses from "./expenses/index";   // wave 3 (w3-expenses)
 export * as lifeEvents from "./life-events/index";   // wave 4 (w4-parity-people)
 export { complianceNoticeVariant } from "./compliance/script-variant";   // wave 4 (w4-parity-compliance), the scripted variant chooser
+export * as complianceRules from "./compliance/rules";   // the filing and deposit due-date rules (the rich seed dates its filed returns and deposits with them)
 export * from "./demo/index";
 export { REPORT_CATALOG, type CatalogEntry } from "./commands/w4-admin";   // wave 4 (w4-parity-admin): the Reports screen catalog
 export { offerLetterFor } from "./portal/offers";   // the rich seed writes sent offers' letters with the app's own template

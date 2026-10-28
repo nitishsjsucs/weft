@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { sql } from "drizzle-orm";
 import { closeDb, migrate, openDb, type Db } from "@weft/db";
-import { commands, createSimClock, expenses as policy, payroll } from "@weft/core";
+import { commands, complianceRules, createSimClock, expenses as policy, payroll } from "@weft/core";
 import { createExecutor } from "@weft/executor";
 import { createSimulators } from "@weft/sim";
 import { digestDb, SEED_CLOCK, seedWorld } from "../src/index";
@@ -31,20 +31,23 @@ async function seeded<T>(profile: SeedProfile | "world", read: (db: Db, verify: 
     } finally { await executor.close(); }
   } finally { await closeDb(db); rmSync(dir, { recursive: true, force: true }); }
 }
-/** The planted rows the rich layer must leave alone: the four Weft pay runs and their paychecks, YTD, the base
- * expenses, time-off requests and ledger, offers, notices, filings, compliance items and the first action. The one
- * thing the rich layer adds to a planted paycheck is the recorded pre-payroll review's flag explanation (asserted
- * apart). The rich layer writes the action log in time order, so the base world's one action (the NY raise) keeps its
- * ids and contents at a new seq, and the raise's paycheck flag cites that seq (both asserted apart). */
+/** The planted rows the rich layer must leave alone: the three processed Weft pay runs and their paychecks, YTD, the
+ * base expenses, time-off requests and ledger, offers, notices, filings, compliance items and the first action. The
+ * open Oct 30 draft is the engine's recompute of the rich history (asserted apart), as is Owen Mercer's final pay
+ * run and the YTD it wrote, and the approved claims it carries are scheduled on it. The one thing the rich layer adds
+ * to a planted paycheck is the recorded pre-payroll review's flag explanation (asserted apart). The rich layer writes
+ * the action log in time order, so the base world's one action (the NY raise) keeps its ids and contents at a new seq,
+ * and the raise's paycheck flag cites that seq (both asserted apart). */
 async function planted(db: Db): Promise<string> {
   const q = (s: string) => db.all<Record<string, unknown>>(sql.raw(s));
   const own = (rows: Record<string, unknown>[]) => rows.map(({ explanation: _e, explanation_source: _s, explanation_run_id: _r, ...rest }) =>
     ({ ...rest, flags_json: String(rest.flags_json).replace(/"created_action_seq":\d+/g, '"created_action_seq":"the raise"') }));
+  const weft = `tax_data_version != 'imported' AND status != 'draft' AND subtype = 'regular'`;
   return JSON.stringify({
-    runs: await q(`SELECT * FROM payroll_runs WHERE tax_data_version != 'imported' ORDER BY id`),
-    checks: own(await q(`SELECT p.* FROM paychecks p JOIN payroll_runs r ON r.id = p.payroll_run_id WHERE r.tax_data_version != 'imported' ORDER BY p.id`)),
-    ytd: await q(`SELECT * FROM ytd_ledger WHERE worker_id <= 'wrk_0051' ORDER BY worker_id, year, code, source`),
-    expenses: await q(`SELECT * FROM expenses WHERE id <= 'exp_0014' ORDER BY id`),
+    runs: await q(`SELECT * FROM payroll_runs WHERE ${weft} ORDER BY id`),
+    checks: own(await q(`SELECT p.* FROM paychecks p JOIN payroll_runs r ON r.id = p.payroll_run_id WHERE r.${weft.replaceAll(" AND ", " AND r.")} ORDER BY p.id`)),
+    ytd: await q(`SELECT * FROM ytd_ledger WHERE worker_id <= 'wrk_0051' AND source NOT IN (SELECT 'payroll:' || id FROM payroll_runs WHERE subtype = 'dismissal') ORDER BY worker_id, year, code, source`),
+    expenses: (await q(`SELECT * FROM expenses WHERE id <= 'exp_0014' ORDER BY id`)).map((e) => (e.status === "scheduled" ? { ...e, status: "approved", payroll_run_id: null, paycheck_id: null } : e)),
     // The rich layer dates Lucy Harrow's Oct 23 day (tor_0006) two weeks ahead and taken, and the opening balances
     // of everyone hired before 2026 on Jan 1, held to the policy's cap (both asserted apart).
     requests: (await q(`SELECT * FROM time_off_requests WHERE id <= 'tor_0006' ORDER BY id`)).map((r) => (r.id === "tor_0006" ? { ...r, status: null, created_at: null, decided_at: null } : r)),
@@ -56,9 +59,10 @@ async function planted(db: Db): Promise<string> {
     filings: await q(`SELECT * FROM filings WHERE id <= 'fil_0013' ORDER BY id`),
     items: await q(`SELECT * FROM compliance_items WHERE id <= 'cal_0052' ORDER BY id`),
     raise: (await q(`SELECT * FROM actions WHERE action_id = 'act_0001'`)).map(({ seq: _s, prev_hash: _p, hash: _h, ...rest }) => rest),
-    // The two planted workers the rich layer offboards, as offboarding.start does: Owen Mercer (status and updated_at,
-    // and the personal address his COBRA notice goes to) and Jonah Pell, whose open resignation also sets his end date
-    // to his last day. Every base worker is dated before their start date (created_at), not at the seed instant.
+    // The two planted workers the rich layer offboards, as offboarding runs it: Owen Mercer, whose finished case made him
+    // inactive (status and updated_at, and the personal address his COBRA notice went to), and Jonah Pell, whose open
+    // resignation also sets his end date to his last day. Every base worker is dated before their start date
+    // (created_at), not at the seed instant.
     workers: (await q(`SELECT * FROM workers WHERE id <= 'wrk_0051' ORDER BY id`)).map((w): Record<string, unknown> => ({ ...w, created_at: null })).map((w) => (w.first_name === "Owen" && w.last_name === "Mercer" ? { ...w, status: null, personal_email: null, updated_at: null }
       : w.id === "wrk_0016" ? { ...w, status: null, end_date: null, updated_at: null } : w)),
     recon: await q(`SELECT * FROM benefit_recon_findings WHERE month = '2026-10'`),
@@ -113,7 +117,8 @@ describe("seed profiles", () => {
       const unlinked = await db.all<{ n: number }>(sql`SELECT COUNT(*) AS n FROM expenses WHERE status = 'paid' AND payroll_run_id IS NULL`);
       expect(unlinked[0]!.n).toBe(0);
       expect(await count(db, "contractor_payments")).toBeGreaterThanOrEqual(25);   // monthly from January, with the pay history
-      expect(await count(db, "payroll_runs")).toBe(20);
+      // Sixteen imported periods, two California final pay runs, the three Weft runs, Owen Mercer's final pay and the draft.
+      expect(await count(db, "payroll_runs")).toBe(23);
       expect((await db.all<{ n: number }>(sql`SELECT COUNT(*) AS n FROM time_off_requests WHERE status = 'pending'`))[0]!.n).toBe(3);
       expect((await db.all<{ n: number }>(sql`SELECT COUNT(*) AS n FROM expenses WHERE status = 'needs_review'`))[0]!.n).toBe(8);
       // The imported pay history adds up to the imported year-to-date gross, worker by worker.
@@ -133,12 +138,12 @@ describe("seed profiles", () => {
       for (const x of miles) expect(x.c, x.id).toBe(policy.mileageCents(x.m, policy.mileageRateX10(x.d)!));
       const codes = await db.all<{ rule: string }>(sql`SELECT DISTINCT json_extract(j.value, '$.rule') AS rule FROM expenses e, json_each(e.checks_json) j`);
       for (const c of codes) expect(c.rule).not.toBe("OVER_ACCOUNTABLE_WINDOW");
-      // The four flagged paychecks on the Oct 30 draft carry the recorded pre-payroll review's own explanation: written by
-      // the model (never the template), saved by that run, and covering every flag on the paycheck.
+      // The flagged paychecks on the Oct 30 draft carry the recorded pre-payroll review's own explanation: written by the
+      // model (never the template), saved by that run, and covering every flag on the paycheck.
       const notes = await db.all<{ w: string; e: string | null; s: string | null; f: string; rid: string | null; provider: string | null }>(sql`SELECT p.worker_id AS w, p.explanation AS e,
         p.explanation_source AS s, p.flags_json AS f, a.routine_run_id AS rid, a.provider AS provider
         FROM paychecks p LEFT JOIN agent_runs a ON a.id = p.explanation_run_id WHERE p.payroll_run_id = 'pay_2026_10_30' AND p.review_group = 'needs_review'`);
-      expect(notes.length).toBe(4);
+      expect(notes.length).toBe(3);   // Mira Delgado, Lena Brooks and Flora Quinn; Owen Mercer's final pay left the draft
       for (const n of notes) {
         expect(n.s, n.w).toBe("agent");
         expect(n.e, n.w).toBeTruthy();
@@ -267,15 +272,40 @@ describe("seed profiles", () => {
       // No claim predates its worker's start date unless it is the pre-start equipment stipend.
       const early2 = await db.all<{ id: string; p: string }>(sql`SELECT e.id, e.business_purpose AS p FROM expenses e JOIN workers w ON w.id = e.worker_id WHERE e.transaction_date < w.start_date`);
       for (const e of early2) expect(e.p, e.id).toMatch(/^Pre-start equipment stipend/);
-      // Owen Mercer's last day has passed: he is offboarding with an open case. His access and laptop were closed out on
-      // the last day; final pay is open, and the COBRA notice and the benefits end wait for it (offboarding AFTER_FINAL_PAY).
-      const owen = await db.all<{ st: string; c: string; open: string }>(sql`SELECT w.status AS st, c.status AS c,
-        (SELECT group_concat(kind, ',') FROM (SELECT kind FROM offboarding_steps s WHERE s.case_id = c.id AND s.status = 'pending' ORDER BY kind)) AS open
+      // Owen Mercer's last day has passed and his case ran as offboarding runs it. Final pay came first, as
+      // offboarding.final_pay runs it: a processed dismissal run paying on the last day, his wages through it and his
+      // unused vacation, which leaves no vacation balance, and the Oct 30 draft has no paycheck for him. Then his access
+      // and laptop were closed out, the COBRA notice went to his personal address and his benefits ended; the SSO step was
+      // skipped (no SSO account), so the case is complete and he is inactive, with his last day as his end date.
+      const owen = await db.all<{ id: string; st: string; end: string | null; email: string | null; c: string; open: number; detail: string; seq: number | null }>(sql`SELECT w.id, w.status AS st,
+          w.end_date AS end, w.personal_email AS email, c.status AS c,
+          (SELECT COUNT(*) FROM offboarding_steps s WHERE s.case_id = c.id AND s.status NOT IN ('done', 'skipped')) AS open,
+          (SELECT s.detail FROM offboarding_steps s WHERE s.case_id = c.id AND s.kind = 'final_pay' AND s.status = 'done') AS detail,
+          (SELECT s.action_seq FROM offboarding_steps s WHERE s.case_id = c.id AND s.kind = 'final_pay') AS seq
         FROM workers w JOIN offboarding_cases c ON c.worker_id = w.id WHERE w.first_name = 'Owen' AND w.last_name = 'Mercer'`);
-      expect(owen).toEqual([{ st: "offboarding", c: "open", open: "benefits_terminate,cobra_notice,final_pay" }]);
-      // No case runs a COBRA or benefits step before its final pay, and no one has an SSO account to deactivate.
+      expect(owen).toHaveLength(1);
+      expect([owen[0]!.st, owen[0]!.end, owen[0]!.c, owen[0]!.open]).toEqual(["inactive", "2026-10-23", "complete", 0]);
+      const [final] = await db.all<{ id: string; payday: string; status: string; e: string; seq: number | null }>(sql`SELECT r.id, r.payday, r.status, p.earnings_json AS e, r.submitted_action_seq AS seq
+        FROM payroll_runs r JOIN paychecks p ON p.payroll_run_id = r.id WHERE r.subtype = 'dismissal' AND p.worker_id = ${owen[0]!.id}`);
+      expect([final!.payday, final!.status]).toEqual(["2026-10-23", "processed"]);
+      expect(owen[0]!.detail).toContain(final!.id);
+      expect((JSON.parse(final!.e) as { type: string }[]).map((x) => x.type)).toEqual(["salary", "pto_payout"]);
+      const [act] = await db.all<{ command: string }>(sql`SELECT command FROM actions WHERE seq = ${final!.seq}`);
+      expect(act?.command).toBe("offboarding.final_pay");
+      expect(owen[0]!.seq).toBe(final!.seq);
+      expect((await db.all<{ m: number }>(sql`SELECT COALESCE(SUM(minutes), 0) AS m FROM time_off_ledger WHERE worker_id = ${owen[0]!.id} AND policy_id = 'top_vac_us'`))[0]!.m).toBe(0);
+      expect((await db.all<{ n: number }>(sql`SELECT COUNT(*) AS n FROM paychecks WHERE payroll_run_id = 'pay_2026_10_30' AND worker_id = ${owen[0]!.id}`))[0]!.n).toBe(0);
+      // His steps read as the steps ran them: the laptop locked remotely, the COBRA notice to the personal address on file.
+      const owenSteps = new Map((await db.all<{ k: string; s: string; d: string }>(sql`SELECT s.kind AS k, s.status AS s, s.detail AS d FROM offboarding_steps s JOIN offboarding_cases c ON c.id = s.case_id
+        WHERE c.worker_id = ${owen[0]!.id}`)).map((x) => [x.k, x]));
+      expect([...owenSteps.values()].filter((x) => x.s !== "done").map((x) => x.k)).toEqual(["sso_deactivate"]);
+      expect(owenSteps.get("device_lock")?.d).toBe("Locked 1 device remotely");
+      expect(owen[0]!.email).toBe("owen.mercer@mail.example");
+      expect(owenSteps.get("cobra_notice")?.d).toBe(`COBRA notice emailed to ${owen[0]!.email}`);
+      expect((await db.all<{ s: string }>(sql`SELECT DISTINCT status AS s FROM benefit_enrollments WHERE worker_id = ${owen[0]!.id}`)).map((x) => x.s)).toEqual(["terminated"]);
+      // No case runs a COBRA or benefits step before its final pay is finished, and no one has an SSO account to deactivate.
       const early3 = await db.all<{ id: string }>(sql`SELECT s.id FROM offboarding_steps s JOIN offboarding_steps f ON f.case_id = s.case_id AND f.kind = 'final_pay'
-        WHERE s.kind IN ('cobra_notice', 'benefits_terminate') AND s.status = 'done' AND f.status NOT IN ('done', 'skipped')`);
+        WHERE s.kind IN ('cobra_notice', 'benefits_terminate') AND s.status = 'done' AND (f.status NOT IN ('done', 'skipped') OR s.done_at < f.done_at)`);
       expect(early3).toEqual([]);
       expect((await db.all<{ s: string }>(sql`SELECT DISTINCT status AS s FROM offboarding_steps WHERE kind = 'sso_deactivate'`)).map((x) => x.s)).toEqual(["skipped"]);
       // Weft's IT accounts mirror the simulated identity provider: same handle, groups and status.
@@ -376,6 +406,87 @@ describe("seed profiles", () => {
       const elected = await db.all<{ at: string }>(sql`SELECT elected_at AS at FROM open_enrollment WHERE elected_at IS NOT NULL`);
       expect(elected.length).toBeGreaterThan(0);
       for (const x of elected) { expect(x.at >= oe[0]!.o).toBe(true); expect(x.at < SEED_CLOCK).toBe(true); }
+      // Imported paychecks are the engine's own per-period results: a salaried leaver's salary is the rate prorated by the
+      // working days of the period worked (compute.ts salaryGross), and a California leaver's final period is paid on a
+      // dismissal run on the last day, as the final pay step says.
+      const salaried = await db.all<{ id: string; start: string; end: string; state: string; rate: number }>(sql`SELECT w.id, w.start_date AS start, w.end_date AS end, w.work_state AS state, r.amount_cents AS rate
+        FROM workers w JOIN pay_rates r ON r.worker_id = w.id WHERE w.type = 'employee' AND w.end_date BETWEEN '2026-01-01' AND '2026-08-31' AND r.kind = 'salary'`);
+      expect(salaried.length).toBeGreaterThanOrEqual(3);
+      for (const l of salaried) {
+        const pcs = await db.all<{ ps: string; pe: string; payday: string; subtype: string; e: string }>(sql`SELECT r.period_start AS ps, r.period_end AS pe, r.payday, r.subtype, p.earnings_json AS e
+          FROM paychecks p JOIN payroll_runs r ON r.id = p.payroll_run_id WHERE p.worker_id = ${l.id} AND r.tax_data_version = 'imported' ORDER BY r.payday`);
+        for (const pc of pcs) {
+          const salary = (JSON.parse(pc.e) as { type: string; amountCents: number }[]).find((x) => x.type === "salary")!.amountCents;
+          expect(salary, `${l.id} ${pc.payday}`).toBe(payroll.salaryGross(l.rate, { startDate: l.start, endDate: l.end }, { periodStart: pc.ps, periodEnd: pc.pe }).cents);
+        }
+        const last = pcs.at(-1)!;
+        expect([last.subtype, last.payday], l.id).toEqual(l.state === "CA" && last.pe > l.end ? ["dismissal", l.end] : ["regular", last.payday]);
+        const [step] = await db.all<{ d: string }>(sql`SELECT s.detail AS d FROM offboarding_steps s JOIN offboarding_cases c ON c.id = s.case_id WHERE c.worker_id = ${l.id} AND s.kind = 'final_pay'`);
+        expect(step!.d, l.id).toMatch(last.subtype === "dismissal" ? /^Final pay on a dismissal run on the last day/ : /regular run$/);
+      }
+      // The claim paid as taxable wages is an earning on top of the salary of the paycheck it rode, and that paycheck's
+      // gross is in the claimant's imported year-to-date.
+      const late = await db.all<{ w: string; a: number; e: string; g: number }>(sql`SELECT e.worker_id AS w, e.amount_cents AS a, p.earnings_json AS e, p.gross_cents AS g FROM expenses e JOIN paychecks p ON p.id = e.paycheck_id
+        WHERE e.decision_reason_code = 'taxable_late'`);
+      expect(late).toHaveLength(1);
+      const lines = JSON.parse(late[0]!.e) as { type: string; amountCents: number }[];
+      expect(lines.find((x) => x.type === "taxable_reimbursement")?.amountCents).toBe(late[0]!.a);
+      expect(lines.reduce((a, x) => a + x.amountCents, 0)).toBe(late[0]!.g);
+      // Imported paychecks carry each health plan's employer share as the engine's benefitAmounts gives it (a health
+      // plan's share does not depend on the enrollment or the gross).
+      const plans = new Map((await db.all<Record<string, unknown>>(sql`SELECT * FROM benefit_plans`)).map((p) => [p.id as string, { id: p.id, type: p.type, pricesJson: p.prices_json, matchJson: p.match_json, pretaxCode: p.pretax_code }]));
+      const shares = await db.all<{ plan: string; er: number }>(sql`SELECT json_extract(b.value, '$.planId') AS plan, json_extract(b.value, '$.employerCents') AS er
+          FROM paychecks p JOIN payroll_runs r ON r.id = p.payroll_run_id, json_each(p.benefits_json) b WHERE r.tax_data_version = 'imported'`);
+      expect(shares.length).toBeGreaterThan(0);
+      for (const x of shares.filter((y) => plans.get(y.plan)!.type !== "401k")) {
+        expect(x.er, x.plan).toBe(payroll.benefitAmounts(plans.get(x.plan) as never, { employeeCents: null, tier: "ee", deferralBps: null } as never, 0).employerCents);
+      }
+      // The Oct 30 draft is the engine's recompute of the world: the claims approved before it was created ride it, and
+      // every approved day off in the period has its leave line.
+      const draft = (await db.all<{ ps: string; pe: string; payday: string }>(sql`SELECT period_start AS ps, period_end AS pe, payday FROM payroll_runs WHERE id = 'pay_2026_10_30'`))[0]!;
+      const fresh = new Map((await payroll.computePeriod(db as never, { companyId: "cmp_larkspur", payScheduleId: "ps_us_semimonthly", periodStart: draft.ps, periodEnd: draft.pe, payday: draft.payday },
+        { excludeYtdSources: ["payroll:pay_2026_10_30"] })).map((c) => [c.workerId, c]));
+      const stored = await db.all<{ w: string; g: number; n: number; r: number; e: string }>(sql`SELECT worker_id AS w, gross_cents AS g, net_cents AS n, reimbursements_cents AS r, earnings_json AS e FROM paychecks WHERE payroll_run_id = 'pay_2026_10_30'`);
+      for (const pc of stored) {
+        const c = fresh.get(pc.w)!;
+        expect([pc.g, pc.n, pc.r, pc.e], pc.w).toEqual([c.calc.gross_cents, c.calc.net_cents, c.reimbursementsCents, JSON.stringify(c.earnings)]);
+      }
+      const waiting = await db.all<{ id: string }>(sql`SELECT e.id FROM expenses e JOIN payroll_runs r ON r.id = 'pay_2026_10_30' WHERE e.status = 'approved' AND e.decided_at <= r.created_at`);
+      expect(waiting).toEqual([]);
+      const riding = await db.all<{ id: string; ok: number }>(sql`SELECT e.id, (SELECT COUNT(*) FROM paychecks p, json_each(p.reimbursements_json) j WHERE p.id = e.paycheck_id AND json_extract(j.value, '$.expenseId') = e.id) AS ok
+        FROM expenses e WHERE e.status = 'scheduled' AND e.payroll_run_id = 'pay_2026_10_30'`);
+      expect(riding.length).toBe(4);
+      for (const x of riding) expect(x.ok, x.id).toBe(1);
+      const leave = await db.all<{ id: string; f: string | null }>(sql`SELECT t.id, (SELECT p.flags_json FROM paychecks p WHERE p.payroll_run_id = 'pay_2026_10_30' AND p.worker_id = t.worker_id) AS f
+        FROM time_off_requests t WHERE t.status IN ('approved', 'taken') AND t.start_at <= ${draft.pe} AND t.end_at >= ${draft.ps}`);
+      expect(leave.length).toBeGreaterThanOrEqual(3);
+      for (const x of leave.filter((y) => y.f !== null)) expect(x.f, x.id).toContain(x.id);
+      // Federal deposits are due on a business day that is no legal holiday (Jan is due Tue Feb 17 after Presidents' Day).
+      const deposits = await db.all<{ p: string; d: string }>(sql`SELECT period AS p, due_on AS d FROM compliance_items WHERE kind = 'deposit' ORDER BY period`);
+      for (const x of deposits) expect([0, 6], x.p).not.toContain(new Date(`${x.d}T12:00:00Z`).getUTCDay());
+      expect(deposits.find((x) => x.p === "2026-01")?.d).toBe("2026-02-17");
+      // Filed returns have the due date the rules give and were filed by it; this year's carry the prepared return.
+      const filed = await db.all<{ f: string; p: string; due: string | null; at: string; prep: string | null }>(sql`SELECT form AS f, period AS p, due_on AS due, filed_at AS at, prepared_json AS prep FROM filings WHERE status = 'accepted'`);
+      expect(filed.length).toBe(12);
+      for (const x of filed) {
+        expect(x.due, `${x.f} ${x.p}`).toBe(complianceRules.dueOn(x.f as never, x.p));
+        expect(x.at.slice(0, 10) <= x.due!, `${x.f} ${x.p}`).toBe(true);
+        if (x.p.startsWith("2026")) expect((JSON.parse(x.prep!) as { lines: unknown[] }).lines.length, `${x.f} ${x.p}`).toBeGreaterThan(0);
+      }
+      // Each active tax account links the simulator registration it came from, completed when the account registered.
+      const regs = await db.all<{ id: string; at: string | null; num: string | null; done: string | null; rnum: string | null; st: string | null }>(sql`SELECT a.id, a.registered_at AS at, a.account_number AS num,
+          r.complete_at AS done, r.account_number AS rnum, r.status AS st FROM tax_accounts a LEFT JOIN sim_registrations r ON r.id = a.sim_application_id WHERE a.status = 'active'`);
+      for (const r of regs) expect([r.done, r.rnum, r.st], r.id).toEqual([r.at, r.num, "completed"]);
+      // The NY SUI change is one action: it created the 4.10% row and superseded the 3.80% one, when the notice was resolved.
+      const [nyAct] = await db.all<{ seq: number; ts: string }>(sql`SELECT seq, ts FROM actions WHERE command = 'tax.update_rate'`);
+      const nyRates = await db.all<{ rate: string; c: number | null; s: number | null }>(sql`SELECT rate, created_action_seq AS c, superseded_action_seq AS s FROM employer_tax_rates WHERE jurisdiction = 'NY' AND code = 'sui' ORDER BY rate`);
+      expect(nyRates).toEqual([{ rate: "0.038", c: null, s: nyAct!.seq }, { rate: "0.041", c: nyAct!.seq, s: null }]);
+      expect(nyAct!.ts).toBe("2026-02-16T18:00:00.000Z");
+      // The open tax specialist hand-off is about this year's IRS deposit schedule notice: semiweekly from Jan 1, 2027.
+      const [irs] = await db.all<{ s: string; e: string; st: string; dep: string }>(sql`SELECT n.status AS s, n.extracted_json AS e, h.status AS st, a.deposit_schedule AS dep
+        FROM handoff_cases h JOIN notices n ON n.id = h.subject_ref JOIN tax_accounts a ON a.id = n.tax_account_id WHERE h.kind = 'tax_specialist' AND h.status = 'open'`);
+      expect(JSON.parse(irs!.e)).toMatchObject({ period: "semiweekly", effectiveFrom: "2027-01-01" });
+      expect([irs!.s, irs!.dep]).toEqual(["escalated", "monthly"]);
       // Step details read as days, never ISO dates.
       const isoSteps = await db.all<{ d: string }>(sql`SELECT detail AS d FROM offboarding_steps WHERE detail GLOB '*[0-9][0-9][0-9][0-9]-[0-9][0-9]*'`);
       expect(isoSteps).toEqual([]);
