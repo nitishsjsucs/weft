@@ -60,12 +60,12 @@ under the recording (every row it adds must be new and the action chain must con
 
 ### The guided tour
 
-A three-minute walkthrough inside the app: 20 steps, about 2.5 minutes at its planned pace, with a hard budget of 180
-seconds. It starts with the agent working a California DE 2088 rate notice end to end (the notice arrives, the run
-reads it, the rate change waits in the Inbox, you approve it, the 1.5% SUI rate is live in Taxes and Compliance next
-to the compliance calendar, and the audit chain records it), then opens the flagged paychecks on the Oct 30 draft, asks
-the agent for payroll cost by month as a chart, and takes a fast lap of a person's record, Expenses, Time Off, Hiring,
-the new-hire portal, Memory, Routines and Permissions.
+A walkthrough of the agent inside the app: 15 steps, about 2.5 minutes at its planned pace, with a hard budget of 180
+seconds. It shows where you can use the agent (a right-click on the draft payroll asks about it at the cursor, and a
+chart moves over into the panel), what it can reach (your own permissions), how it stays safe (a bonus you ask for
+becomes a proposal that waits for a person, "approve everything" is refused, and every answer's numbers are checked
+against what it read), what it keeps on the record and in memory, what runs on its own (routines, background work on
+the Agent page), that it can read answers aloud, and how other tools reach it over MCP and the API.
 
 Start it from any of these:
 
@@ -73,14 +73,14 @@ Start it from any of these:
 - The Viewing as menu in the top bar: Workspace, then "Take the tour" (or "Reset workspace data..." to rebuild the rich world).
 - The command menu (Cmd or Ctrl K): "Take the tour".
 - A link: http://127.0.0.1:3070/app?tour=1 starts it, `/app?tour=<stepId>` jumps to a step (for example
-  `?tour=ask-chart`), and `&autoplay=1` lets it play by itself (it pauses when you focus the card with the keyboard).
+  `?tour=handoff`), and `&autoplay=1` lets it play by itself (it pauses when you focus the card with the keyboard).
 
 It runs best on a clean rich world: on any other world it first offers to reset the workspace data, and skipping that runs
-it on its fallbacks (a step whose data is missing says so and moves on). It approves exactly one proposal, the rate
-change, and leaves the agency filing waiting. It works on the scripted provider and on a live model; with
-`WEFT_LLM=openai` the agent steps wait for the real run, and a slow run says so and lets you carry on, so a card never
-gets stuck. There is no auto-start. The arrow keys move between steps, Escape exits, and the tour honours reduced
-motion and the phone layout. How it works and the measured timings: [docs/tour.md](docs/tour.md).
+it on its fallbacks (a step whose data is missing says so and moves on). It approves nothing: the bonus it asks for
+stays in the Inbox, and the agent setting it switches on for that step (chat may propose changes) goes back when the
+tour ends. It works on the scripted provider and on a live model; with `WEFT_LLM=openai` the four questions go to the
+real model, and a slow or failed answer says so and lets you carry on, so a card never gets stuck. There is no
+auto-start. The arrow keys move between steps and Escape exits. How it works and the measured timings: [docs/tour.md](docs/tour.md).
 
 ### The sidebar and the proposal cards
 
