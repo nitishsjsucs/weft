@@ -33,7 +33,7 @@ test("GP4: the weekly digest fires at 09:00 once, and a custom routine is drafte
     const chat = await eventually(() => weft.chat("#people-ops"), (ms) => (ms.length > chatBefore ? ms : null), "a digest in #people-ops");
     expect(chat.length).toBe(chatBefore + 1);
     await openApp(page, "/app/simulators");
-    await expect(chatChannel(page, "#people-ops")).toContainText(chat[chat.length - 1]!.text.slice(0, 40));
+    await expect(chatChannel(page, "#people-ops")).toContainText(chat[chat.length - 1]!.text.split(" on ")[0]!); // the channel shows dates as words, so stop before the date
   });
 
   await test.step("advancing again in the same slot creates no duplicate (run key)", async () => {
