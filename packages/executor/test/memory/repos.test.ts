@@ -200,15 +200,15 @@ describe("the rich world's memory on SqlRepo", () => {
     }
   }, 180_000);
 
-  it("reproduces all 59 commit SHAs and HEAD", async () => {
-    // The seed's 11 notes, the raise's timeline bullet citing its time-ordered seq, the 12 people dossiers the rich layer
-    // rewrites or adds, and the timeline bullets of its last 25 actions (24: the raise already has one), then the 9
-    // bullets the recorded showcase runs' actions appended (packages/seed/src/rich/showcase.json), after the two initial
-    // commits.
+  it("reproduces all 60 commit SHAs and HEAD", async () => {
+    // The seed's notes, the raise's timeline bullet citing its time-ordered seq, the people dossiers the rich layer
+    // rewrites or adds, and the timeline bullets of its last actions, then the bullets the recorded showcase runs'
+    // actions appended (packages/seed/src/rich/showcase.json), after the two initial commits. Re-pinned after the
+    // 2026-10-28 data cleanup and re-recording: 60 commits, 99 files.
     expect(commits).toHaveLength(60);
     expect(await sqlRepo.head()).toBe(commits.at(-1));
     expect(await sqlRepo.list()).toEqual(git(gitRoot, ["ls-files"]).trim().split("\n"));
-    expect((await sqlRepo.list())).toHaveLength(105);
+    expect((await sqlRepo.list())).toHaveLength(99);
   });
 
   it("gives the same search, read-at, history, tree, links and recall output as the git repo", async () => {
