@@ -307,14 +307,15 @@ async function seedHistory(L: Layer): Promise<void> {
       } });
     }
   }
-  // Open hand-offs to a tax specialist, and one already resolved.
+  // Open hand-offs to a tax specialist, and one already resolved, each with a reason from the hand-off reason list
+  // (contracts HandoffReason): a judgment call on a new state's setup, and a question an employee asked.
   const hand = [
     { kind: "tax_specialist", reason: "judgment_needed", summary: "The IRS notice of Oct 19 moves Larkspur to the semiweekly deposit schedule from Jan 1, 2027, since the Jul 2025 to Jun 2026 lookback period had more than $50,000 of employment tax; a tax specialist should confirm the lookback total before the schedule changes.", status: "open", createdAt: pt("2026-10-22", 10), subjectRef: "txa_0001" },
-    { kind: "tax_specialist", reason: "multi_state_withholding", summary: "Noor Castellanos's offer is for remote work from Colorado, starting Nov 2 if she accepts; confirm the CO withholding and FAMLI setup before her first payroll.", status: "acknowledged", createdAt: pt("2026-10-23", 14), subjectRef: "offr_0001", assignee: "usr_theo" },
-    { kind: "hr_person", reason: "leave_question", summary: "Talia Brennan asked about paid family leave timing; Sam answered with the NY PFL guide.", status: "resolved", createdAt: pt("2026-09-08", 11), subjectRef: "wrk_0028", resolvedAt: pt("2026-09-09", 15), note: "Answered with the NY PFL guide." },
+    { kind: "tax_specialist", reason: "judgment_needed", summary: "Noor Castellanos's offer is for remote work from Colorado, starting Nov 2 if she accepts; confirm the CO withholding and FAMLI setup before her first payroll.", status: "acknowledged", createdAt: pt("2026-10-23", 14), subjectRef: "offr_0001", assignee: "usr_theo" },
+    { kind: "hr_person", reason: "employee_asked", summary: "Talia Brennan asked about paid family leave timing; Sam answered with the NY PFL guide.", status: "resolved", createdAt: pt("2026-09-08", 11), subjectRef: "wrk_0028", workerId: "wrk_0028", resolvedAt: pt("2026-09-09", 15), note: "Answered with the NY PFL guide." },
   ];
   for (const h of hand) {
-    await L.tx.insert(handoffCases).values({ id: await newId(L.tx, "hnd_"), companyId: CO, kind: h.kind, reason: h.reason, subjectRef: h.subjectRef, workerId: null, summary: h.summary,
+    await L.tx.insert(handoffCases).values({ id: await newId(L.tx, "hnd_"), companyId: CO, kind: h.kind, reason: h.reason, subjectRef: h.subjectRef, workerId: h.workerId ?? null, summary: h.summary,
       evidenceJson: JSON.stringify([{ label: "Subject", ref: h.subjectRef }]), status: h.status, assigneePrincipalId: h.assignee ?? null, openedBy: AGENT, runId: null,
       createdAt: h.createdAt, resolvedAt: h.resolvedAt ?? null, resolutionNote: h.note ?? null });
     L.bump("handoff_cases");
