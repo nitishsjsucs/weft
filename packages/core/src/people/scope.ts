@@ -6,9 +6,9 @@
 // manager check in time_off.decide (packages/core/src/commands/time-off.ts), extended down the reporting chain.
 // A call with no human behind it (a system service, an unowned routine) is not narrowed here: the executor's own
 // grant check already applied to it.
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { ExecContext } from "@weft/contracts";
-import { offers, principals, workers, type DbTx } from "@weft/db";
+import { offers, principals, timeOffRequests, trainingAssignments, workers, type DbTx } from "@weft/db";
 import { DomainRefusal } from "../demo/define";
 
 /** Roles that read every worker's full record (their domain grants still apply). */
@@ -28,6 +28,12 @@ export interface ReadScope {
   /** Direct and indirect reports of the viewer's own worker record. */
   reports: ReadonlySet<string>;
   grants: Readonly<Record<string, string>>;
+  /**
+   * The records about one person (PERSON_RECORD: time-off requests, training assignments) whose person is the viewer
+   * or one of their reports. A proposal or audit row that names such a record is about that person; one naming a
+   * record outside this set (or any, when the set is missing) is withheld.
+   */
+  records?: ReadonlySet<string>;
 }
 
 /** The human a call acts for: the caller when a person calls, the on-behalf-of person for an agent run. */
@@ -54,6 +60,20 @@ export function reportsUnder(edges: readonly { id: string; managerId: string | n
   return out;
 }
 
+/** Ids of the records about one person that a row can name in place of the worker: time-off requests and training assignments. */
+export const PERSON_RECORD = /^(?:tor|tra)_[A-Za-z0-9]+$/;
+
+/** The person records (PERSON_RECORD) about `workerIds`, in bound-parameter-sized chunks. */
+async function personRecordsOf(tx: DbTx, companyId: string, workerIds: readonly string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (let i = 0; i < workerIds.length; i += 90) {
+    const ids = workerIds.slice(i, i + 90);
+    for (const r of await tx.select({ id: timeOffRequests.id }).from(timeOffRequests).where(and(eq(timeOffRequests.companyId, companyId), inArray(timeOffRequests.workerId, ids)))) out.add(r.id);
+    for (const r of await tx.select({ id: trainingAssignments.id }).from(trainingAssignments).where(inArray(trainingAssignments.workerId, ids))) out.add(r.id);
+  }
+  return out;
+}
+
 function parseGrants(json: string | null | undefined): Record<string, string> {
   try { return (JSON.parse(json ?? "{}") as Record<string, string>) ?? {}; } catch { return {}; }
 }
@@ -75,6 +95,22 @@ export async function readScopeFor(tx: DbTx, companyId: string, principalId: str
 /** readScopeFor the human this call acts for. */
 export function readScopeOf(tx: DbTx, ctx: Pick<ExecContext, "companyId" | "principal" | "onBehalfOf">): Promise<ReadScope | null> {
   return readScopeFor(tx, ctx.companyId, viewerIdOf(ctx));
+}
+
+/**
+ * readScopeFor with the viewer's person records (ReadScope.records) loaded: the scope every read that shows proposals
+ * or audit rows narrows with (auditRowVisible, proposalVisible). Kept apart from readScopeFor so the other narrowed
+ * reads (a polled time-off list) pay no extra statements; a scope without records withholds every row naming one.
+ */
+export async function auditScopeFor(tx: DbTx, companyId: string, principalId: string | null): Promise<ReadScope | null> {
+  const scope = await readScopeFor(tx, companyId, principalId);
+  if (!scope) return null;
+  return { ...scope, records: await personRecordsOf(tx, companyId, [...(scope.selfWorkerId ? [scope.selfWorkerId] : []), ...scope.reports]) };
+}
+
+/** auditScopeFor the human this call acts for. */
+export function auditScopeOf(tx: DbTx, ctx: Pick<ExecContext, "companyId" | "principal" | "onBehalfOf">): Promise<ReadScope | null> {
+  return auditScopeFor(tx, ctx.companyId, viewerIdOf(ctx));
 }
 
 /** True when the viewer may read this worker's full record: no narrowing, the viewer's own record, or a report. */
@@ -160,32 +196,55 @@ export function withheldSyncDetail(scope: ReadScope, detail: Record<string, unkn
 
 // ------------------------------------------------------------------------------------------------ audit rows
 
-/** The worker ids an audit row names: its args' worker_id and worker_ids, and a proposal's wrk_ subject. */
-export function workersNamed(argsJson: unknown, subjectRef: string | null = null): string[] {
-  let args: unknown = argsJson;
-  if (typeof argsJson === "string") { try { args = JSON.parse(argsJson); } catch { args = null; } }
-  const out: string[] = [];
-  if (args && typeof args === "object") {
-    const a = args as Record<string, unknown>;
-    if (typeof a.worker_id === "string") out.push(a.worker_id);
-    if (Array.isArray(a.worker_ids)) for (const w of a.worker_ids) if (typeof w === "string") out.push(w);
+const parsed = (v: unknown): unknown => { if (typeof v !== "string") return v; try { return JSON.parse(v); } catch { return null; } };
+
+/**
+ * Who an audit row names: `workers`, its args' worker_id and worker_ids at any depth (a batch's assignments and
+ * bonuses too), the wrk_ ids in its subject and a proposal's evidence; `records`, the person records (PERSON_RECORD)
+ * its args, subject and evidence name, such as a time_off.decide's request_id or a reminder's training assignments.
+ */
+export function namedInRow(argsJson: unknown, subjectRef: string | null = null, evidenceJson: unknown = null): { workers: string[]; records: string[] } {
+  const workers: string[] = [], records: string[] = [];
+  const walk = (v: unknown, key: string | null, depth: number): void => {
+    if (v === null || v === undefined || depth > 5) return;
+    if (typeof v === "string") {
+      if (key === "worker_id" || key === "worker_ids") workers.push(v);
+      else if (PERSON_RECORD.test(v)) records.push(v);
+    } else if (Array.isArray(v)) for (const x of v) walk(x, key, depth + 1);
+    else if (typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, k, depth + 1);
+  };
+  walk(parsed(argsJson), null, 0);
+  for (const m of (subjectRef ?? "").matchAll(/(?:^|[^A-Za-z0-9_])((?:wrk|tor|tra)_[A-Za-z0-9]+)/g)) (m[1]!.startsWith("wrk_") ? workers : records).push(m[1]!);
+  const evidence = parsed(evidenceJson);
+  if (Array.isArray(evidence)) {
+    for (const x of evidence) {
+      const ref = x && typeof x === "object" ? (x as { ref?: unknown }).ref : null;
+      if (typeof ref !== "string") continue;
+      if (/^wrk_[A-Za-z0-9]+$/.test(ref)) workers.push(ref);
+      else if (PERSON_RECORD.test(ref)) records.push(ref);
+    }
   }
-  if (subjectRef?.startsWith("wrk_")) out.push(subjectRef);
-  return out;
+  return { workers, records };
+}
+
+/** The worker ids an audit row names (namedInRow's workers). */
+export function workersNamed(argsJson: unknown, subjectRef: string | null = null): string[] {
+  return namedInRow(argsJson, subjectRef).workers;
 }
 
 const MONEY = /\$\s?\d/;
 
 /**
  * An audit row (an action or a proposal) a narrowed viewer may read in words: the command's domain is one they hold,
- * every worker the row names is in their reports, and a row naming no worker carries no amount. Any other row stays
- * listed with its seq, time, actor and command, and its summary or headline is withheld.
+ * every worker and person record the row names (namedInRow) is the viewer's or a report's, and a row naming no one
+ * carries no amount. Any other row stays listed with its seq, time, actor and command, and its summary or headline is
+ * withheld.
  */
-export function auditRowVisible(scope: ReadScope | null, domainOf: (command: string) => string | null | undefined, row: { command: string | null; argsJson: unknown; subjectRef?: string | null; text: string }): boolean {
+export function auditRowVisible(scope: ReadScope | null, domainOf: (command: string) => string | null | undefined, row: { command: string | null; argsJson: unknown; subjectRef?: string | null; evidenceJson?: unknown; text: string }): boolean {
   if (!scope) return true;
   if (row.command && !hasDomain(scope, domainOf(row.command) ?? "company")) return false;
-  const named = workersNamed(row.argsJson, row.subjectRef ?? null);
-  if (named.length) return named.every((w) => inScope(scope, w));
+  const named = namedInRow(row.argsJson, row.subjectRef ?? null, row.evidenceJson ?? null);
+  if (named.workers.length || named.records.length) return named.workers.every((w) => inScope(scope, w)) && named.records.every((r) => scope.records?.has(r) === true);
   return !MONEY.test(row.text);
 }
 

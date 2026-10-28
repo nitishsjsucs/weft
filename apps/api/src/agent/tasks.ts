@@ -16,7 +16,7 @@ import { and, asc, desc, eq } from "drizzle-orm";
 import type { ApprovalCardW3, ExecutorBundle, ProposalDecided, RunStepRow } from "@weft/contracts";
 import { agentRuns, execRuns, principals, proposals, settings, type Db } from "@weft/db";
 import { createRunStore, runCapScaleFor, type WeftAgentRuntime } from "@weft/agent";
-import { proposalVisible, readScopeFor } from "@weft/core";
+import { auditScopeFor, proposalVisible } from "@weft/core";
 import { approvalCardOf, checkSceneRoute, executorInternals, untrustedFlagging } from "@weft/executor";
 import type { RunAdmission } from "../../../../packages/contracts/src/ext/cf-platform";
 import {
@@ -321,7 +321,7 @@ export async function taskFinale(db: Db, input: { run: { id: string; companyId: 
   if (input.run.status !== "waiting") return null;
   const lastTerminal = [...input.steps].reverse().find((s) => s.stage === "terminal");
   const lines = (lastTerminal?.result as { finale?: { perCard?: Record<string, string>; after?: string | null; answer?: string | null } } | null)?.finale ?? {};
-  const scope = await readScopeFor(db, input.run.companyId, input.viewerId);
+  const scope = await auditScopeFor(db, input.run.companyId, input.viewerId);
   const pending = input.filed.filter((p) => p.status === "pending" && proposalVisible(scope, p));
   const cards: ApprovalCardW3[] = [];
   for (const p of pending) cards.push(await approvalCardOf(db, p));

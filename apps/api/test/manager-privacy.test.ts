@@ -3,10 +3,10 @@
 // chat agent acting for Imani, her own UI and MCP calls, the audit reads, the Workday and Greenhouse reads, the
 // worker routes, and the domains her grants already close. Scripted provider only; nothing here calls a live model.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { CHAT_TOOLS_W3, type HumanSession, type ToolOutcome } from "@weft/contracts";
 import { reportsUnder } from "@weft/core";
-import { principals, workers } from "@weft/db";
+import { principals, proposals, timeOffRequests, trainingAssignments, workers } from "@weft/db";
 import { registered } from "../src/agent/chat-allowlist";
 import { createTestWeft, type TestWeft } from "../src/testing";
 
@@ -183,6 +183,39 @@ describe("other reads a manager reaches", () => {
     expect((await weft.app.request(`/v1/proposals/${id}`, { headers: weft.uiHeaders("usr_imani") })).status).toBe(404);
     const report = await weft.executor.human.exec(session("usr_imani"), "reports.breakdown", { metric: "payroll_cost_by_state", from: "2026-01-01", to: "2026-10-26" });
     expect(report.ok).toBe(false);
+  });
+
+  it("a proposal naming a time-off request or training assignments instead of the worker follows the person read scope", async () => {
+    const mine = reportsUnder(await weft.db.select({ id: workers.id, managerId: workers.managerId }).from(workers), IMANI);
+    const requests = await weft.db.select({ id: timeOffRequests.id, workerId: timeOffRequests.workerId }).from(timeOffRequests);
+    const assignments = await weft.db.select({ id: trainingAssignments.id, workerId: trainingAssignments.workerId }).from(trainingAssignments);
+    const inside = requests.find((r) => mine.has(r.workerId))!, outside = requests.find((r) => !mine.has(r.workerId) && r.workerId !== IMANI)!;
+    const ownTraining = assignments.filter((a) => mine.has(a.workerId)), otherTraining = assignments.filter((a) => !mine.has(a.workerId) && a.workerId !== IMANI);
+    expect(inside && outside && ownTraining.length && otherTraining.length, "the world has requests and training on both sides").toBeTruthy();
+    // The shapes the seeded history and the routines file: a bare request subject with only the request as evidence,
+    // and a reminder batch with no args whose evidence lists its training assignments.
+    const at = { createdAt: "2026-10-20T16:00:00.000Z", expiresAt: "2099-01-01T00:00:00.000Z", status: "pending", companyId: "cmp_larkspur", kind: "action", domain: "people", onBehalfOf: "usr_dana" };
+    const decide = (id: string, tor: string) => ({ ...at, id, command: "time_off.decide", argsJson: JSON.stringify({ request_id: tor, decision: "approve" }), subjectRef: tor, headline: "Approve a vacation (16 h)",
+      diffJson: JSON.stringify([{ label: "Status", before: "pending", after: "approved" }]), evidenceJson: JSON.stringify([{ label: "Request", ref: tor }]) });
+    const remind = (id: string, refs: string[]) => ({ ...at, id, command: "training.send_reminders", argsJson: "{}", subjectRef: "training", headline: `Email ${refs.length} training reminders`,
+      diffJson: JSON.stringify(refs.map(() => ({ label: "California harassment prevention", before: "assigned", after: "reminded" }))), evidenceJson: JSON.stringify(refs.map((ref) => ({ label: "Assignment", ref }))) });
+    await weft.db.insert(proposals).values([decide("prp_9801", inside.id), decide("prp_9802", outside.id), remind("prp_9803", ownTraining.map((a) => a.id)), remind("prp_9804", [ownTraining[0]!.id, otherTraining[0]!.id])]);
+    const listed = async (who: string) => ((await (await weft.app.request("/v1/proposals?status=pending&limit=100", { headers: weft.uiHeaders(who) })).json()) as { data: { id: string }[] }).data.map((p) => p.id);
+    const imani = await listed("usr_imani");
+    expect(imani).toContain("prp_9801");
+    expect(imani).toContain("prp_9803");
+    expect(imani).not.toContain("prp_9802");
+    expect(imani).not.toContain("prp_9804");
+    expect((await weft.app.request("/v1/proposals/prp_9802", { headers: weft.uiHeaders("usr_imani") })).status).toBe(404);
+    const vic = await listed("usr_dana");
+    for (const id of ["prp_9801", "prp_9802", "prp_9803", "prp_9804"]) expect(vic).toContain(id);
+    // The agent acting for her reads the same set.
+    const handle = await weft.executor.runs.openChatRun(session("usr_imani"), { threadId: null, surface: "human_ui" });   // no allowlist: a test handle
+    const rows = done<{ proposals: { id: string }[] }>(await weft.executor.agent.exec(handle, { callId: "lst1", command: "proposals.list", args: { status: "pending", limit: 20 } })).proposals.map((p) => p.id);
+    expect(rows).toContain("prp_9801");
+    expect(rows).not.toContain("prp_9802");
+    expect(rows).not.toContain("prp_9804");
+    await weft.db.delete(proposals).where(inArray(proposals.id, ["prp_9801", "prp_9802", "prp_9803", "prp_9804"]));
   });
 
   it("payroll, expenses and benefits reads stay closed by her grants", async () => {

@@ -8,7 +8,7 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import { CHAT_TASK_READ_TOOLS, CHAT_TOOLS, Forbidden, idInMessage, NotFound, ReportResult, TASK_CODE_READS, Unauthorized, ValidationError, type ApprovalCardW3, type ExecutorBundle, type HumanSession, type Proposal, type RunStepRow } from "@weft/contracts";
 import { agentRuns, execRuns, filings, notices, offboardingCases, payrollRuns, principals, proposals, routineRuns, routines, runArtifacts, taxAccounts, withWriteLock, workers, type Db } from "@weft/db";
 import { answerForThread, answerSources, assistUntrustedSource, closingShow, codeSpoken, createRunStore, handoffPageLine, resolveAssist, spokenOf, summarize, type ChatContextSource, type WeftAgentRuntime } from "@weft/agent";
-import { proposalVisible, readScopeFor } from "@weft/core";
+import { auditScopeFor, proposalVisible } from "@weft/core";
 import { approvalCardOf, assistScreenKey, executorInternals, fileRunFiles } from "@weft/executor";
 import {
   anchorOn, answerShape, ASK_SOURCES, ASSIST_ANCHORS, ASSIST_COPY, AssistInput, assistKnownRecords, assistPageName, assistRecordIds, assistToolsFor, checkRoute, cleanAssistInput, fillSelectors,
@@ -95,7 +95,7 @@ export function createChatContextSource(db: Db, deps: ChatContextDeps = {}): Cha
       for (const w of active) byState.set(w.state ?? "none", (byState.get(w.state ?? "none") ?? 0) + 1);
       const drafts = await db.select().from(payrollRuns).where(and(eq(payrollRuns.companyId, companyId), eq(payrollRuns.status, "draft")));
       // The open-loops board reads only what this person's own Inbox shows them (proposalVisible, as GET /v1/proposals).
-      const viewerScope = await readScopeFor(db, companyId, run?.onBehalfOf ?? null);
+      const viewerScope = await auditScopeFor(db, companyId, run?.onBehalfOf ?? null);
       const open = (await db.select().from(proposals).where(and(eq(proposals.companyId, companyId), eq(proposals.status, "pending"))).orderBy(desc(proposals.createdAt)))
         .filter((p) => proposalVisible(viewerScope, p));
       const openNotices = await db.select({ id: notices.id, kind: notices.kind, respondBy: notices.respondBy }).from(notices).where(and(eq(notices.companyId, companyId), inArray(notices.status, ["new", "in_review", "proposed"])));
@@ -452,7 +452,7 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
     // Only those the viewer could read in their own Inbox (the proposals routes' rule): the executor refuses the card
     // for a proposal outside a narrowed person's scope, and a run recorded before that, or a proposal whose subject
     // moved out of their reports since, is narrowed here as well.
-    const scope = shown.length ? await readScopeFor(weft.db, run.companyId, c.var.session?.principalId ?? null) : null;
+    const scope = shown.length ? await auditScopeFor(weft.db, run.companyId, c.var.session?.principalId ?? null) : null;
     const extra = shown.length ? (await weft.db.select().from(proposals).where(and(inArray(proposals.id, shown), eq(proposals.companyId, run.companyId)))).filter((p) => proposalVisible(scope, p)) : [];
     const propRows = [...filed, ...extra];
     const props = propRows.map(toProposal);

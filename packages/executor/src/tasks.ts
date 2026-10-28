@@ -12,7 +12,7 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { formatCents, Refused } from "@weft/contracts";
-import { auditRowVisible, proposalVisible, readScopeOf, WITHHELD_SUMMARY, type ReadScope, type WeftCommand } from "@weft/core";
+import { auditRowVisible, auditScopeOf, proposalVisible, WITHHELD_SUMMARY, type ReadScope, type WeftCommand } from "@weft/core";
 import { actions, execRuns, principals, proposals, type DbTx } from "@weft/db";
 import { ASSIST_COPY, recordReadOf } from "../../contracts/src/ext/assist";
 import { reasonCodeOf } from "../../contracts/src/ext/present";
@@ -105,7 +105,7 @@ export function taskCommands(e: Engine): WeftCommand[] {
     async run(i, ctx, deps) {
       const ids = [...new Set(i.proposal_ids)];
       const found = await deps.tx.select().from(proposals).where(and(inArray(proposals.id, ids), eq(proposals.companyId, ctx.companyId)));
-      const scope = await readScopeOf(deps.tx, ctx);
+      const scope = await auditScopeOf(deps.tx, ctx);
       const rows: ProposalReadRow[] = [];
       for (const id of ids) {
         const p = found.find((x) => x.id === id);
@@ -134,7 +134,7 @@ export function taskCommands(e: Engine): WeftCommand[] {
       if (i.subject_id) conds.push(eq(proposals.subjectRef, i.subject_id));
       const viewer = ctx.principal.kind === "human" ? ctx.principal.id : ctx.onBehalfOf;
       if (i.mine_only && viewer) conds.push(eq(proposals.onBehalfOf, viewer));
-      const scope = await readScopeOf(deps.tx, ctx);
+      const scope = await auditScopeOf(deps.tx, ctx);
       const all = await deps.tx.select().from(proposals).where(and(...conds)).orderBy(desc(proposals.createdAt), desc(proposals.id)).limit(200);
       const visible = all.filter((p) => proposalVisible(scope, p) && p.kind !== "suggestion");
       const rows: ProposalReadRow[] = [];
@@ -170,7 +170,7 @@ export function taskCommands(e: Engine): WeftCommand[] {
         const [r] = await deps.tx.select({ onBehalfOf: execRuns.onBehalfOf, companyId: execRuns.companyId }).from(execRuns).where(eq(execRuns.id, runId)).limit(1);
         if (!r || r.companyId !== ctx.companyId || r.onBehalfOf !== ctx.onBehalfOf) throw new Refused("UNKNOWN_REFERENCE", `No task run ${runId} of yours`);
       }
-      const scope = await readScopeOf(deps.tx, ctx);
+      const scope = await auditScopeOf(deps.tx, ctx);
       const filed = await deps.tx.select().from(proposals).where(and(eq(proposals.proposerRunId, runId), eq(proposals.companyId, ctx.companyId))).orderBy(proposals.createdAt, proposals.id);
       const rows: ProposalReadRow[] = [];
       for (const p of filed) if (proposalVisible(scope, p)) rows.push(await rowOf(e, deps.tx, p, ctx, scope));
@@ -193,7 +193,7 @@ export function taskCommands(e: Engine): WeftCommand[] {
     async run(i, ctx, deps) {
       const [a] = await deps.tx.select().from(actions).where(eq(actions.actionId, i.action_id)).limit(1);
       if (!a) throw new Refused("UNKNOWN_REFERENCE", `No audit entry ${i.action_id}`);
-      const scope = await readScopeOf(deps.tx, ctx);
+      const scope = await auditScopeOf(deps.tx, ctx);
       const open = auditShows(e, scope)(a.command, a.argsJson, null, a.summary);
       const entryRow = {
         seq: a.seq, action_id: a.actionId, ts: a.ts, actor: `${a.actorKind}:${a.actorId}`, command: a.command, summary: open ? a.summary : WITHHELD_SUMMARY,

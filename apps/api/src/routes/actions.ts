@@ -4,7 +4,7 @@ import { and, asc, desc, eq, gt, isNotNull, lt, or, type SQL } from "drizzle-orm
 import { z } from "zod";
 import { NotFound, Unauthorized, ValidationError, type Action } from "@weft/contracts";
 import { actions } from "@weft/db";
-import { auditRowVisible, commandDomain, readScopeFor, WITHHELD_SUMMARY, type ReadScope } from "@weft/core";
+import { auditRowVisible, auditScopeFor, commandDomain, WITHHELD_SUMMARY, type ReadScope } from "@weft/core";
 import type { Weft, WeftEnv } from "../http/context";
 import { parsePage, toPage } from "../http/paging";
 import { kick, redactJson } from "./proposals";
@@ -64,7 +64,7 @@ export function actionsRoutes(weft: Weft): Hono<WeftEnv> {
     const order = byTime && !page.afterId ? [desc(actions.ts), desc(actions.seq)] : [page.afterId ? asc(actions.seq) : desc(actions.seq)];
     const rows = await weft.db.select().from(actions).where(conds.length ? and(...conds) : undefined).orderBy(...order).limit(page.limit + 1);
     const rev = await reversals();
-    const scope = await readScopeFor(weft.db, c.var.session.companyId, c.var.session.principalId);
+    const scope = await auditScopeFor(weft.db, c.var.session.companyId, c.var.session.principalId);
     return c.json(redactJson(weft, toPage(rows.map((x) => scoped(scope, toAction(x, rev.get(x.seq) ?? null), x.argsJson)), page.limit)));
   });
 
@@ -79,7 +79,7 @@ export function actionsRoutes(weft: Weft): Hono<WeftEnv> {
     const [row] = await weft.db.select().from(actions).where(eq(actions.seq, seq)).limit(1);
     if (!row) throw new NotFound(`No action #${seq}`);
     const rev = await reversals();
-    const scope = await readScopeFor(weft.db, c.var.session.companyId, c.var.session.principalId);
+    const scope = await auditScopeFor(weft.db, c.var.session.companyId, c.var.session.principalId);
     return c.json(redactJson(weft, scoped(scope, toAction(row, rev.get(seq) ?? null), row.argsJson)));
   });
 
