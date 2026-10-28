@@ -187,6 +187,7 @@ export const AGENT_MODE_COPY = {
   modePill: "Agent mode · Esc to leave",
   talking: "Talking… release to send",
   viewDetails: "View more details",
+  /** The card's header button, and the status pill's own press while it works (it flies into the panel early). */
   openInPanel: "Open in panel",
   /** The Agent page has no panel: the card's header button brings the turn into view in the page's own feed, below. */
   showBelow: "Show below",
@@ -210,17 +211,6 @@ export const AGENT_MODE_COPY = {
   /** An answer with no prose of its own (it only moved the page); on the Agent page its steps are below. */
   noWords: "Done. Open in panel shows the steps it took.",
   noWordsBelow: "Done. The steps it took are below.",
-  /**
-   * The status pill at the cursor once the turn is the panel's (hand-off variant 1, Nitish 2026-10-27): its answer is
-   * ready there, or changes it filed wait for a decision there, or it ended without an answer. The Agent page has no
-   * panel: the turn is below, in its feed.
-   */
-  ready: "Ready in the panel",
-  readyBelow: "Ready below",
-  decision: "Needs your decision in the panel",
-  decisionBelow: "Needs your decision below",
-  failed: "Something went wrong. See the panel.",
-  failedBelow: "Something went wrong. See below.",
   speakNow: "Speak now.",
   handsFree: "Listening hands-free. Pauses never send: double right-click or press Enter to send, Esc to cancel.",
   holdHint: "Talking. Release the right button to send.",

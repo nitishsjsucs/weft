@@ -36,8 +36,11 @@ describe("motion tokens", () => {
     expect(DURATION.enter).toBe(200);
     expect(RISE_PX).toBe(4);
     expect(STAGGER_MS).toBe(40);
-    // every UI duration stays under 300 ms except the drawer, which the research allows up to 400 ms
-    for (const [name, ms] of Object.entries(DURATION)) if (name !== "drawer") expect(ms, name).toBeLessThan(300);
+    // every UI duration stays under 300 ms except the drawer, which the research allows up to 400 ms, and the pill's
+    // flight into the panel, which Nitish set at about 450 to 600 ms (2026-10-27)
+    for (const [name, ms] of Object.entries(DURATION)) if (name !== "drawer" && name !== "fly") expect(ms, name).toBeLessThan(300);
+    expect(DURATION.fly).toBeGreaterThanOrEqual(450);
+    expect(DURATION.fly).toBeLessThanOrEqual(600);
   });
 
   it("reduced motion turns every revamp duration, the stagger and the movement off", () => {

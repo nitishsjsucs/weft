@@ -2,8 +2,8 @@
 // One chat turn's parts (UI revamp features 2 and 4), shared by the docked panel and the Agent page so the two never
 // disagree: the person's question as a soft grey bubble (a small red-orange arrow inside when it was asked at the
 // cursor), the one quiet work line that opens to the steps, up to four outline action buttons under the answer (the
-// rest in More), Copy and Retry as quiet icons, a named citation chip with its hover card, and the quiet note a turn
-// ends on when it did not finish. Built from the shadcn-derived primitives in @weft/ui (MIT; NOTICE).
+// rest in More), Copy and Retry as quiet icons, a citation chip named for its source that opens it with its hover card,
+// and the quiet note a turn ends on when it did not finish. Built from the shadcn-derived primitives in @weft/ui (MIT; NOTICE).
 import Link from "next/link";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, Ellipsis, Mic, MousePointer2, RotateCcw } from "lucide-react";
@@ -14,7 +14,7 @@ import {
 } from "@weft/ui/components";
 import { cn } from "@weft/ui";
 import { staggerDelay } from "@weft/ui/motion";
-import { CHAT_TURN_TID, TURN_ACTIONS_MAX } from "../../../../../../packages/contracts/src/ext/chat-turn";
+import { CHAT_TURN_TID, TURN_ACTIONS_MAX, type AnswerSource } from "../../../../../../packages/contracts/src/ext/chat-turn";
 import { CONVERSATION_COPY as C } from "../../assist/copy";
 import type { CiteInfo } from "./work-line";
 
@@ -24,8 +24,7 @@ export const TURN_COPY = {
   retry: "Retry",
   more: "More",
   open: "Open",
-  source: (n: number) => `Source ${n}`,
-  sourceAria: (n: number, label: string | null) => (label ? `Source ${n}: ${label}` : `Source ${n}: a tool result in this run`),
+  sourceAria: (label: string, where: string) => `Source: ${label}. ${where}`,
 } as const;
 
 /** A quiet hint on hover (and keyboard focus) for an icon or a control; the control keeps its own aria-label. */
@@ -215,25 +214,32 @@ export function AnswerFooter({ text, onRetry, quiet = false }: { text: string; o
 // ---- citation chips --------------------------------------------------------------------------------------------
 
 /**
- * A cited result as a small named chip ("Oct 30 run") in the answer, linking to the result on the run page. Hovering
- * or focusing it opens a card with the record's kind, up to 150 characters of what the step returned, and Open.
+ * A cited result as a small gray chip in the answer, named for the thing its line is about (answer sources, Nitish
+ * 2026-10-27: "Ruth Okoro's time off", "8 approvals"). Pressed, it opens that thing's own page in this tab with the
+ * thing ringed (`onOpen`, the bridge's openSource); its link is that page too, so a new tab or window keeps the
+ * browser's own way. Hovering or focusing it opens a card with the record's kind and up to 150 characters of what the
+ * step returned, where the chip goes, and Open, which goes there as well. A citation with no source is no chip.
  */
-export function CitationChip({ n, id, href, info }: { n: number; id: string | undefined; href: string; info: CiteInfo | null }) {
-  const label = info?.label ?? TURN_COPY.source(n);
+export function CitationChip({ source, href, info, onOpen }: { source: AnswerSource; href: string; info: CiteInfo | null; onOpen: () => void }) {
+  const go = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    onOpen();
+  };
   const chip = (
-    <Link href={href} data-testid="agent-answer-cite" data-cite={id} aria-label={TURN_COPY.sourceAria(n, info?.label ?? null)}
-      className="mr-px ml-0.5 inline-flex h-5 max-w-[12rem] -translate-y-px items-center rounded-md bg-gray-a3 px-1.5 align-middle text-1 leading-none font-medium text-gray-11 no-underline transition-colors duration-150 outline-none hover:bg-gray-a4 hover:text-foreground focus-visible:ring-2 focus-visible:ring-[var(--blue-9)]">
-      <span className="truncate">{label}</span>
+    <Link href={href} onClick={go} data-testid="agent-answer-cite" data-cite={source.cite} data-route={source.route} aria-label={TURN_COPY.sourceAria(source.label, source.where)}
+      className="mr-px ml-0.5 inline-flex h-5 max-w-[14rem] -translate-y-px items-center rounded-md bg-gray-a3 px-1.5 align-middle text-1 leading-none font-medium text-gray-11 no-underline transition-colors duration-150 outline-none hover:bg-gray-a4 hover:text-foreground focus-visible:ring-2 focus-visible:ring-[var(--blue-9)]">
+      <span className="truncate">{source.label}</span>
     </Link>
   );
-  if (!info) return chip;
   return (
     <HoverCard>
       <HoverCardTrigger asChild>{chip}</HoverCardTrigger>
       <HoverCardContent data-testid={CHAT_TURN_TID.citeCard} data-agent-panel-overlay="" className="flex w-64 flex-col gap-1">
-        <span className="text-0 font-medium tracking-wide text-gray-10 uppercase">{info.kind}</span>
-        <span className="text-[13px] leading-5 break-words text-gray-12">{info.detail}</span>
-        <Link href={href} className="mt-1 w-fit text-1 font-medium text-gray-11 underline underline-offset-3 hover:text-foreground">{TURN_COPY.open}</Link>
+        {info ? <span className="text-0 font-medium tracking-wide text-gray-10 uppercase">{info.kind}</span> : null}
+        {info ? <span className="text-[13px] leading-5 break-words text-gray-12">{info.detail}</span> : null}
+        <span data-testid={CHAT_TURN_TID.citeWhere} className="text-1 text-gray-10">{source.where}</span>
+        <Link href={href} onClick={go} className="mt-1 w-fit text-1 font-medium text-gray-11 underline underline-offset-3 hover:text-foreground">{TURN_COPY.open}</Link>
       </HoverCardContent>
     </HoverCard>
   );

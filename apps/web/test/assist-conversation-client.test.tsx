@@ -13,7 +13,7 @@ import { ASSIST_TID, type AssistEffect, type ClosingChip } from "../../../packag
 import type { RunStepRow } from "@weft/contracts";
 import {
   answerHome, askedMeta, autoCloseMs, chipsFor, chipText, CONVERSATION_IDLE_MS, CONVERSATION_KEY, conversationKey, continuesConversation, conversationTitleOf, deicticChips, deicticPlan, DOCK_MIN_PX,
-  effectLine, escapeLayer, filedNotice, filedPending, followWindowListens, heldEnd, heldLine, isPanelHotkey, KEEP_LISTENING_MS, keepTalkingLine, LEAD_CHARS, leadSentence, liveFieldHeight, logLine, placeAnswer,
+  effectLine, escapeLayer, filedNotice, filedPending, followWindowListens, heldEnd, isPanelHotkey, KEEP_LISTENING_MS, keepTalkingLine, LEAD_CHARS, leadSentence, liveFieldHeight, logLine, placeAnswer,
   pointerLine, POINTER_MS, pointerStatus, readConversation, readsDeictic, readsNewQuestion, readsStopWord, resolveRunAlias, spokenLine, TASK_LINE_MS, taskDotLabel, taskDotOf, taskStateLine,
   TITLE_CHARS, touchConversation, turnsFromRows, turnVoiceLine, writeConversation, type TurnChips,
 } from "../src/components/assist/conversation-core";
@@ -100,7 +100,7 @@ describe("where an answer goes", () => {
     expect(placeAnswer({ shape: "long", width: 390, overflow: "open" })).toBe("panel");
   });
 
-  it("at the desk an answer that cannot live in the card is the panel's: long, a chart, or more than one Show me chip (hand-off variant 1)", () => {
+  it("at the desk an answer that cannot live in the card is the panel's: long, a chart, or more than one record", () => {
     expect(answerHome({ shape: "short", chips: 0, charts: 0 })).toBe("card");
     expect(answerHome({ shape: "short", chips: 1, charts: 0 }), "one Show me chip fits the card's action row").toBe("card");
     expect(answerHome({ shape: "long", chips: 0, charts: 0 })).toBe("panel");
@@ -108,7 +108,7 @@ describe("where an answer goes", () => {
     expect(answerHome({ shape: "short", chips: 0, charts: 1 })).toBe("panel");
   });
 
-  it("the status pill says how the turn the panel holds ended: ready, a decision waits, stopped, or failed; nothing while it works", () => {
+  it("how the run behind the status pill ended: ready, a decision waits, stopped, or failed; nothing while it works", () => {
     for (const status of [undefined, null, "queued", "running"]) expect(heldEnd({ status, pending: 0 }), String(status)).toBeNull();
     expect(heldEnd({ status: "done", pending: 0 })).toBe("ready");
     expect(heldEnd({ status: "waiting", pending: 2 })).toBe("decision");
@@ -116,14 +116,10 @@ describe("where an answer goes", () => {
     expect(heldEnd({ status: "held", pending: 1 })).toBe("decision");
     expect(heldEnd({ status: "cancelled", pending: 0 })).toBe("stopped");
     for (const status of ["failed", "refused", "expired", "escalated"]) expect(heldEnd({ status, pending: 0 }), status).toBe("failed");
-    expect(heldLine("ready")).toBe("Ready in the panel");
-    expect(heldLine("decision")).toBe("Needs your decision in the panel");
-    expect(heldLine("stopped")).toBe("Stopped. Nothing else changes.");
-    expect(heldLine("failed")).toBe("Something went wrong. See the panel.");
-    // The Agent page has no panel: the turn is below, in its feed.
-    expect(heldLine("ready", true)).toBe("Ready below");
-    expect(heldLine("decision", true)).toBe("Needs your decision below");
-    expect(heldLine("failed", true)).toBe("Something went wrong. See below.");
+    // Every end but a stop flies the pill into the panel (Nitish 2026-10-27): the pill no longer says Ready in the panel
+    // or Needs your decision in the panel, and its words for those ends are gone.
+    const copy = srcOf("assist/copy.ts");
+    for (const w of ["Ready in the panel", "Ready below", "Needs your decision in the panel", "Needs your decision below", "Something went wrong. See the panel."]) expect(copy, w).not.toContain(`"${w}"`);
   });
 
   it("the switch assist.overflow.overlay defaults to open and can be flipped without a rebuild", () => {

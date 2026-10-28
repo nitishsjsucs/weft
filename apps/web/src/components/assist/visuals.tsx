@@ -1,8 +1,8 @@
 "use client";
 // The cursor assistant's visuals (research/cursor-assistant.md 4.5): the icon docked in a phone's corner, the cards
-// placed next to the pointer, and the pointer that glides to a target along a short curve and rings it with the guided
-// tour's ring and a two-to-four-word label. They reuse the tour's ring, geometry and reduced-motion rules, so the
-// assistant and the tour look like one system. Agent mode's own visuals are in agent-mode.tsx.
+// placed next to the pointer, and the agent's ring on what it shows: the guided tour's ring in the agent red-orange,
+// with no arrow and no label bubble (Nitish, 2026-10-27). They reuse the tour's ring, geometry and reduced-motion
+// rules, so the assistant and the tour look like one system. Agent mode's own visuals are in agent-mode.tsx.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Sparkles } from "lucide-react";
@@ -13,10 +13,9 @@ import { W3_TOPBAR_SHELL_DOM } from "../../../../../packages/contracts/src/ext/w
 import { placeCard, rectOf, type Rect } from "../tour/geometry";
 import { TourRing } from "../tour/tour-ring";
 import { reducedMotion } from "../tour/dom";
-import { viewportRect, visibleRect } from "../tour/layout";
+import { visibleRect } from "../tour/layout";
 import { ASSIST_COPY } from "./copy";
 import { DOCK_MIN_PX } from "./conversation-core";
-import { placeBubble, pointerTip } from "./pointer-core";
 
 /**
  * The open modal layer (a drawer or dialog) the assistant's interactive surfaces must live inside, or null. A modal
@@ -85,7 +84,7 @@ export function sameRect(a: Rect | null, b: Rect | null): boolean {
 
 /**
  * An element's rect, read once a frame while it is given (as the tour's ring follows its target): through a scroll,
- * a resize or a layout shift, the label bubble, the pointer and the card that avoids it move with what is ringed.
+ * a resize or a layout shift, the ring and the card that avoids it move with what is ringed.
  * Null when there is none or it left the page; no frame loop runs without one. `visible`: only the part that can be
  * seen (the window and every clipping ancestor cut it), null while none of it can.
  */
@@ -303,65 +302,59 @@ export function CursorIcon({ onOpen, hidden, docked }: { onOpen: (at: { x: numbe
   );
 }
 
+/** The agent's ring in its own red-orange (tokens.css --agent) over the tour ring's geometry; the tour keeps its colour. */
+const AGENT_RING_CSS = "[data-agent-ring] .weft-tour-ring{border-color:var(--agent);box-shadow:inset 0 0 0 2px color-mix(in oklab,var(--agent) 22%,transparent)}";
+/** Keys that scroll the page: pressed outside a field, they end the ring as a wheel does. */
+const SCROLL_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
+
 /**
- * The pointer that glides from `from` to the target along a short curve, then the ring and the label bubble. All of it
- * is visual: the label is read out through the answer card's live region, which is open before it is written.
+ * The agent's outline on what it shows (Nitish, 2026-10-27): the tour's ring in the agent red-orange around the
+ * target, following it through a scroll or a resize, with no arrow and no label bubble. `label` names what it rings
+ * (data-label), and the ring's own polite status region says it once the ring is up, whether or not a card is open (a
+ * chip pressed in the panel has none, and the pill that flew into the panel took its card with it). `onShown`: the ring
+ * is up. `untilInput`: the ring goes when the person clicks or scrolls (a press anywhere, a wheel, a touch drag, a
+ * scroll key outside a field), and `onGone` says so; a narrated task's replay moves its own rings and passes false.
  */
-export function AssistPointer({ target, label, from, onArrived }: { target: HTMLElement; label: string; from: { x: number; y: number }; onArrived?: () => void }) {
-  const dot = useRef<HTMLDivElement | null>(null);
-  const [arrived, setArrived] = useState(false);
-  const bubbleEl = useRef<HTMLDivElement | null>(null);
-  const [bubble, setBubble] = useState<{ left: number; top: number; side: string } | null>(null);
+export function AgentRing({ target, label, onShown, onGone, untilInput = true }: { target: HTMLElement; label: string; onShown?: () => void; onGone?: () => void; untilInput?: boolean }) {
+  const [gone, setGone] = useState(false);
+  const [said, setSaid] = useState("");
+  const shown = useRef(onShown);
+  shown.current = onShown;
+  const ended = useRef(onGone);
+  ended.current = onGone;
   useEffect(() => {
-    setArrived(false);
-    const el = dot.current;
-    // The tip lands on the part of the target that can be seen, where the ring is drawn (a section scrolled half under
-    // the header, a panel taller than the window).
-    const to = pointerTip(visibleRect(target) ?? rectOf(target.getBoundingClientRect()));
-    if (!el || reducedMotion()) { if (el) el.style.transform = `translate3d(${to.x}px, ${to.y}px, 0)`; setArrived(true); return; }
-    // A quadratic curve that bows away from the straight line, 420 ms, ease out.
-    const c = { x: (from.x + to.x) / 2 - (to.y - from.y) * 0.25, y: (from.y + to.y) / 2 + (to.x - from.x) * 0.25 };
-    const t0 = performance.now();
-    let raf = 0;
-    const step = (now: number) => {
-      const t = Math.min(1, (now - t0) / 420), k = 1 - (1 - t) ** 3;
-      const x = (1 - k) ** 2 * from.x + 2 * (1 - k) * k * c.x + k ** 2 * to.x, y = (1 - k) ** 2 * from.y + 2 * (1 - k) * k * c.y + k ** 2 * to.y;
-      el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-      if (t < 1) raf = requestAnimationFrame(step); else setArrived(true);
+    setGone(false);
+    shown.current?.();
+    // Written a moment after the region is in the page, so it is announced rather than read as the region's first content.
+    setSaid("");
+    const t = setTimeout(() => setSaid(label), 60);
+    return () => clearTimeout(t);
+  }, [target, label]);
+  useEffect(() => {
+    if (!untilInput) return;
+    const end = () => { setGone(true); ended.current?.(); };
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target instanceof HTMLElement ? e.target : null;
+      if (SCROLL_KEYS.has(e.key) && !(t && (t.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))) end();
     };
-    raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
-  }, [target, from.x, from.y]);
-  const arrivedCb = useRef(onArrived);
-  arrivedCb.current = onArrived;
-  useEffect(() => { if (arrived) arrivedCb.current?.(); }, [arrived]);
-  // Once there, the pointer and the bubble follow the target each frame, as the ring does: a scroll or a resize never
-  // leaves them beside someone else's card.
-  const live = useTrackedRect(arrived ? target : null, true);
-  useLayoutEffect(() => {
-    if (!arrived || !live) { if (arrived) setBubble(null); return; }
-    const el = dot.current;
-    const tip = pointerTip(live);
-    if (el) el.style.transform = `translate3d(${tip.x}px, ${tip.y}px, 0)`;
-    // Its rendered size (it is in the page, hidden, from the frame the pointer arrives; w-max keeps a spot near the
-    // window edge from narrowing it), else an estimate.
-    const b = bubbleEl.current;
-    const size = b && b.offsetWidth ? { width: b.offsetWidth, height: b.offsetHeight } : { width: Math.min(220, 24 + label.length * 7.5), height: 24 };
-    // Beside the edge the pointer rests at, clear of the assistant's own cards (the answer, a walkthrough).
-    const cards = [...document.querySelectorAll(".weft-assist-card")].map((c) => rectOf(c.getBoundingClientRect()));
-    setBubble(placeBubble({ visible: live, viewport: viewportRect(), size, avoid: cards }));
-  }, [arrived, live?.left, live?.top, live?.right, live?.bottom, label]); // eslint-disable-line react-hooks/exhaustive-deps
+    const opts = { capture: true, passive: true } as const;
+    window.addEventListener("pointerdown", end, opts);
+    window.addEventListener("wheel", end, opts);
+    window.addEventListener("touchmove", end, opts);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("pointerdown", end, opts);
+      window.removeEventListener("wheel", end, opts);
+      window.removeEventListener("touchmove", end, opts);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [untilInput, target]);
+  if (gone) return null;
   return (
-    <>
-      <div ref={dot} aria-hidden data-assist-ui="" data-testid={ASSIST_TID.pointer} data-arrived={arrived ? "true" : "false"} className="weft-assist-pointer pointer-events-none fixed top-0 left-0 z-[73]">
-        <svg width="18" height="18" viewBox="0 0 18 18" className="drop-shadow"><path d="M2 2 L16 8 L9 10 L7 16 Z" fill="var(--accent-9)" stroke="white" strokeWidth="1.5" strokeLinejoin="round" /></svg>
-      </div>
-      {arrived ? <TourRing target={target} found secondary={[]} /> : null}
-      {arrived ? (
-        <div ref={bubbleEl} data-assist-ui="" data-testid={ASSIST_TID.bubble} data-side={bubble?.side} aria-hidden className="weft-assist-bubble pointer-events-none fixed z-[73] w-max max-w-[220px] truncate rounded-full bg-gray-12 px-2.5 py-1 text-1 font-medium text-white shadow-[var(--shadow-modal)]" style={bubble ? { left: bubble.left, top: bubble.top } : { left: 0, top: 0, visibility: "hidden" }}>
-          {label}
-        </div>
-      ) : null}
-    </>
+    <span data-assist-ui="" data-agent-ring="" data-testid={ASSIST_TID.ring} data-label={label} className="contents">
+      <style>{AGENT_RING_CSS}</style>
+      <TourRing target={target} found secondary={[]} />
+      <span role="status" className="sr-only">{said}</span>
+    </span>
   );
 }

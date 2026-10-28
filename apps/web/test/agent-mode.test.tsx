@@ -408,7 +408,7 @@ describe("the answer card (option B, Nitish 2026-10-27)", () => {
     expect(renderToStaticMarkup(<QuestionBubble line spoken text={q} />)).toContain('aria-label="Spoken question"');
   });
 
-  it("one action row: at most one Show me chip or Take me there, then Copy and Read aloud at its end", () => {
+  it("one action row: Copy and Read aloud; with the archived answer actions on, at most one Show me chip or Take me there before them", () => {
     const plain = actions();
     expect(plain).toContain(`data-testid="${AGENT_MODE_TID.actions}"`);
     expect(plain).toContain(`data-testid="${AGENT_MODE_TID.copy}" aria-label="Copy" title="Copy"`);
@@ -431,10 +431,13 @@ describe("the answer card (option B, Nitish 2026-10-27)", () => {
       expect(html.indexOf(AGENT_MODE_TID.copy)).toBeGreaterThan(Math.max(html.indexOf(ASSIST_TID.chip), html.indexOf(ASSIST_TID.place)));
       expect(html.indexOf(AGENT_MODE_TID.readAloud)).toBeGreaterThan(html.indexOf(AGENT_MODE_TID.copy));
     }
-    // The card takes the first of the answer's chips (chipsFor gives the cursor one), else its place.
+    // The buttons that show are archived (Nitish 2026-10-27): only with answerActionsOn (lib/answer-actions.ts, off by
+    // default) does the card take the first of the answer's chips (chipsFor gives the cursor one), else its place; with
+    // it off the row is Copy and Read aloud alone.
     const assistant = srcOf("assist/assistant.tsx");
-    expect(assistant).toContain('const cardChip = view === "answer" && finalT ? chipsFor(finalT.closing?.chips, "cursor")[0] ?? null : null;');
-    expect(assistant).toContain('const cardPlace = view === "answer" && finalT && !cardChip ? finalT.closing?.place ?? null : null;');
+    expect(assistant).toContain("const actionsOn = useAnswerActions();");
+    expect(assistant).toContain('const cardChip = actionsOn && view === "answer" && finalT ? chipsFor(finalT.closing?.chips, "cursor")[0] ?? null : null;');
+    expect(assistant).toContain('const cardPlace = actionsOn && view === "answer" && finalT && !cardChip ? finalT.closing?.place ?? null : null;');
     expect(assistant).toContain("onChip={(chip) => playChip(chip)} onPlace={(place) => playPlace(place)} onReadAloud={readAloud}");
   });
 
@@ -451,7 +454,9 @@ describe("the answer card (option B, Nitish 2026-10-27)", () => {
     expect(assistant).toContain('const cardVoice = (view === "answer" && finalT ? turnVoiceLine(finalT, exchange?.shape ?? "short", agentPage) : exchange?.voice) || summary;');
     expect(assistant).toContain("reading={talking}");
     // Copy copies the whole answer, as the panel's Copy does.
-    expect(assistant).toContain("const copied = answerText ? answerCopyText(parseAnswer(answerText).blocks) || summary : summary;");
+    // Its ids named from the run's results, as the panel's Copy names them (it once copied "the proposal" there).
+    expect(assistant).toContain("const answerNames = useMemo(() => recordNames(answerSteps ?? []), [answerSteps]);");
+    expect(assistant).toContain("const copied = answerText ? answerCopyText(parseAnswer(answerText, answerNames).blocks) || summary : summary;");
   });
 
   it("the follow-up field has no Continues chip and no Stop talking: the header names the conversation, Read aloud stops speech", () => {
@@ -466,9 +471,9 @@ describe("the answer card (option B, Nitish 2026-10-27)", () => {
     expect(row).not.toContain("onStopTalking");
   });
 
-  it("the status pill while a question works: a spinner in the agent colour, one live line and Stop (hand-off variant 1)", () => {
+  it("the status pill while a question works: a spinner in the agent colour, one live line that opens the panel early, and Stop", () => {
     const pill = (p: Partial<Parameters<typeof StatusPill>[0]> = {}) => renderToStaticMarkup(
-      <StatusPill line="Checking Caleb's time-off request…" end={null} endLine="" stop="idle" ear={false} onStop={() => undefined} onOpen={() => undefined} {...p} />,
+      <StatusPill line="Checking Caleb's time-off request…" stopped={false} stop="idle" ear={false} onStop={() => undefined} onOpen={() => undefined} {...p} />,
     );
     const html = pill();
     expect(html).toContain(`data-testid="${AGENT_MODE_TID.pill}" data-state="working"`);
@@ -477,6 +482,11 @@ describe("the answer card (option B, Nitish 2026-10-27)", () => {
     expect(html).toContain("weft-shimmer");
     expect(html).toMatch(new RegExp(`data-testid="${ASSIST_TID.stop}" aria-label="Stop" title="Stop"`));
     expect(html).toContain("lucide-square");
+    // The spinner and the line are one button: pressed, the panel opens early and the pill flies in (Nitish
+    // 2026-10-27). Stop is its own button beside it; on the Agent page the turn is below.
+    expect(html).toMatch(new RegExp(`<button type="button" data-testid="${AGENT_MODE_TID.pillOpen}" aria-label="${M.openInPanel}" title="${M.openInPanel}"[^>]*>(?:(?!</button>).)*data-testid="${AGENT_MODE_TID.pillLine}"`));
+    expect(html.indexOf(ASSIST_TID.stop)).toBeGreaterThan(html.indexOf(AGENT_MODE_TID.pillOpen));
+    expect(pill({ below: true })).toContain(`aria-label="${M.showBelow}"`);
     // One line: no follow-up field, no header, no summary.
     for (const id of [ASSIST_TID.reply, AGENT_MODE_TID.summary, AGENT_MODE_TID.cardTitle, AGENT_MODE_TID.details]) expect(html).not.toContain(`data-testid="${id}"`);
     // A Stop on its way cannot be pressed twice; one that failed says so in the line's place.
@@ -488,48 +498,68 @@ describe("the answer card (option B, Nitish 2026-10-27)", () => {
     expect(pill({ ear: true })).toContain(`data-testid="${ASSIST_TID.stopEar}"`);
   });
 
-  it("the status pill once the panel holds the answer: one button with where it is, a check or a mark, and a chevron", () => {
-    const ended = (end: "ready" | "decision" | "stopped" | "failed", endLine: string) => renderToStaticMarkup(
-      <StatusPill line="" end={end} endLine={endLine} stop="idle" ear={false} onStop={() => undefined} onOpen={() => undefined} />,
-    );
-    const ready = ended("ready", "Ready in the panel");
-    expect(ready).toMatch(new RegExp(`<button type="button" data-testid="${AGENT_MODE_TID.pill}" data-state="ready"`));
-    expect(ready).toContain("lucide-check");
-    expect(ready).toContain("lucide-chevron-right");
-    expect(ready).toContain(">Ready in the panel<");
-    expect(ready).not.toContain(`data-testid="${ASSIST_TID.stop}"`);
-    expect(ready).not.toContain("animate-spin");
-    const decision = ended("decision", "Needs your decision in the panel");
-    expect(decision).toContain('data-state="decision"');
-    expect(decision).toContain("lucide-circle-alert");
-    expect(decision).toContain("text-amber-11");
-    expect(decision).toContain(">Needs your decision in the panel<");
-    expect(ended("stopped", "Stopped. Nothing else changes.")).toContain('data-state="stopped"');
-    expect(ended("failed", "Something went wrong. See the panel.")).toContain("text-red-11");
+  it("the pill's one end is a stop the person made there: one button that says so, with a chevron; an answer flies into the panel instead", () => {
+    const stopped = renderToStaticMarkup(<StatusPill line="" stopped stop="stopped" ear={false} onStop={() => undefined} onOpen={() => undefined} />);
+    expect(stopped).toMatch(new RegExp(`<button type="button" data-testid="${AGENT_MODE_TID.pill}" data-state="stopped"`));
+    expect(stopped).toContain(">Stopped. Nothing else changes.<");
+    expect(stopped).toContain("lucide-chevron-right");
+    expect(stopped).not.toContain(`data-testid="${ASSIST_TID.stop}"`);
+    expect(stopped).not.toContain("animate-spin");
+    // No Ready in the panel and no Needs your decision in the panel any more (Nitish 2026-10-27).
+    const pill = between(srcOf("assist/assistant.tsx"), "export function StatusPill(", "export function CardHeader(");
+    for (const s of ["lucide-check", "CircleAlert", '"ready"', '"decision"', "endLine"]) expect(pill, s).not.toContain(s);
   });
 
-  it("at the desk the pill takes the card's place while a question works and once the panel holds its answer (checked in the source)", () => {
+  it("at the desk the pill takes the card's place while a question works, and flies into the panel when the answer is the panel's (checked in the source)", () => {
     const assistant = srcOf("assist/assistant.tsx");
     expect(assistant).toContain("const atDesk = !sheet && (docks || agentPage);");
     expect(assistant).toContain('const pill = phase === "card" && (view === "held" || (view === "working" && atDesk));');
-    expect(assistant).toMatch(/\{pill \? \(\n\s*<StatusPill line=\{pillLine\} end=\{heldNow\}[^\n]*onStop=\{stopTurn\} onOpen=\{viewDetails\} \/>/);
+    expect(assistant).toMatch(/\{pill \? \(\n\s*<StatusPill line=\{pillLine\} stopped=\{heldNow === "stopped"\} below=\{agentPage\}[^\n]*onStop=\{stopTurn\} onOpen=\{heldNow === "stopped" \? viewDetails : openEarly\} \/>/);
     // The card and the pill are one surface that grows and shrinks; the composer hands its box over to it.
     expect(assistant).toContain('pill={pill} morph={atDesk ? "answer" : undefined}');
     expect(assistant).toContain("<Composer at={at} sheet={sheet} morph={atDesk}");
-    // A hand-off or a task is the panel's as soon as it is known; a finished answer by answerHome.
-    expect(between(assistant, "const toPanel = ", "const watchAssist = ")).toContain("if (deskNow()) openPanelOn(runId);");
+    // A hand-off or a task is the panel's as soon as it is known, but the panel stays as the person has it while the pill
+    // works (an open one follows the turn); a finished answer by answerHome.
+    expect(between(assistant, "const toPanel = ", "const watchAssist = ")).toContain("if (deskNow()) { if (onAgentPage() || a.open) a.requestFocus(runId, false); }");
     // The pill's live line comes from the watch that already follows the run (announceFiled): no stream of its own.
-    expect(between(assistant, "const announceFiled = ", "const openPanelOn = ")).toContain("if (opts.pointer && !settled) setExchange((e) => (e?.held?.runId === runId && !e.held.end ? { ...e, chat: w } : e));");
+    const filed = between(assistant, "const announceFiled = ", "const showConversation = ");
+    expect(filed).toContain("if (opts.pointer && !settled) setExchange((e) => (e?.held?.runId === runId && !e.held.end ? { ...e, chat: w } : e));");
+    // As the hand-off or the task settles, every end but a stop flies the pill in (a Stop on its way waits for its answer).
+    expect(filed).toContain('if (end === "stopped" || x.stop === "stopped") return;');
+    expect(filed).toContain('if (x.stop === "sending") { landHeld.current = { exId: x.id, runId }; return; }');
+    expect(filed).toContain("landInPanel(runId, { done: true });");
     const fin = between(assistant, "const finish = ", "const taskLine = ");
-    expect(fin).toContain('const held = deskNow() && home === "panel" ? { runId: t.run.id, end: heldEnd({ status: t.run.status, pending: filedPending(t) }) } : null;');
-    // The panel opens on it once the run's moves have played (none is cut short by a press on the pill).
-    expect(fin).toMatch(/else void queue\.current\.then\(\(\) => \{\s*if \(seq\.current !== exId\) return;\s*setExchange\(\(x\) => \(x && x\.id === exId \? \{ \.\.\.x, shape, held \} : x\)\);\s*openPanelOn\(t\.run\.id\);/);
+    expect(fin).toContain('const panelHome = deskNow() && home === "panel";');
+    // The pill flies in once the run's moves have played (none is cut short).
+    expect(fin).toContain("else void queue.current.then(() => { if (seq.current === exId) landInPanel(t.run.id, { done: true }); });");
     // The pill has no follow-up field: Keep listening opens the follow-up window on the card's field, or, for an answer
-    // the panel holds, on the mic of the composer that holds the conversation once the panel is open on it (its
+    // the panel holds, on the mic of the composer that holds the conversation once the pill has flown in (its
     // follow-ups are the panel's; the switch means what it meant before the pill).
-    expect(fin).toContain("if (!done || exRef.current?.id !== exId || !exRef.current.spoken) return;");
-    expect(fin).toContain("if (!held) { openFollowWindow(exId, exRef.current.threadId); return; }");
-    expect(fin).toContain("if (keepRef.current) void queue.current.then(() => { if (seq.current === exId) requestFollow(); });");
+    expect(fin).toContain("if (!done || !spoken) return;");
+    expect(fin).toContain("if (!panelHome) { if (exRef.current?.id === exId) openFollowWindow(exId, exRef.current.threadId); return; }");
+    expect(fin).toContain("if (keepRef.current) void queue.current.then(() => { if (landed.current?.runId === t.run.id && landed.current.seq === seq.current) requestFollow(); });");
+    // Landing: the panel opens on the turn (the person's preference is not written), a panel that opens now brings the
+    // turn into view, focus on the pill goes to its heading, and the pill flies (not under reduced motion).
+    const land = between(assistant, "const landInPanel = ", "const toPanel = ");
+    expect(land).toContain("if (opens) a.setOpen(true, { auto: true });");
+    // Landing on its own leaves a conversation the person started meanwhile; a press on the pill always brings the
+    // turn's conversation back with the turn in view and focus on it (it once flew into another conversation).
+    expect(land).toContain("const focus = focusIsOurs() || !!opts.press;");
+    expect(land).toContain("const brought = showConversation(exRef.current?.threadId, { ifEmpty: !opts.press });");
+    expect(land).toContain("if (opens || brought || opts.press) a.requestFocus(runId, focus);");
+    expect(land).toContain("else if (focus) focusTurnLater(runId);");
+    expect(land).toContain("if (from && !reducedMotion()) setFlight({ key: ++flightN.current, from, runId, line, done: opts.done });");
+    // Pressed while it works, the pill opens the panel early: a question's own run goes on as the panel's turn.
+    const early = between(assistant, "const openEarly = () => {", "const sayCaption = ");
+    expect(early).toContain("if (e.held) { landInPanel(e.held.runId, { done: false, press: true }); return; }");
+    expect(early).toContain("landInPanel(runId, { done: false, press: true });");
+    expect(early).toContain("if (!over) followTurn(runId, follow);");
+    // Pressed while the hand-off is not named yet, the turn is the panel's: the hand-off goes on there once it is
+    // (its chat run takes the turn and its watch speaks for it), not with the pill that is gone (it once stopped there).
+    expect(early).toContain("if (over && handingOff.current?.runId === runId) handingOff.current.pressed = true;");
+    const assistWatch = between(assistant, "const watchAssist = ", "const buildRequest = ");
+    expect(assistWatch).toContain("if (waits) handingOff.current = { runId, pressed: false };");
+    expect(assistWatch).toMatch(/if \(pressed && tr\?\.handoff\?\.to && getPrincipal\(\) === who\) \{\s*invalidate\(\);\s*agentRef\.current\.replaceRun\(runId, tr\.handoff\.to, \{ task: true, label: q \}\);\s*announceFiled\(tr\.handoff\.to, \{ pointer: false, lead: true \}\);\s*return;\s*\}\s*if \(seq\.current !== exId \|\| !tr\) return;/);
     // The pill's Stop cancels the run the panel holds once it is known.
     expect(between(assistant, "const stopTurn = () => {", "const askPanel = ")).toContain("const id = e?.chatId ?? e?.assistId;");
     // A press elsewhere closes the pill that says where the answer is, never one still working.
@@ -559,15 +589,14 @@ describe("the answer card (option B, Nitish 2026-10-27)", () => {
     expect(assistant).not.toContain("WeftMenu");
     expect(srcOf("assist/visuals.tsx")).not.toContain("WeftMenu");
     expect(assistant).toMatch(/\{docked \? \(\n\s*<CursorIcon /);
-    // The panel opens on Open in panel (viewDetails), and on its own only at the desk for a turn whose answer is the
-    // panel's (hand-off variant 1, Nitish 2026-10-27: openPanelOn); never on the Agent page, whose feed takes the turn.
+    // The panel opens on Open in panel (viewDetails), and on its own only at the desk as the pill flies into it with a
+    // turn whose answer is the panel's (Nitish 2026-10-27: landInPanel); never on the Agent page, whose feed takes it.
     const opens = [...assistant.matchAll(/setOpen\(true/g)].length;
     expect(opens).toBe(2);
     expect(between(assistant, "const viewDetails = () => {", "const replyThread")).toContain("a.setOpen(true, { auto: true });");
-    const openOn = between(assistant, "const openPanelOn = ", "const toPanel = ");
-    expect(openOn).toContain("if (!onAgentPage() && !a.open) a.setOpen(true, { auto: true });");
-    // Focus stays with the pill at the cursor; the panel only brings the turn into view.
-    expect(openOn).toContain("a.requestFocus(runId, false);");
+    const landOn = between(assistant, "const landInPanel = ", "const toPanel = ");
+    expect(landOn).toContain("const opens = !onAgentPage() && !a.open;");
+    expect(landOn).toContain("if (opens) a.setOpen(true, { auto: true });");
     // The card holds the summary, its action row and the follow-up field; every finished view gets the field.
     expect(assistant).toMatch(/view === "answer" \|\| view === "notice" \|\| view === "stopped" \|\| view === "failed" \? \(\n\s*<ReplyRow /);
     expect(assistant).not.toMatch(/<ShortAnswer /);
@@ -672,10 +701,11 @@ describe("the answer card (option B, Nitish 2026-10-27)", () => {
     expect(read.indexOf("listening.current.cancel(); listening.current = null;")).toBeGreaterThan(-1);
     expect(read.indexOf("listening.current.cancel();")).toBeLessThan(read.indexOf("void say(cardVoice);"));
     expect(read).toContain('setFollowUntil((f) => (f === null ? f : "ended"));');
-    // A new question owns the one status region: what the last pointer showed no longer speaks over it.
-    expect(between(assistant, "const ask = async (", "const exId = ++seq.current;")).toContain('setPointer(null); setSaid("");');
-    // The pill that turns into its end button takes focus there when focus was in it, also when the focused Stop went
-    // with the working line (focus then falls to the page body).
+    // A new question owns the one status region: the last ring goes, and the label its own region said goes with it
+    // (the ring says its label itself since the arrow and its bubble went, Nitish 2026-10-27).
+    expect(between(assistant, "const ask = async (", "const exId = ++seq.current;")).toContain("setPointer(null); setWalk(null);");
+    // The pill that turns into its stopped button takes focus there when focus was in it, also when the focused Stop
+    // went with the working line (focus then falls to the page body).
     const pill = between(assistant, "export function StatusPill(", "export function CardHeader(");
     expect(pill).toContain("queueMicrotask(() => { if (from.isConnected) focusIn.current = false; });");
     expect(pill).toContain('if (b.closest("[data-assist-ui]")?.contains(a) || (focusIn.current && (!a || a === document.body))) b.focus({ preventScroll: true });');

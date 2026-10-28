@@ -159,7 +159,9 @@ export function citeInfo(steps: readonly RunStepRow[], id: string): CiteInfo | n
     .replace(/^memory page\s+/i, "").replace(/'s memory page$/i, "")
     .replace(/\s*\([^)]*\)\s*$/, "")
     .trim();
-  const ns = (toolLabel(s.toolName) ?? "").split(".")[0] ?? "";
+  // records.get reads as the read it resolved to (a time-off request is Time off, not Records).
+  const resolved = (s.result as { resolvedTool?: unknown } | null)?.resolvedTool;
+  const ns = (typeof resolved === "string" ? resolved : toolLabel(s.toolName) ?? "").split(".")[0] ?? "";
   return { id, label: clip(sentence(name || summary), CHIP_CHARS), kind: KIND[ns] ?? (ns ? sentence(ns.replaceAll("_", " ")) : "Record"), detail: clip(summary, SNIPPET_CHARS) };
 }
 

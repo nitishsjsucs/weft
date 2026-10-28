@@ -113,9 +113,10 @@ describe("the cursor and the panel use live words (source)", () => {
   });
   it("keep listening holds for a spoken answer the panel holds too: the window opens on the mic of the composer that holds the conversation", () => {
     // The pill has no follow-up field, and that conversation's follow-ups are the panel's (decision 7), so the cursor
-    // asks once the answer was said and the panel is open on it; the switch means what it meant (decisions 4 and 8).
+    // asks once the answer was said and the pill has flown into the panel on it, with nothing asked since (Nitish
+    // 2026-10-27); the switch means what it meant (decisions 4 and 8).
     const fin = cursor.slice(cursor.indexOf("const finish = "), cursor.indexOf("const taskLine = "));
-    expect(fin).toContain("if (keepRef.current) void queue.current.then(() => { if (seq.current === exId) requestFollow(); });");
+    expect(fin).toContain("if (keepRef.current) void queue.current.then(() => { if (landed.current?.runId === t.run.id && landed.current.seq === seq.current) requestFollow(); });");
     // Each request is taken once, by one composer, and only while fresh (a panel opened later never opens the mic).
     expect(takesFollowRequest({ n: 1, at: 1_000 }, 0, 1_500)).toBe(true);
     expect(takesFollowRequest({ n: 1, at: 1_000 }, 1, 1_500)).toBe(false);

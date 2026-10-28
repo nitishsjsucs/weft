@@ -9,6 +9,7 @@ import { ChartColumn, Lock, Mail } from "lucide-react";
 import { Badge, Button, Card, TBody, TD, TH, THead, TR, Table } from "@weft/ui/components";
 import type { ChartSpec, ReportResult, ToolOutcome } from "@weft/contracts";
 import { client, errorText, useGet, useMutation } from "@/lib/api/hooks";
+import { useUrlState } from "@/lib/url-state";
 import { ReportChart, formatValue } from "../agent/chart";
 import { PageHeader } from "../page";
 import { W4_ADMIN_TID as T } from "./testids";
@@ -180,20 +181,24 @@ function useReport(metric: CatalogRow | null, from: string, to: string, groupBy:
   return state.key === key ? state : { key, data: null, error: null };
 }
 
+const DEFAULT_METRIC = "payroll_cost_by_month";
+/** A metric id as the query may carry it; the catalog decides which exist. */
+const METRIC_RE = /^[a-z][a-z0-9_]{0,63}$/;
+
 export function ReportsView() {
   const catalog = useGet("/v1/reports");
   const clock = useGet("/v1/sim/clock");
   const rows = (catalog.data ?? []) as unknown as CatalogRow[];
   const today = ptToday((clock.data as { now?: string } | undefined)?.now);
-  const [metricId, setMetricId] = useState<string>("payroll_cost_by_month");
+  // ?metric= is the metric shown (the agent panel's compact chart table links here for every column), and picking one
+  // writes it. It is read on mount, on Back and whenever the query changes in place: an answer's source chip for a
+  // report pressed on this page, or a ui__navigate here. Read on mount only, such a press once changed the URL and
+  // left the old chart, and its ring found nothing.
+  const [metricParam, setMetricId] = useUrlState("metric", (v) => METRIC_RE.test(v));
+  const metricId = metricParam ?? DEFAULT_METRIC;
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [groupBy, setGroupBy] = useState<"month" | "quarter">("month");
-  // ?metric= opens that metric (the agent panel's compact chart table links here for every column).
-  useEffect(() => {
-    const m = new URLSearchParams(window.location.search).get("metric");
-    if (m) setMetricId(m);
-  }, []);
   useEffect(() => {
     if (!today || to) return;
     setTo(today);

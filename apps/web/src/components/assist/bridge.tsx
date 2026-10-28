@@ -7,6 +7,7 @@
 // the composer that holds the conversation (the panel's, or the Agent page's) to open the follow-up window.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AssistPlace, ClosingChip } from "../../../../../packages/contracts/src/ext/assist";
+import type { AnswerSource } from "../../../../../packages/contracts/src/ext/chat-turn";
 import { takesFollowRequest } from "./conversation-core";
 
 export interface AskOptions { source: "cursor" | "panel"; spoken?: boolean }
@@ -20,6 +21,11 @@ export interface AssistOwner {
   playChip(chip: ClosingChip, noteKey?: string): void;
   /** A "Take me there" chip: the registry route, then its anchor ringed (`noteKey` as for playChip). */
   playPlace(place: AssistPlace, noteKey?: string): void;
+  /**
+   * A citation chip in an answer (answer sources): checked again (source-core.ts sourcePlan), its page opened in this
+   * tab and what its line is about ringed there (`noteKey` as for playChip).
+   */
+  openSource(source: AnswerSource, noteKey?: string): void;
   /** "Show me what happened": a narrated task's scenes again, with Pause, Skip and Stop. */
   replay(runId: string): void;
   /** Stops what Weft is saying (the panel's mic closes capture while Weft speaks, as the cursor's does). */
@@ -57,7 +63,7 @@ export function useRegisterAssistOwner(o: AssistOwner): void {
   if (b) b.owner.current = o;
 }
 
-const NONE: AssistOwner = { ask: async () => undefined, playChip: () => undefined, playPlace: () => undefined, replay: () => undefined, stopSpeech: () => undefined };
+const NONE: AssistOwner = { ask: async () => undefined, playChip: () => undefined, playPlace: () => undefined, openSource: () => undefined, replay: () => undefined, stopSpeech: () => undefined };
 /** The panel's way to the one owner. Outside the app shell (a test render) every call does nothing. */
 export function useAssistAsk(): AssistOwner {
   const b = useContext(Ctx);
@@ -65,6 +71,7 @@ export function useAssistAsk(): AssistOwner {
     ask: (t, o) => (b?.owner.current ?? NONE).ask(t, o),
     playChip: (c, k) => (b?.owner.current ?? NONE).playChip(c, k),
     playPlace: (p, k) => (b?.owner.current ?? NONE).playPlace(p, k),
+    openSource: (s, k) => (b?.owner.current ?? NONE).openSource(s, k),
     replay: (id) => (b?.owner.current ?? NONE).replay(id),
     stopSpeech: () => (b?.owner.current ?? NONE).stopSpeech(),
   }), [b]);

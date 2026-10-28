@@ -93,6 +93,7 @@
   --dur-collapse-open: 200ms; --dur-collapse-close: 150ms; /* the work line opening to its steps */
   --dur-sidebar: 220ms;                      /* the main sidebar's width */
   --dur-drawer: 320ms; --dur-drawer-out: 200ms;
+  --dur-fly: 520ms;                          /* the cursor's status pill flying into the agent panel, onto its turn */
   --stagger: 40ms;                           /* between action buttons */
   --rise: 4px; --rise-message: 6px;          /* how far an action button or a new message rises as it fades in */
   --press-scale: .97;
@@ -103,7 +104,7 @@
   :root {
     --dur-tooltip: .01ms; --dur-popover: .01ms; --dur-popover-out: .01ms; --dur-answer: .01ms; --dur-swap: .01ms;
     --dur-enter: .01ms; --dur-collapse-open: .01ms; --dur-collapse-close: .01ms; --dur-sidebar: .01ms;
-    --dur-drawer: .01ms; --dur-drawer-out: .01ms; --stagger: 0ms; --rise: 0px; --rise-message: 0px; --press-scale: 1;
+    --dur-drawer: .01ms; --dur-drawer-out: .01ms; --dur-fly: .01ms; --stagger: 0ms; --rise: 0px; --rise-message: 0px; --press-scale: 1;
   }
 }
 

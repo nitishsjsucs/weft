@@ -31,17 +31,28 @@ export const AGENT_MODE_TID = {
   /** The card's header title (the conversation's title, else the question) and its one-line question bubble. */
   cardTitle: "agent-card-title",
   question: "agent-card-question",
-  /** The card's one action row (at most one Show me chip or Take me there), its Copy and its Read aloud. */
+  /**
+   * The card's one action row, its Copy and its Read aloud. With the archived answer actions switched on (off by
+   * default, Nitish 2026-10-27) it holds at most one Show me chip or Take me there before them.
+   */
   actions: "agent-card-actions",
   copy: "agent-card-copy",
   readAloud: "agent-card-read-aloud",
   /**
-   * The status pill at the cursor (hand-off variant 1, Nitish 2026-10-27): data-state is "working" (a spinner, the live
-   * line and Stop) or how the turn the panel holds ended ("ready", "decision", "stopped", "failed"), when the pill is
-   * one button that takes focus to that turn. `pillLine` is its live line while it works.
+   * The status pill at the cursor (Nitish 2026-10-27): data-state is "working" (a spinner, the live line and Stop) or
+   * "stopped" (the person stopped it there). `pillLine` is its live line while it works, and `pillOpen` the press on it
+   * that opens the panel early on the turn's live work. When the answer is the panel's, the pill flies into the panel
+   * and lands on its turn: `flight` is that move's own element, there only while it flies.
    */
   pill: "agent-pill",
   pillLine: "agent-pill-line",
+  pillOpen: "agent-pill-open",
+  flight: "agent-pill-flight",
+  /**
+   * A question over a few candidates with the choice buttons archived (answerActionsOn off): the line under the answer
+   * in the panel and on the Agent page that names them, for the person to type or say one.
+   */
+  chooseLine: "agent-choose-line",
 } as const;
 
 /**

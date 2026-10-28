@@ -11,21 +11,23 @@ import { useAppPathname } from "@/lib/pathname";
 import { FINALE_COPY, lastRound } from "../../../../../../packages/contracts/src/ext/present";
 import { ASSIST_TID, choiceText, CONVERSATION_TID } from "../../../../../../packages/contracts/src/ext/assist";
 import { CHAT_TURN_TID, isPresentationTool, turnWork, type ChatTurnTraceExtras } from "../../../../../../packages/contracts/src/ext/chat-turn";
+import { AGENT_MODE_TID } from "../../../../../../packages/contracts/src/ext/agent-mode";
 import { narrationFor, roundLabel, taskOver } from "../../assist/presenter-core";
-import { ASSIST_COPY, CONVERSATION_COPY, TASK_COPY } from "../../assist/copy";
+import { AGENT_MODE_COPY, ASSIST_COPY, CONVERSATION_COPY, TASK_COPY } from "../../assist/copy";
 import { chipLabel, effectsToPlay, type AssistTrace } from "../../assist/run-core";
-import { chipsFor, chipText, effectLine, endedRow, leadSentence } from "../../assist/conversation-core";
+import { chipsFor, chipText, effectLine, endedRow, leadSentence, pickOptions } from "../../assist/conversation-core";
 import { useAssistAsk, useAssistNotes } from "../../assist/bridge";
-import { isChipStep, reportOf, stepState, stepSummary, toolLabel, type ReportRef } from "./run-steps";
+import { chartsFor, isChipStep, stepState, stepSummary, toolLabel } from "./run-steps";
 import { StepReport } from "./chart";
 import { ApprovalCard } from "./approval-card";
 import { AnswerView } from "./answer-view";
-import { parseAnswer } from "./answer";
+import { parseAnswer, recordNames } from "./answer";
 import { routineIdOf } from "./follow";
 import { taintText } from "./untrusted";
 import { AnswerFooter, TurnActions, TurnNote, WorkLine, type TurnAction } from "./turn";
 import { answerCopyText, citeInfo, elapsedWords, roundStartMs, runLiveTitle, WORK_COPY, workSummary } from "./work-line";
 import { shownTaint, useUntrustedFlagging } from "@/lib/untrusted-flag";
+import { useAnswerActions } from "@/lib/answer-actions";
 import { routineSummaryText } from "../copy";
 
 /** What a finished turn tells the panel: its status, and the lead line a screen reader hears ("Weft agent: ..."). */
@@ -36,9 +38,11 @@ const WORKING = new Set(["queued", "running"]);
 /**
  * One run in the agent panel or on the Agent page, as one turn reads (UI revamp features 2 and 4): one quiet work line
  * (closed; it opens to the tool steps, the effects that played and Open full run), the answer unframed with named
- * citation chips, its charts and approval cards, up to four outline action buttons (the choices, "Show me" chips,
- * "Take me there", a task's controls), then Copy and Retry. Nothing here moves the page on its own: every button is the
- * person's to press. Nothing animates that was already there when the turn mounted (history never animates).
+ * citation chips, its charts and approval cards, a task's controls (Continue now, Stop task), then Copy and Retry.
+ * The other action buttons (the choices, "Show me" chips, "Take me there", "Show me what happened") are archived
+ * behind answerActionsOn (lib/answer-actions.ts, off by default): with it off a choice names its candidates in words,
+ * for the person to type or say. Nothing here moves the page on its own: every button is the person's to press.
+ * Nothing animates that was already there when the turn mounted (history never animates).
  *
  * `background`: a routine run the panel followed on its own; its answer keeps a separate test id so a scripted check
  * that waits for "the next answer" after a question never takes a routine summary for it. `ownTask`: the person's own
@@ -57,6 +61,7 @@ export function RunFeed({ runId, label, latest = true, background = false, ownTa
   const assist = useAssistAsk();
   const notes = useAssistNotes(runId);
   const pathname = useAppPathname();
+  const actionsOn = useAnswerActions();
   // Untrusted-content flagging is archived (lib/untrusted-flag.tsx): its banner and the notice line show only while on.
   const flag = useUntrustedFlagging();
   useEffect(() => {
@@ -79,7 +84,10 @@ export function RunFeed({ runId, label, latest = true, background = false, ownTa
   const fresh = firstSeen.current === "working";
   // The assistant's own presentation calls are not tool work: they show as effect rows, never as tool steps.
   const chips = w.steps.filter((s) => isChipStep(s) && !isPresentationTool(s.toolName));
-  const reports = w.steps.map(reportOf).filter((r): r is ReportRef => r !== null);
+  // A report is a chart only when the question asked for one; otherwise it is an ordinary source of the answer.
+  const reports = chartsFor(w.steps, question, !!w.run?.routineRunId);
+  // What the run's results call its records, so an id in the answer reads as its record.
+  const names = useMemo(() => recordNames(w.steps), [w.steps]);
   // Wave 3: one card per proposal this run filed, built by the API from the stored preview (trace.cards).
   const trace = w.trace as (AssistTrace & ChatTurnTraceExtras) | null;
   const cards: ApprovalCardW3[] = trace?.cards ?? [];
@@ -146,7 +154,7 @@ export function RunFeed({ runId, label, latest = true, background = false, ownTa
   const answer = w.run?.summary && !working ? w.run.summary : null;
   const odd = !working && status && !["done", "waiting", "cancelled"].includes(status) ? `${status}${w.run?.terminalReason ? `: ${w.run.terminalReason}` : ""}` : null;
 
-  // ---- the action buttons: a task's controls, the choices, the "Show me" chips, "Take me there" ------------------
+  // ---- the action buttons: a task's controls; archived (actionsOn): the choices, "Show me" chips, "Take me there" ---
   const actions: TurnAction[] = [];
   if (task && !background) {
     // On the last round Continue now has no round to start: the cards are the person's to finish.
@@ -158,16 +166,18 @@ export function RunFeed({ runId, label, latest = true, background = false, ownTa
       actions.push({ key: "stop", label: TASK_COPY.stopTask, testId: CONVERSATION_TID.taskStop,
         onClick: () => void client.post("/v1/agent/runs/:id/cancel", { params: { id: runId } }).then(() => invalidate(), () => setAct("stopFailed")) });
     }
-    // Nothing plays on its own: the scenes play again only when the person asks for them.
-    if (scenes.length && !working) actions.push({ key: "replay", label: TASK_COPY.replay, testId: ASSIST_TID.taskReplay, onClick: () => assist.replay(runId) });
+    // Nothing plays on its own: the scenes play again only when the person asks for them (archived with the chips).
+    if (actionsOn && scenes.length && !working) actions.push({ key: "replay", label: TASK_COPY.replay, testId: ASSIST_TID.taskReplay, onClick: () => assist.replay(runId) });
   }
-  for (const o of closing?.choose?.options ?? []) {
+  const choices = closing?.choose?.options ?? [];
+  const picks = pickOptions(closing?.choose);
+  for (const o of actionsOn ? choices : []) {
     actions.push({ key: `choice:${o.id}`, label: o.label, testId: ASSIST_TID.choice, attrs: { "data-entity": o.id }, onClick: () => void assist.ask(choiceText(o), { source: "panel" }) });
   }
-  for (const c of shownChips) {
+  for (const c of actionsOn ? shownChips : []) {
     actions.push({ key: `chip:${c.id}`, label: chipText(c, pathname, chipLabel), testId: ASSIST_TID.chip, attrs: { "data-entity": c.id }, onClick: () => assist.playChip(c, runId) });
   }
-  if (place) actions.push({ key: "place", label: CONVERSATION_COPY.takeMeThere, icon: <MapPin aria-hidden />, testId: ASSIST_TID.place, attrs: { "data-route": place.route }, onClick: () => assist.playPlace(place, runId) });
+  if (actionsOn && place) actions.push({ key: "place", label: CONVERSATION_COPY.takeMeThere, icon: <MapPin aria-hidden />, testId: ASSIST_TID.place, attrs: { "data-route": place.route }, onClick: () => assist.playPlace(place, runId) });
   const taskInfo = task ? [roundLabel(w.task), w.task?.note ?? null, queued && queued > 0 ? FINALE_COPY.queuedBehind(queued) : null].filter((x): x is string => !!x) : [];
 
   return (
@@ -231,7 +241,7 @@ export function RunFeed({ runId, label, latest = true, background = false, ownTa
       {answer ? (
         w.run!.routineRunId
           ? <p data-testid={background ? "agent-background-answer" : TID.agentAnswer} data-assist-untrusted={w.run!.tainted ? "" : undefined} className={cn("leading-[22px] whitespace-pre-wrap text-gray-12", reading ? "max-w-[68ch] text-[15px] leading-6" : "text-2", fresh && "animate-fade-in")}>{routineSummaryText(answer)}</p>
-          : <AnswerView testId={TID.agentAnswer} text={answer} runId={runId} untrusted={!!w.run!.tainted} citeOf={(id) => citeInfo(w.steps, id)} reading={reading} animate={fresh} />
+          : <AnswerView testId={TID.agentAnswer} text={answer} runId={runId} untrusted={!!w.run!.tainted} sources={trace?.sources} citeOf={(id) => citeInfo(w.steps, id)} names={names} reading={reading} animate={fresh} />
       ) : ended ? <EndedRow ended={ended} reason={w.run?.terminalReason ?? null} onRetry={retry} /> : null}
       {reports.map((r) => <StepReport key={r.stepN} runId={runId} item={r} />)}
       {cards.map((c) => <ApprovalCard key={c.proposalId} card={c} status={proposalOf(c.proposalId)?.status} taintedBy={proposalOf(c.proposalId)?.taintedBy ?? null} proposal={proposalOf(c.proposalId)} onDecided={(r) => { if (r.ok) setDecided((d) => ({ ...d, [c.proposalId]: r.proposal.status })); invalidate(); }} />)}
@@ -241,9 +251,11 @@ export function RunFeed({ runId, label, latest = true, background = false, ownTa
           {act === "failed" ? <span role="alert" className="text-red-11">{TASK_COPY.continueFailed}</span> : act === "stopFailed" ? <span role="alert" className="text-red-11">{TASK_COPY.stopFailed}</span> : null}
         </div>
       ) : null}
-      <TurnActions actions={actions} animate={fresh} label={closing?.choose ? ASSIST_COPY.choose : undefined} />
+      {/* With the choice buttons archived, a question that asks which one (pickOptions) names the candidates: the person types or says one. */}
+      {!actionsOn && picks.length ? <p data-testid={AGENT_MODE_TID.chooseLine} className="text-2 text-gray-11">{AGENT_MODE_COPY.which(picks.map((c) => chipLabel(c)))}</p> : null}
+      <TurnActions actions={actions} animate={fresh} label={actionsOn && closing?.choose ? ASSIST_COPY.choose : undefined} />
       {notes.length ? <ul role="status" className="flex flex-col gap-1">{notes.map((n) => <li key={n} data-testid={ASSIST_TID.note} className="text-1 text-gray-11">{n}</li>)}</ul> : null}
-      {answer && !background ? <AnswerFooter text={w.run!.routineRunId ? routineSummaryText(answer) : answerCopyText(parseAnswer(answer).blocks)} onRetry={question || onRetry ? retry : null} quiet={quietFooter} /> : null}
+      {answer && !background ? <AnswerFooter text={w.run!.routineRunId ? routineSummaryText(answer) : answerCopyText(parseAnswer(answer, names).blocks)} onRetry={question || onRetry ? retry : null} quiet={quietFooter} /> : null}
     </div>
   );
 }

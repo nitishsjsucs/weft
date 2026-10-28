@@ -1055,9 +1055,12 @@ export const ASSIST_TID = {
   menu: "assist-menu",
   menuCopy: "assist-menu-copy",
   menuAsk: "assist-menu-ask",
-  pointer: "assist-pointer",
-  bubble: "assist-bubble",
-  /** The card's one polite status region (what was asked, Working, the short answer or where the long one is, a pointer's label). */
+  /**
+   * The agent's ring on what it shows (an effect, a citation chip's source): the ring alone, no arrow and no label
+   * bubble (Nitish, 2026-10-27). data-label holds what it rings, which its own polite status region says.
+   */
+  ring: "assist-ring",
+  /** The card's one polite status region (what was asked, Working, the short answer or where the long one is). */
   pointed: "assist-pointed",
   toggle: "assist-toggle",
   /** The card's "Working on it in the panel." line for a task or a handoff, and the working card's Stop. */

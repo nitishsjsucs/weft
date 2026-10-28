@@ -15,6 +15,11 @@ import { TASK_COPY } from "../src/components/assist/copy";
 import { ProposalCard, TASK_CONTINUES } from "../src/components/app/inbox/proposal-card";
 import type { AssistTrace } from "../src/components/assist/run-core";
 
+// The archived answer actions (lib/answer-actions.ts, off by default) are switched on here to keep testing the code
+// behind them; one test below renders with the switch off.
+const answerActions = vi.hoisted(() => ({ on: true }));
+vi.mock("@/lib/answer-actions", () => ({ ANSWER_ACTIONS_KEY: "weft.flags.answerActions", answerActionsOn: () => answerActions.on, useAnswerActions: () => answerActions.on }));
+
 const scene = (n: number, over: Partial<Scene> = {}): Scene => ({
   key: `run_0042:${n}`, n, segment: 0, kind: "stay", tool: "reports.query", route: null, ring: null, caption: `Caption ${n}`, narrationRef: null, dwellMs: 1_600, ...over,
 });
@@ -214,6 +219,17 @@ describe("the task card", () => {
     expect(text(on)).toContain(TASK_COPY.onlyLooked);
   });
 
+  it("its answer's citations open their sources and its ids read as their records, as in the panel", () => {
+    // The card once drew no chip for any citation (it passed no sources) and read ids as their generic words.
+    const source = { cite: "res_0005", nth: 0, label: "Oct 16 to 31 payroll", where: "Opens this pay run in Payroll", route: "/app/payroll/pay_2026_10_30", intent: "payroll.open", params: [{ name: "payrollId", value: "pay_2026_10_30" }], outline: { kind: "record" as const, id: "pay_2026_10_30" } };
+    const read = { n: 1, kind: "tool_call", toolName: "payroll__get_run", outcome: "ok", result: { outcome: { ok: true, status: "done", resultId: "res_0005", data: { run_id: "pay_2026_10_30", flagged: [{ worker: "Lena Brooks (wrk_0026)" }] } } } } as unknown as AssistTrace["steps"][number];
+    const t = { ...trace({ run: { ...trace().run, status: "done", summary: "The draft flags wrk_0026's paycheck [res_0005]." }, steps: [read], task: { mode: "task", round: 1, rounds: 3, canPropose: true, state: "done", note: null, outcomes: {}, continuesRunId: null } }), sources: [source] } as AssistTrace;
+    const html = renderToStaticMarkup(<TaskCard {...props({ trace: t, status: "done", view: IDLE_VIEW })} />);
+    expect(html).toContain('data-testid="agent-answer-cite"');
+    expect(html).toContain('href="/app/payroll/pay_2026_10_30"');
+    expect(text(html)).toContain("The draft flags Lena Brooks's paycheck");
+  });
+
   it("the done ending lists what happened to each card in code words", () => {
     const t = trace({ run: { ...trace().run, status: "done", summary: "Done." }, cards: [{ proposalId: "prp_0012", headline: "Approve Lena Brooks's meal expense", risk: "R2", moneyCents: 4_210, routineName: null, subjectName: null, approverName: null, fields: [], status: "approved" }], task: { mode: "task", round: 2, rounds: 3, canPropose: true, state: "done", note: null, outcomes: { prp_0012: "Approved and executed" }, continuesRunId: null } });
     expect(text(renderToStaticMarkup(<TaskCard {...props({ trace: t, status: "done", view: IDLE_VIEW })} />))).toContain("Approved and executed: Approve Lena Brooks's meal expense");
@@ -251,6 +267,21 @@ describe("the task card", () => {
     const panel = renderToStaticMarkup(<TaskCard {...props({ trace: asked, status: "done", view: IDLE_VIEW })} />);
     expect(panel).toContain(`data-testid="${ASSIST_TID.chip}"`);
     expect(panel).not.toContain(`data-testid="${AGENT_MODE_TID.details}"`);
+  });
+
+  it("with the answer actions archived (the default) the replay offers no Show me what happened, no finale Show me and no Show me chips", () => {
+    answerActions.on = false;
+    try {
+      const chip: ClosingChip = { id: "lvr_0003", label: "Caleb's time off", intent: "entity.show", params: [], route: "/app/time-off", anchor: null, selectors: [] };
+      const asked = trace({ closing: { chips: [chip], choose: null, proposals: [] }, scenes: [scene(1)], run: { ...trace().run, status: "done", summary: "Caleb's time off is approved." }, task: { mode: "task", round: 1, rounds: 3, canPropose: true, state: "done", note: null, outcomes: {}, continuesRunId: null } });
+      for (const atCursor of [true, false]) {
+        const html = renderToStaticMarkup(<TaskCard {...props({ trace: asked, status: "done", view: { ...IDLE_VIEW, finaleChip: 1, finaleDone: true }, atCursor, onDetails: () => undefined })} />);
+        for (const t of [ASSIST_TID.taskReplay, ASSIST_TID.chip]) expect(html, `${t} at the cursor: ${atCursor}`).not.toContain(`data-testid="${t}"`);
+        expect(html).not.toContain(FINALE_COPY.chip(1));
+      }
+    } finally {
+      answerActions.on = true;
+    }
   });
 
   it("on a phone, collapses to a strip with the caption, Pause and Skip as 44 px targets", () => {

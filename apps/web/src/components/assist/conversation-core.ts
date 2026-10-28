@@ -6,7 +6,7 @@
 import { answerForThread, isThreadId, type ConversationRunRow } from "../../../../../packages/contracts/src/ext/agent-page";
 import { ABBREVIATIONS, answerShape, assistPageName, SHORT_ANSWER, visibleAnswerText, type AnswerShape, type AssistClosing, type AssistEffect, type ClosingChip } from "../../../../../packages/contracts/src/ext/assist";
 import { dialogueSummary } from "../../../../../packages/contracts/src/ext/agent-mode";
-import { AGENT_MODE_COPY as M, ASSIST_COPY, CONVERSATION_COPY as C } from "./copy";
+import { ASSIST_COPY, CONVERSATION_COPY as C } from "./copy";
 
 /** A cursor question continues the active conversation when its last turn is under 10 minutes old. */
 export const CONVERSATION_IDLE_MS = 600_000;
@@ -88,6 +88,30 @@ export function deicticPlan(chips: readonly ClosingChip[] | null | undefined): D
   return { kind: "run" };
 }
 
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+/** The ways a question can name an option: its label's words ("Avery Chen"), and a pay run its payday ("October 30"). */
+function optionWords(c: Pick<ClosingChip, "id" | "label">): string[] {
+  const words = [c.label.replace(/^the\s+/i, "").replace(/\s+pay run$/i, "").trim().toLowerCase()].filter((w) => w.length > 2);
+  const day = /^pay_\d{4}_(\d{2})_(\d{2})$/.exec(c.id);
+  const month = day ? MONTHS[Number(day[1]) - 1] : undefined;
+  if (day && month) words.push(`${month} ${Number(day[2])}`.toLowerCase(), `${month.slice(0, 3)} ${Number(day[2])}`.toLowerCase());
+  return words;
+}
+/**
+ * The candidates an answer's closing question asks the person to pick from, for the line that names them while the
+ * choice buttons are archived (answerActionsOn): only when that question asks which one ("Which one do you mean?",
+ * "Who should I open?") or names two of them. closingShow offers a choice for any closing question after a read of a
+ * few people or pay runs, and a yes or no follow-up ("Would you like me to check its flagged paychecks?") picks
+ * nothing, so it gets no such line. Empty otherwise.
+ */
+export function pickOptions(choose: AssistClosing["choose"] | null | undefined): ClosingChip[] {
+  if (!choose || choose.options.length < 2) return [];
+  const q = (choose.question.split(/(?<=[.!?])\s+/).filter((x) => x.trim().endsWith("?")).at(-1) ?? "").toLowerCase();
+  if (!q) return [];
+  const named = choose.options.filter((o) => optionWords(o).some((w) => q.includes(w))).length;
+  return /\b(?:which|who|whom|whose)\b|\bdo you mean\b/.test(q) || named >= 2 ? [...choose.options] : [];
+}
+
 export type OverflowMode = "open" | "offer";
 export const isOverflowMode = (v: unknown): v is OverflowMode => v === "open" || v === "offer";
 export type Placement = "cursor" | "panel" | "offer";
@@ -101,37 +125,31 @@ export function placeAnswer(x: { shape: AnswerShape; width: number; overflow: Ov
 }
 
 /**
- * Where a finished cursor answer goes at the desk (hand-off variant 1, Nitish 2026-10-27): the panel when it cannot live
- * in the card (its shape is long: more than one paragraph, more than two sentences, a list, steps, a table or approval
- * cards; or it carries a chart or more than one Show me chip), else the card, where the person was looking. A hand-off
- * or a task is the panel's from the moment it is known. An answer is never shown in the card and then moved.
+ * Where a finished cursor answer goes at the desk (Nitish 2026-10-27): the panel when it cannot live in the card (its
+ * shape is long: more than one paragraph, more than two sentences, a list, steps, a table or approval cards; or it
+ * carries a chart or names more than one record), else the card, where the person was looking. A hand-off or a task is
+ * the panel's from the moment it is known. An answer is never shown in the card and then moved: the status pill flies
+ * into the panel with it.
  */
 export function answerHome(x: { shape: AnswerShape; chips: number; charts: number }): "card" | "panel" {
   return x.shape === "long" || x.charts > 0 || x.chips > SHORT_ANSWER.chips ? "panel" : "card";
 }
 
-/** How a turn the panel holds ended, for the status pill at the cursor (null while it works). */
+/** How a hand-off's or a task's run ended, for the status pill at the cursor (null while it works). */
 export type HeldEnd = "ready" | "decision" | "stopped" | "failed";
 const PARKED = new Set(["waiting", "held"]);
 const WORKING_RUN = new Set(["queued", "running"]);
 /**
- * What the status pill says once the run the panel holds settles: its answer is ready, or it filed changes that wait for
- * the person's decision (`pending`, the run's own filed cards still pending: filedPending), or it was stopped, or it
- * ended without an answer. Null while it works (or before its first status).
+ * How the run behind the status pill settled: its answer is ready, or it filed changes that wait for the person's
+ * decision (`pending`, the run's own filed cards still pending: filedPending), or it was stopped, or it ended without an
+ * answer. Every end but "stopped" flies the pill into the panel, which shows the answer, the approval cards or the
+ * failure with Retry; a stopped turn says so in the pill. Null while it works (or before its first status).
  */
 export function heldEnd(x: { status: string | null | undefined; pending: number }): HeldEnd | null {
   if (!x.status || WORKING_RUN.has(x.status)) return null;
   if (PARKED.has(x.status)) return x.pending > 0 ? "decision" : "ready";
   if (x.status === "done") return "ready";
   return x.status === "cancelled" ? "stopped" : "failed";
-}
-
-/** The status pill's words for how the turn ended (on the Agent page, which has no panel, the turn is below). */
-export function heldLine(end: HeldEnd, agentPage = false): string {
-  if (end === "ready") return agentPage ? M.readyBelow : M.ready;
-  if (end === "decision") return agentPage ? M.decisionBelow : M.decision;
-  if (end === "stopped") return C.stopped;
-  return agentPage ? M.failedBelow : M.failed;
 }
 
 /**

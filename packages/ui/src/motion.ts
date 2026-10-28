@@ -22,6 +22,8 @@ export const DURATION = {
   sidebar: 220,
   drawer: 320,
   drawerOut: 200,
+  /** The status pill at the cursor flying into the agent panel, onto its turn (Nitish 2026-10-27: about 450 to 600 ms). */
+  fly: 520,
 } as const;
 
 export type DurationName = keyof typeof DURATION;

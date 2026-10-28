@@ -15,6 +15,10 @@ import { parseAnswer } from "../src/components/app/agent/answer";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/app", useRouter: () => ({ push: () => {}, replace: () => {}, prefetch: () => {} }), useSearchParams: () => new URLSearchParams() }));
 
+const RUN_SOURCE = {
+  cite: "res_0002", nth: 0, label: "Oct 16 to 31 payroll", where: "Opens this pay run in Payroll", route: "/app/payroll/pay_2026_10_30", intent: "payroll.open",
+  params: [{ name: "payrollId", value: "pay_2026_10_30" }], outline: { kind: "record" as const, id: "pay_2026_10_30" },
+};
 const work = (x: Partial<{ ms: number | null; reads: number; changes: number; pending: number; failed: number }> = {}) => ({ ms: 4_000, roundStartedAt: null, reads: 0, changes: 0, pending: 0, failed: 0, steps: 0, ...x });
 let n = 0;
 const row = (x: Partial<RunStepRow>): RunStepRow => ({
@@ -91,6 +95,9 @@ describe("citation chips", () => {
     expect(c.detail).toMatch(/48 paychecks, 4 need review/);
     expect(c.detail).not.toMatch(/pay_2026/);
     expect(citeInfo(steps, "res_9999")).toBeNull();
+    // records.get is the kind of the read it resolved to.
+    const viaRecords = [row({ toolName: "records__get", result: { resolvedTool: "time_off.get_request", outcome: { ok: true, resultId: "res_0060", summary: "Time-off request (pending) for Ruth Okoro" } } })];
+    expect(citeInfo(viaRecords, "res_0060")?.kind).toBe("Time off");
     // A list's summary names its records before the semicolon; the chip stops there (Ruth Okoro's vacation answer, 2026-10-27).
     const listed = [{ ...steps[0]!, result: { outcome: { ok: true, status: "done", resultId: "res_0246", summary: "5 time-off requests; Ruth Okoro: Nov 26 and Nov 27 are company holidays, charged 0 hours" } } }] as typeof steps;
     expect(citeInfo(listed, "res_0246")?.label).toBe("5 time-off requests");
@@ -102,33 +109,58 @@ describe("citation chips", () => {
     expect(long.detail.length).toBeLessThanOrEqual(150);
   });
 
-  it("render as a named link to the result with a hover card; an unknown one reads Source n", async () => {
+  // Answer sources (Nitish, 2026-10-27): a chip is named for the thing its line is about and opens it, no longer the
+  // run page; a citation with no page to open is no chip (it read "Source n" and opened the run before).
+  it("render as a link to the source, named for it, with a hover card that says where it goes", async () => {
     const { CitationChip } = await import("../src/components/app/agent/turn");
-    const named = renderToStaticMarkup(<CitationChip n={1} id="res_0002" href="/app/runs/run_0001#res_0002" info={{ id: "res_0002", label: "Oct 30 run", kind: "Pay run", detail: "48 paychecks" }} />);
+    const named = renderToStaticMarkup(<CitationChip source={RUN_SOURCE} href="/app/payroll/pay_2026_10_30" info={{ id: "res_0002", label: "Oct 30 run", kind: "Pay run", detail: "48 paychecks" }} onOpen={() => {}} />);
     expect(named).toContain('data-testid="agent-answer-cite"');
     expect(named).toContain('data-cite="res_0002"');
-    expect(named).toContain('href="/app/runs/run_0001#res_0002"');
-    expect(named).toContain(">Oct 30 run<");
-    expect(named).toContain('aria-label="Source 1: Oct 30 run"');
-    const bare = renderToStaticMarkup(<CitationChip n={2} id="res_x" href="/app/runs/run_0001#res_x" info={null} />);
-    expect(bare).toContain(">Source 2<");
+    expect(named).toContain('href="/app/payroll/pay_2026_10_30"');
+    expect(named).toContain('data-route="/app/payroll/pay_2026_10_30"');
+    expect(named).toContain(">Oct 16 to 31 payroll<");
+    expect(named).toContain('aria-label="Source: Oct 16 to 31 payroll. Opens this pay run in Payroll"');
+    expect(named).not.toContain("/app/runs/");
   });
 
-  it("the answer view names each cited result from the run's steps", async () => {
+  it("the answer view draws a chip for each citation with a source, and none, with no space left behind, for one without", async () => {
     const { AnswerView } = await import("../src/components/app/agent/answer-view");
-    const html = renderToStaticMarkup(<AnswerView text="Four paychecks need review [res_0002]." runId="run_0001" citeOf={() => ({ id: "res_0002", label: "Oct 30 run", kind: "Pay run", detail: "48 paychecks" })} />);
-    expect(html).toContain(">Oct 30 run<");
+    const html = renderToStaticMarkup(<AnswerView text="Four paychecks need review [res_0002]." runId="run_0001" sources={[RUN_SOURCE]} citeOf={() => ({ id: "res_0002", label: "Oct 30 run", kind: "Pay run", detail: "48 paychecks" })} />);
+    expect(html).toContain(">Oct 16 to 31 payroll<");
+    expect(html).toContain('href="/app/payroll/pay_2026_10_30"');
     expect(html).not.toContain("animate-fade-in");
+    const none = renderToStaticMarkup(<AnswerView text="The CA SUI rate is 3.4% [res_0009]. Four need review [res_0002]." runId="run_0001" sources={[RUN_SOURCE]} />);
+    expect(none.match(/data-testid="agent-answer-cite"/g)).toHaveLength(1);
+    expect(none).toContain("3.4%. Four need review");
+    // A source counted for another place in the answer is not this citation's: the second res_0002 has none.
+    const twice = renderToStaticMarkup(<AnswerView text="Four need review [res_0002]. The run is a draft [res_0002]." runId="run_0001" sources={[RUN_SOURCE]} />);
+    expect(twice.match(/data-testid="agent-answer-cite"/g)).toHaveLength(1);
+    expect(twice).toContain("The run is a draft.");
+    // A source whose route does not validate in the browser is no chip either.
+    expect(renderToStaticMarkup(<AnswerView text="See [res_0002]." runId="run_0001" sources={[{ ...RUN_SOURCE, route: "/app/nowhere" }]} />)).not.toContain("agent-answer-cite");
     expect(renderToStaticMarkup(<AnswerView text="Hi." runId="run_0001" animate />)).toContain("animate-fade-in");
     expect(renderToStaticMarkup(<AnswerView text="Hi." runId="run_0001" reading />)).toContain("max-w-[68ch]");
   });
 
+  it("a citation inside bold counts where it stands, so the next citation of that result gets its own source", async () => {
+    const { AnswerView } = await import("../src/components/app/agent/answer-view");
+    // As the server counts this answer (assist/sources.ts): res_0007's first citation is Ruth's request, its second Grace's.
+    const req = (nth: number, label: string, id: string) => ({ cite: "res_0007", nth, label, where: "Opens Time Off at this request", route: `/app/time-off?request=${id}`, intent: "timeOff.openRequest", params: [{ name: "requestId", value: id }], outline: { kind: "record" as const, id } });
+    const html = renderToStaticMarkup(<AnswerView text={"**Ruth Okoro, November 23 to 27 [res_0007]** waits for you.\nGrace Adeyemi is out November 23 to 25 [res_0007]."} runId="run_0001"
+      sources={[req(0, "Ruth Okoro's time off", "tor_0003"), req(1, "Grace Adeyemi's time off", "tor_0009")]} />);
+    const hrefs = [...html.matchAll(/data-testid="agent-answer-cite"[^>]*href="([^"]+)"|href="([^"]+)"[^>]*data-testid="agent-answer-cite"/g)].map((m) => m[1] ?? m[2]);
+    expect(hrefs).toEqual(["/app/time-off?request=tor_0003", "/app/time-off?request=tor_0009"]);
+    expect(html.indexOf("tor_0009")).toBeGreaterThan(html.indexOf("Grace Adeyemi is out"));
+    expect(html).toContain("<strong class=\"font-semibold\">Ruth Okoro, November 23 to 27</strong>");
+    expect(html).not.toContain("\u0001");
+  });
+
   it("a chip keeps the punctuation after it, so a wrapped chip never leaves its full stop alone on a line", async () => {
     const { AnswerView } = await import("../src/components/app/agent/answer-view");
-    const html = renderToStaticMarkup(<AnswerView text="Eight claims wait [res_0002]. Two are Mateo's." runId="run_0001" />);
+    const html = renderToStaticMarkup(<AnswerView text="Eight claims wait [res_0002]. Two are Mateo's." runId="run_0001" sources={[RUN_SOURCE]} />);
     expect(html).toMatch(/<span class="whitespace-nowrap"><a [^>]*data-testid="agent-answer-cite"[^>]*>.*?<\/a>\.<\/span> Two are Mateo/);
     // A chip with no punctuation after it is left as it was.
-    expect(renderToStaticMarkup(<AnswerView text="Wait [res_0002] for it" runId="run_0001" />)).not.toContain("whitespace-nowrap");
+    expect(renderToStaticMarkup(<AnswerView text="Wait [res_0002] for it" runId="run_0001" sources={[RUN_SOURCE]} />)).not.toContain("whitespace-nowrap");
   });
 });
 

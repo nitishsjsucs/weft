@@ -1,9 +1,10 @@
 "use client";
 // Applying the presentation tools on the client (research/cursor-assistant.md 4.3): each validated call in the run's
-// steps carries its normalized effect (packages/executor/src/assist.ts), and this plays it: point (glide and ring),
-// navigate (the route, then wait for the target to render, check it, scroll it into view and ring it), show (a
-// global intent's validated link, or a page intent, or a non-mutating control after the live guard) and steps (a
-// walkthrough the provider plays). A target that never appears is reported plainly; another element is never guessed.
+// steps carries its normalized effect (packages/executor/src/assist.ts), and this plays it: point (the agent's ring
+// alone, no arrow and no label bubble), navigate (the route, then wait for the target to render, check it, scroll it
+// into view and ring it), show (a global intent's validated link, or a page intent, or a non-mutating control after the
+// live guard) and steps (a walkthrough the provider plays). A citation chip's source plays the same way (playSource). A
+// target that never appears is reported plainly; another element is never guessed.
 import { ASSIST_NAV, intentDef, type AssistEffect, type AssistTarget, type WalkStepEffect } from "../../../../../packages/contracts/src/ext/assist";
 import { normalizePath } from "@/lib/pathname";
 import { setUrlState } from "@/lib/url-state";
@@ -13,6 +14,7 @@ import { ASSIST_COPY } from "./copy";
 import { actionable, entityOfEl, hrefOf, kindOf, labelOf, openLayer, pickAmong, resolveRegistered, type Registered } from "./dom";
 import { linkRoute, liveShowRefusal } from "./guard";
 import { runPageIntent } from "./intents";
+import { sourcePage, type SourcePlan } from "./source-core";
 import { viewPatch } from "./surface-core";
 
 export const TARGET_WAIT_MS = 3_000;
@@ -22,7 +24,7 @@ export interface EffectEnv {
   here(): string;
   push(href: string): void;
   registry: Map<number, Registered>;
-  /** Glide the pointer to the element and ring it with the label. */
+  /** Ring the element (the ring alone; the label is read out, never drawn). */
   point(el: HTMLElement, label: string): Promise<void>;
   /** A line for the popover (a target that was not there). */
   note(text: string): void;
@@ -213,4 +215,24 @@ export async function applyEffect(e: AssistEffect, env: EffectEnv): Promise<void
     case "handoff":
       return;
   }
+}
+
+/**
+ * A citation chip's source (answer sources, source-core.ts sourcePlan, already checked): its page in this tab (another
+ * page is a history entry, so Back returns), then what the line is about ringed once it renders. A list's page is only
+ * opened. A memory note opens through the Memory page's own hash, which its link keeps outside the query.
+ */
+export async function playSource(p: SourcePlan, env: EffectEnv): Promise<void> {
+  if (env.signal.aborted) return;
+  const path = p.route.split("?", 1)[0]!;
+  let ok: boolean;
+  if (p.note && env.here().split("?")[0] === normalizePath(path)) { window.location.hash = encodeURIComponent(p.note); ok = true; }
+  else if (p.note) { env.push(p.href); ok = await goTo(p.route, { ...env, push: () => undefined }); }
+  else ok = await goTo(p.route, env);
+  if (env.signal.aborted) return;
+  if (!ok) { env.note(ASSIST_COPY.openedNotFound(sourcePage(p.route), "the page")); return; }
+  if (!p.selectors.length) return;
+  const r = await waitTarget(p.selectors, null, env.signal, TARGET_WAIT_MS, env.sheetRoom?.() ?? 0);
+  if (env.signal.aborted) return;
+  if (r.el) await env.point(r.el, p.label); else miss(env, r.why!, p.label, sourcePage(p.route));
 }

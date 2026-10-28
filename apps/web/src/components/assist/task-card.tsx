@@ -3,13 +3,14 @@
 // shows the scene the page is on: its code caption, and under it in muted type the agent's one line beside that
 // batch when it passed grounding. Then the Inbox finale's beats, and once the task is done its grounded answer with
 // code outcome lines per card. Its controls are the person's: Pause and Resume (Space on the card; Escape pauses),
-// Skip, Stop task (the cards it filed stay in the Inbox), Continue now while it waits, and Show me what happened. It
-// shows only for a replay the person asked for: the task itself lives in the agent panel. Next to the cursor
-// (`atCursor`) it carries no follow-up actions (UI revamp features 1 and 2): no approval cards, no Show me chips, no
-// Continue now or Reply. It ends instead with "View more details", which opens the panel on the run, where those
-// actions sit under the answer. Every word on it is code, a stored preview's, or grounded model text.
+// Skip, Stop task (the cards it filed stay in the Inbox), Continue now while it waits, and, archived with the other
+// answer actions (answerActionsOn, off by default), Show me what happened and the finale's Show me. It shows only for
+// a replay (assist.presentScenes, or the archived Show me what happened): the task itself lives in the agent panel.
+// Next to the cursor (`atCursor`) it carries no follow-up actions (UI revamp features 1 and 2): no approval cards, no
+// Show me chips, no Continue now or Reply. It ends instead with "View more details", which opens the panel on the run,
+// where those actions sit under the answer. Every word on it is code, a stored preview's, or grounded model text.
 import Link from "next/link";
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Pause, Play, ShieldAlert, SkipForward, Square } from "lucide-react";
 import { ShimmerText } from "@weft/ui/components";
 import { cn } from "@weft/ui";
@@ -18,10 +19,13 @@ import { ASSIST_TID, type ClosingChip } from "../../../../../packages/contracts/
 import { AGENT_MODE_TID } from "../../../../../packages/contracts/src/ext/agent-mode";
 import { FINALE_COPY, HOLD_CAPTION, lastRound, type TaskFinale, type TaskInfo } from "../../../../../packages/contracts/src/ext/present";
 import { invalidate } from "@/lib/api/hooks";
+import type { ChatTurnTraceExtras } from "../../../../../packages/contracts/src/ext/chat-turn";
 import { AnswerView } from "../app/agent/answer-view";
+import { recordNames } from "../app/agent/answer";
 import { ApprovalCard } from "../app/agent/approval-card";
 import { taintText } from "../app/agent/untrusted";
 import { shownTaint, useUntrustedFlagging } from "@/lib/untrusted-flag";
+import { useAnswerActions } from "@/lib/answer-actions";
 import { fmtDateTime } from "../app/format";
 import { humanLine } from "../app/copy";
 import { AGENT_MODE_COPY, ASSIST_COPY, TASK_COPY } from "./copy";
@@ -135,6 +139,8 @@ export function TaskCard(p: TaskCardProps) {
   const [decided, setDecided] = useState<Record<string, ProposalStatus>>({});
   // Untrusted-content flagging is archived (lib/untrusted-flag.tsx): the task's taint banner shows only while it is on.
   const flag = useUntrustedFlagging();
+  // The archived answer actions (Show me what happened, the finale's and the record's Show me): off unless switched on.
+  const actionsOn = useAnswerActions();
   const t = p.trace;
   const run = t?.run ?? null;
   const task = t?.task ?? null;
@@ -151,11 +157,12 @@ export function TaskCard(p: TaskCardProps) {
   const stopped = p.stop === "stopped" || p.status === "cancelled";
   const summary = over && run ? (p.status === "cancelled" ? null : run.summary) : null;
   const answer = summary ? clipAnswer(summary) : null;
+  const names = useMemo(() => recordNames(t?.steps ?? []), [t?.steps]);
   const outcomes = task?.outcomes ?? {};
   const headlineOf = (id: string) => t?.cards?.find((c) => c.proposalId === id)?.headline ?? t?.proposals?.find((x) => x.id === id)?.headline ?? id;
   const atCursor = !!p.atCursor;
   const cards = p.status === "waiting" && !p.onInbox && !atCursor ? (finale?.cards ?? []) : [];
-  const chips = over && !atCursor ? (t?.closing?.chips ?? []).filter((c) => c.intent !== "approval.card") : [];
+  const chips = over && !atCursor && actionsOn ? (t?.closing?.chips ?? []).filter((c) => c.intent !== "approval.card") : [];
   // A caption that names a card carries its stored headline: its ids and dates read as words, as on the card.
   const caption = v.scene?.caption ? humanLine(v.scene.caption) : null;
   const scenes = t?.scenes ?? [];
@@ -221,7 +228,7 @@ export function TaskCard(p: TaskCardProps) {
       {v.tookOver && !v.finaleDone && playing ? (
         <p role="status" data-testid={ASSIST_TID.taskTakeover} className="text-1 text-gray-11">{TASK_COPY.takeover}</p>
       ) : null}
-      {v.finaleChip ? (
+      {v.finaleChip && actionsOn ? (
         <button type="button" data-testid={ASSIST_TID.chip} onClick={p.onShowFinale} className="w-fit rounded-full bg-gray-3 px-2.5 py-1 text-1 text-gray-12 hover:bg-gray-4">{FINALE_COPY.chip(v.finaleChip)}</button>
       ) : null}
 
@@ -236,7 +243,8 @@ export function TaskCard(p: TaskCardProps) {
       {p.stop === "failed" && !over ? <p role="alert" data-testid={ASSIST_TID.stopFailed} className="text-1 text-red-11">{TASK_COPY.stopFailed}</p> : null}
       {p.continueState === "failed" ? <p role="alert" className="text-1 text-red-11">{TASK_COPY.continueFailed}</p> : null}
 
-      {answer?.text ? <AnswerView text={answer.text} runId={run!.id} testId={ASSIST_TID.answer} untrusted={!!run!.tainted} /> : null}
+      {/* Its citations open their sources and its ids read as their records, as in the panel (clipAnswer only cuts the end). */}
+      {answer?.text ? <AnswerView text={answer.text} runId={run!.id} testId={ASSIST_TID.answer} untrusted={!!run!.tainted} sources={(t as ChatTurnTraceExtras | null)?.sources} names={names} /> : null}
       {over && Object.keys(outcomes).length ? (
         <ul aria-label={TASK_COPY.outcomes} className="flex flex-col gap-0.5">
           {Object.entries(outcomes).map(([id, line]) => <li key={id} data-proposal-id={id} className="text-1 text-gray-11"><span className="font-medium text-gray-12">{line}</span>: {humanLine(headlineOf(id))}</li>)}
@@ -266,7 +274,7 @@ export function TaskCard(p: TaskCardProps) {
         {!over && !stopped ? (
           <Btn testId={ASSIST_TID.taskStop} big={big} disabled={p.stop === "sending"} onClick={() => { if (p.stop !== "sending") p.onStop(); }}><Square className="size-3" aria-hidden /> {p.stop === "sending" ? TASK_COPY.stopping : TASK_COPY.stopTask}</Btn>
         ) : null}
-        {!live && scenes.length && !v.replaying ? <Btn testId={ASSIST_TID.taskReplay} big={big} onClick={p.onReplay}>{TASK_COPY.replay}</Btn> : null}
+        {actionsOn && !live && scenes.length && !v.replaying ? <Btn testId={ASSIST_TID.taskReplay} big={big} onClick={p.onReplay}>{TASK_COPY.replay}</Btn> : null}
       </div>
       {atCursor && p.onDetails ? (
         <button type="button" data-testid={AGENT_MODE_TID.details} onClick={p.onDetails} className="w-fit rounded-md text-1 font-medium text-gray-11 underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-[var(--blue-9)]">{AGENT_MODE_COPY.viewDetails}</button>

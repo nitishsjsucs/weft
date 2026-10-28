@@ -171,9 +171,10 @@ describe("below the docked width the panel is a modal overlay", () => {
   it("a task or handoff moves focus into the overlay, and the card never sends it back behind the backdrop", () => {
     const assistant = srcOf("assist/assistant.tsx");
     // Below the docked width the panel does not open on its own: focus moves into it only when it is already open as the
-    // overlay. At the desk it opens on its own (hand-off variant 1, Nitish 2026-10-27), docked, never as an overlay.
+    // overlay. At the desk it stays as the person has it while the pill works, and an open one follows the turn; the
+    // pill flies into it once the turn settles (Nitish 2026-10-27), docked, never as an overlay.
     const toPanel = between(assistant, "const toPanel = ", "const watchAssist = ");
-    expect(toPanel).toContain("if (deskNow()) openPanelOn(runId);\n    else a.requestFocus(runId, a.open && !onAgentPage() && window.innerWidth < DOCK_MIN_PX);");
+    expect(toPanel).toContain("if (deskNow()) { if (onAgentPage() || a.open) a.requestFocus(runId, false); }\n    else a.requestFocus(runId, a.open && !onAgentPage() && window.innerWidth < DOCK_MIN_PX);");
     expect(toPanel).not.toContain("setOpen(");
     expect(assistant).toContain("const deskNow = () => !sheetRef.current && (onAgentPage() || window.innerWidth >= DOCK_MIN_PX);");
     const close = between(assistant, "const closeAll = useCallback(", "const leaveAgentMode = ");
