@@ -8,7 +8,7 @@ import { z } from "zod";
 import { Unauthorized, ValidationError, type ToolOutcome } from "@weft/contracts";
 import { listEnrollments, listFindings, listOpenEnrollment, listPlans, pageById, toEnrollmentDto, toFindingDto, toPlanDto } from "@weft/core";
 import type { Weft, WeftEnv } from "../http/context";
-import { needDomain, viewerScope } from "../http/scope";
+import { needDomain } from "../http/scope";
 import { stubRoutes } from "../http/stub";
 import { parsePage, toPage } from "../http/paging";
 
@@ -32,14 +32,14 @@ export function benefitsRoutes(weft: Weft): Hono<WeftEnv> {
     return c.json((await listPlans(weft.db, companyId)).map(toPlanDto));
   });
   r.get("/v1/benefits/enrollments", async (c) => {
-    needDomain(await viewerScope(weft, c), "benefits", "benefits enrollments");
+    await needDomain(weft, c, "benefits", "benefits enrollments");
     const page = parsePage(c);
     const companyId = c.var.session?.companyId ?? "cmp_larkspur";
     const rows = await listEnrollments(weft.db, companyId, c.req.query("workerId") || undefined);
     return c.json(toPage(pageById(rows, page).map(toEnrollmentDto), page.limit));
   });
   r.get("/v1/benefits/reconciliation", async (c) => {
-    needDomain(await viewerScope(weft, c), "benefits", "benefits reconciliation");
+    await needDomain(weft, c, "benefits", "benefits reconciliation");
     const companyId = c.var.session?.companyId ?? "cmp_larkspur";
     const month = c.req.query("month") || undefined;
     if (month && !Month.safeParse(month).success) throw new ValidationError("month must be YYYY-MM", { issues: [{ path: "month", message: "YYYY-MM" }] });
@@ -53,7 +53,7 @@ export function benefitsRoutes(weft: Weft): Hono<WeftEnv> {
     return outcome(c, weft, "benefits.reconcile", { month: body.data.month });
   });
   r.get("/v1/benefits/open-enrollment", async (c) => {
-    needDomain(await viewerScope(weft, c), "benefits", "open enrollment");
+    await needDomain(weft, c, "benefits", "open enrollment");
     const companyId = c.var.session?.companyId ?? "cmp_larkspur";
     return c.json(await listOpenEnrollment(weft.db, companyId, { status: c.req.query("status") || undefined }));
   });

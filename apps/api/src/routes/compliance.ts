@@ -1,7 +1,9 @@
 // /v1 compliance calendar, filings and notice upload routes (wave 4, docs/wave4.md). Owner: w4-parity-compliance. Paths come from packages/contracts/src/api.ts.
 // Every route answers 501 until the owner registers real handlers before stubRoutes and lists them in `except`.
-// Reads come from the calendar and filing read models; preparing runs tax.prepare_filing as the signed-in person, and
-// filing always files the person's request as a pending tax.file_return proposal (R4), never a direct filing.
+// Reads come from the calendar and filing read models and need tax view, as compliance.calendar, tax.list_filings
+// and tax.get_filing do (a manager's tax: none reads none of them). Preparing runs tax.prepare_filing as the
+// signed-in person, and filing always files the person's request as a pending tax.file_return proposal (R4), never
+// a direct filing.
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { ComplianceItemKind, ComplianceItemStatus, FilingForm, NoticeUploadBody, NotFound, Unauthorized, type ToolOutcome } from "@weft/contracts";
@@ -12,7 +14,7 @@ import { listCalendar, scopeCalendar } from "../../../../packages/core/src/compl
 import { RULE_BY_FORM, periodBounds } from "../../../../packages/core/src/compliance/rules";
 import type { PreparedFiling } from "../../../../packages/core/src/compliance/prepare";
 import type { Weft, WeftEnv } from "../http/context";
-import { viewerScope } from "../http/scope";
+import { needDomain, viewerScope } from "../http/scope";
 import { stubRoutes } from "../http/stub";
 import { parsePage, toPage } from "../http/paging";
 import { storeUpload, uploadLimitResponse } from "../http/uploads";
@@ -59,12 +61,14 @@ async function companyFilings(weft: Weft, companyId: string) {
 export function complianceRoutes(weft: Weft): Hono<WeftEnv> {
   const r = new Hono<WeftEnv>();
   r.get("/v1/compliance/calendar", async (c) => {
+    await needDomain(weft, c, "tax", "the compliance calendar");
     const q = CalendarQuery.parse({ from: c.req.query("from"), to: c.req.query("to"), kind: c.req.query("kind"), status: c.req.query("status") });
     // A row about a person (required training, a contractor's tax form) follows the person read scope.
     const rows = await listCalendar(weft.db, companyOf(c), ptDateOf(weft.clock.now()), q);
     return c.json((await scopeCalendar(weft.db, await viewerScope(weft, c), rows)).shown);
   });
   r.get("/v1/filings", async (c) => {
+    await needDomain(weft, c, "tax", "tax filings");
     const q = FilingQuery.parse({ form: c.req.query("form"), period: c.req.query("period"), status: c.req.query("status") });
     const page = parsePage(c);
     const today = ptDateOf(weft.clock.now());
@@ -73,6 +77,7 @@ export function complianceRoutes(weft: Weft): Hono<WeftEnv> {
     return c.json(toPage(rows.slice(0, page.limit + 1).map((f) => toFilingDto(f, today)), page.limit));
   });
   r.get("/v1/filings/:id", async (c) => {
+    await needDomain(weft, c, "tax", "tax filings");
     const f = (await companyFilings(weft, companyOf(c))).find((x) => x.id === c.req.param("id"));
     if (!f) throw new NotFound(`No filing ${c.req.param("id")}`);
     const prepared = f.preparedJson ? (JSON.parse(f.preparedJson as string) as PreparedFiling) : null;
