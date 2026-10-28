@@ -11,12 +11,15 @@ const MONTHS = ["january", "february", "march", "april", "may", "june", "july", 
 const MONTH_RE = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?";
 
 const ORDINAL = "(?:st|nd|rd|th)?";
+/** The space inside a date: a date never runs across a line break, so a report line that ends in a figure ("$7,105.00")
+ * followed by a line that starts with a month label ("Oct 2026: ...") is a figure and a month, not "00 Oct 2026". */
+const SP = "[^\\S\\r\\n]";
 /**
  * The words and marks that join two days after one month name: a range ("to", "through", a hyphen or an en dash) or
  * a pair ("and": "November 26 and 27", demo check round 1, where the live answer's "27" was refused although
  * 2026-11-27 was in the result). Either way both days are dates and both must come from a record.
  */
-const RANGE_JOIN = "(?:\\s*[-\u2013]\\s*|\\s+(?:to|through|and)\\s+)";
+const RANGE_JOIN = `(?:${SP}*[-\u2013]${SP}*|${SP}+(?:to|through|and)${SP}+)`;
 
 /**
  * Date shapes a person might read: 2026-01-01, 1/1/2026, 01/01/26, January 1, 2026, Jan 1 2026, 1 January 2026,
@@ -27,10 +30,11 @@ export const DATE_IN_TEXT = new RegExp(
   [
     "\\b\\d{4}-\\d{2}-\\d{2}(?:T[0-9:.]+Z?)?\\b",
     "\\b\\d{1,2}/\\d{1,2}/(?:\\d{4}|\\d{2})\\b",
-    `\\b${MONTH_RE}\\s+\\d{1,2}${ORDINAL}${RANGE_JOIN}\\d{1,2}${ORDINAL}(?:,?\\s+\\d{4})?\\b`,
-    `\\b${MONTH_RE}\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+\\d{4})?\\b`,
-    `\\b\\d{1,2}\\s+${MONTH_RE}(?:,?\\s+\\d{4})?\\b`,
-    `\\b${MONTH_RE}\\s+\\d{4}\\b`,
+    `\\b${MONTH_RE}${SP}+\\d{1,2}${ORDINAL}${RANGE_JOIN}\\d{1,2}${ORDINAL}(?:,?${SP}+\\d{4})?\\b`,
+    `\\b${MONTH_RE}${SP}+\\d{1,2}(?:st|nd|rd|th)?(?:,?${SP}+\\d{4})?\\b`,
+    // A day first ("1 January 2026") is never the fraction or a digit group of a figure ("$7,105.00 Oct").
+    `(?<![\\d.,$])\\b\\d{1,2}${SP}+${MONTH_RE}(?:,?${SP}+\\d{4})?\\b`,
+    `\\b${MONTH_RE}${SP}+\\d{4}\\b`,
   ].join("|"),
   "gi",
 );
