@@ -205,8 +205,8 @@ async function runCall(e: Engine, tx: DbTx, scope: CallScope, command: string, r
     }
   }
 
-  // Ids must exist in this company, in grant-visible domains.
-  const unknown = await findUnknownReference(tx, ctx.companyId, input, scope.grants);
+  // Ids must exist in this company, in grant-visible domains (a read may also name a worker id a sent offer reserved).
+  const unknown = await findUnknownReference(tx, ctx.companyId, input, scope.grants, { reservedWorkers: def.effect === "read" });
   if (unknown) {
     const out = refusal("UNKNOWN_REFERENCE", `${unknown.id} does not exist in this company`, t(), def);
     if (out.ok === false && unknown.closest.length) out.refusal.hint = `Closest ids: ${unknown.closest.join(", ")}`;
