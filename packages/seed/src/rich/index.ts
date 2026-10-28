@@ -330,6 +330,24 @@ async function numberRichEmployees(L: Layer): Promise<void> {
   }
 }
 
+/** The base world stamps every row it writes with the seed instant. Amid a year of history that reads backwards (a
+ * worker created after their onboarding was done, a course assigned after it was finished or fell due), so the base
+ * workers are dated the way this layer dates its own hires, 21 days before the start date at 10 am PT, and each base
+ * training assignment from the start of its cycle: the due date less the course's window, never before the start date. */
+async function dateBaseRecords(L: Layer): Promise<void> {
+  const ws = await L.tx.select().from(workers).where(eq(workers.companyId, CO));
+  for (const w of ws.filter((x) => x.createdAt === SEED_TIME)) {
+    await L.tx.update(workers).set({ createdAt: pt(addDays(w.startDate, -21), 10) }).where(eq(workers.id, w.id));
+  }
+  const start = new Map(ws.map((w) => [w.id, w.startDate]));
+  const window = new Map((await L.tx.select().from(trainingCourses).where(eq(trainingCourses.companyId, CO))).map((c) => [c.id, c.dueWithinDays]));
+  for (const a of await L.tx.select().from(trainingAssignments).where(eq(trainingAssignments.assignedAt, SEED_TIME))) {
+    const from = addDays(a.dueOn, -(window.get(a.courseId) ?? 0));
+    const first = start.get(a.workerId) ?? from;
+    await L.tx.update(trainingAssignments).set({ assignedAt: pt(from > first ? from : first, 9) }).where(eq(trainingAssignments.id, a.id));
+  }
+}
+
 // ---- time off history -----------------------------------------------------------------------------------------
 
 async function seedTimeOffHistory(L: Layer, ws: W[]): Promise<void> {
@@ -794,6 +812,7 @@ export async function seedRichProfile(ctx: SeedContext, opts: RichOptions = {}):
     await terminateLeaverEnrollments(tx);
     await seedLifeEventHistory(L);
     await numberRichEmployees(L);
+    await dateBaseRecords(L);
     tail = await L.flushActions();
     if (fixture) {
       for (const [t, n] of Object.entries(await applyShowcaseRows(tx, fixture))) L.bump(`showcase.${t}`, n);
