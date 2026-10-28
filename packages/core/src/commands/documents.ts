@@ -10,6 +10,7 @@ import { PORTAL_TASK_TITLES } from "../portal/view";
 import { notFound, ptDateOf, readCommand } from "../demo/define";
 import { getDocument, listWorkerDocuments, signatureOf, toDocumentDto } from "../documents/queries";
 import { createOffer, expireOffers, sendOffer, viewOffer, voidOffer } from "../portal/offers";
+import { offerReserving } from "../portal/persona";
 import { portalCommands } from "../portal/forms";
 
 const ListInput = z.object({ worker_id: z.string(), status: DocumentStatus.optional() });
@@ -22,7 +23,11 @@ const listDocuments = readCommand({
     const scope = await readScopeOf(deps.tx, ctx);
     if (!inScope(scope, i.worker_id)) throw outsideReports(scope!, "documents");
     const rows = await listWorkerDocuments(deps.tx, ctx.companyId, i.worker_id, i.status);
-    return { data: { worker_id: i.worker_id, documents: rows.map(toDocumentDto) }, summary: `${rows.length} document(s) for ${i.worker_id}` };
+    // A worker id a sent offer reserved has documents before it has a worker row: say whose offer they belong to.
+    const [w] = await deps.tx.select({ id: workers.id }).from(workers).where(andOp(eqOp(workers.id, i.worker_id), eqOp(workers.companyId, ctx.companyId))).limit(1);
+    const o = w ? null : await offerReserving(deps.tx, ctx.companyId, i.worker_id);
+    const reserved = o ? { reserved_for: { offer_id: o.id, offer_status: o.status, note: `${i.worker_id} is reserved for offer ${o.id}: no worker record until the candidate signs` } } : {};
+    return { data: { worker_id: i.worker_id, documents: rows.map(toDocumentDto), ...reserved }, summary: `${rows.length} document(s) for ${i.worker_id}${o ? ` (reserved for offer ${o.id})` : ""}` };
   },
 });
 

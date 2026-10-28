@@ -5,7 +5,8 @@ import { formatCents } from "@weft/contracts";
 import { departments, offboardingCases, workers, type DbTx } from "@weft/db";
 import type { WeftCommand } from "../shared/deps";
 import { isDetailed, notFound, ptDateOf, readCommand, responseFormatField } from "../demo/define";
-import { nameRef } from "../people/names";
+import { displayName, nameRef } from "../people/names";
+import { offerReserving } from "../portal/persona";
 import { acceptOffer, revertPayRate, setPayRate, updateProfile } from "../people/writes";
 import { bankSummary, currentPayRate, getWorker, homeAddressText, lookups, payRateHistory, taxProfile, workerWhere } from "../people/queries";
 import { listTasks } from "../onboarding/queries";
@@ -176,12 +177,23 @@ const peopleGet = readCommand({
   summary: "Read one worker: role, manager, state, pay, open onboarding items or offboarding steps (masked).",
   description: "Read one worker by worker_id: title, department, manager, state, status, dates, current pay, bank status (last4 only), W-4 summary; for an onboarding worker the open checklist items, for an offboarding worker every case step, each with its status. Detailed adds pay history, the tax profile and employee-entered fields (untrusted). Managers: pay, bank and W-4 for their reports only.",
   input: GetInput,
-  untrustedFields: ["worker.preferred_name", "worker.personal_email", "worker.home_address"],
+  untrustedFields: ["worker.preferred_name", "worker.personal_email", "worker.home_address", "worker.candidate_name"],
   async run(i: GetInput, ctx, deps) {
     const tx = deps.tx;
     const w = await getWorker(tx, ctx.companyId, i.worker_id);
-    if (!w) throw notFound("worker", i.worker_id);
     const L = await lookups(tx, ctx.companyId);
+    if (!w) {
+      // A sent offer reserves the hire's worker id (the candidate's portal sign-in and offer documents carry it): say so
+      // instead of "no such worker". The candidate's name may come from an applicant tracking system, so it is untrusted.
+      const o = await offerReserving(tx, ctx.companyId, i.worker_id);
+      if (!o) throw notFound("worker", i.worker_id);
+      const worker = {
+        id: i.worker_id, reserved_for_offer: o.id, offer_status: o.status, title: o.title, department: L.dept(o.departmentId), work_state: o.workState, start_date: o.startDate,
+        candidate_name: displayName(o.candidateFirst, o.candidateLast),
+        note: `${i.worker_id} is reserved for offer ${o.id} (${o.status}): there is no worker record until the candidate signs. documents.list lists the offer's documents; documents.get_offer reads the offer`,
+      };
+      return { data: { worker }, summary: `${i.worker_id} is reserved for offer ${o.id} (${o.status}), not hired yet` };
+    }
     const scope = await readScopeOf(tx, ctx);
     if (scope && !inScope(scope, w.id)) {
       // Outside the viewer's reports: directory fields only, and the result says what is withheld and why.

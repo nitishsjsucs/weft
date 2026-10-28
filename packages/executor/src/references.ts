@@ -10,7 +10,9 @@ const T = (domain: Domain, from: string, idCol: string, company: string): RefTab
 
 /** Prefix -> where the id lives and how it belongs to a company. Only these prefixes are checked. */
 export const REF_TABLES: Partial<Record<IdPrefix, RefTable>> = {
-  "wrk_": T("people", "workers x", "x.id", "x.company_id"),
+  // A worker id that a sent offer reserved (the candidate's portal sign-in and offer documents carry it before the hire
+  // exists) is known too; people.get and documents.list say it is reserved for the offer.
+  "wrk_": T("people", "(SELECT id, company_id FROM workers UNION SELECT worker_id AS id, company_id FROM principals WHERE worker_id IS NOT NULL) x", "x.id", "x.company_id"),
   "prt_": T("people", "pay_rates x JOIN workers w ON w.id = x.worker_id", "x.id", "w.company_id"),
   "bnk_": T("people", "bank_accounts x JOIN workers w ON w.id = x.worker_id", "x.id", "w.company_id"),
   "obt_": T("people", "onboarding_tasks x JOIN workers w ON w.id = x.worker_id", "x.id", "w.company_id"),

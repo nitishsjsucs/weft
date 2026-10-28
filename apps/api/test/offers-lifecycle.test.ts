@@ -38,6 +38,18 @@ describe("offer builder", () => {
     expect([r.status, r.json.code]).toEqual([422, "NOT_PERMITTED"]);
   });
 
+  it("a sent offer's reserved worker id reads as reserved for the offer, not as an unknown id", async () => {
+    const id = (await call("usr_dana", "POST", "/v1/offers", { ...OFFER, candidateEmail: "iris.three@candidate.example" })).json.data.offer_id as string;
+    const sent = await call("usr_dana", "POST", `/v1/offers/${id}/send`);
+    const reserved = sent.json.data.reserved_worker_id as string;
+    expect(reserved).toMatch(/^wrk_/);
+    const person = await call("usr_dana", "POST", "/v1/tools/people.get", { worker_id: reserved });
+    expect(person.json).toMatchObject({ ok: true, data: { worker: { id: reserved, reserved_for_offer: id, offer_status: "sent", title: "Supply Planner", candidate_name: "Iris Vane" } } });
+    const docs = await call("usr_dana", "POST", "/v1/tools/documents.list", { worker_id: reserved });
+    expect(docs.json).toMatchObject({ ok: true, data: { reserved_for: { offer_id: id, offer_status: "sent" } } });
+    expect(docs.json.data.documents.map((d: { kind: string }) => d.kind).sort()).toEqual(["confidentiality_agreement", "offer_letter"]);
+  });
+
   it("the seeded wave 1 offer can be voided but not sent again", async () => {
     expect((await call("usr_dana", "POST", "/v1/offers/offr_0001/send")).json.code).toBe("DOMAIN_ILLEGAL_TRANSITION");
   });
