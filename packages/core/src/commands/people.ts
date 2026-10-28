@@ -82,7 +82,7 @@ function searchAccess(scope: ReadScope, i: SearchInput, narrowed: boolean) {
 const peopleSearch = readCommand({
   name: "people.search", domain: "people",
   summary: "Search workers by name, state, status, department or start date window.",
-  description: "Search workers by name or title (query), state, status, department_id or start date (start_from, start_to). A department name as query lists everyone in it; headcount = employees employed today. Returns ids, title, department, state, status, start date; counts by state, department, status. limit 1 to 50. Detailed adds employee number, manager, end date. Outside a manager's reports: directory only.",
+  description: "Search workers by query (name, title, or a department name to list it), state, status, department_id or start_from, start_to. Rows: id, title, department, state, status, start. Counts by state, department, status, type (contractors included); headcount = employees employed today, per department too. limit 1 to 50. Detailed: employee number, manager, end date. Managers: directory only past reports.",
   input: SearchInput,
   async run(i: SearchInput, ctx, deps) {
     const tx = deps.tx;
@@ -113,7 +113,14 @@ const peopleSearch = readCommand({
     // By department with ids, so a department filter (or a department-scoped read) can follow without guessing an id.
     const depts = new Map<string, number>();
     for (const w of rows) if (w.departmentId) depts.set(w.departmentId, (depts.get(w.departmentId) ?? 0) + 1);
-    const byDepartment = [...depts].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([id, n]) => ({ department_id: id, department: L.dept(id), count: n }));
+    const today = ptDateOf(ctx.now);
+    // Each department's count is everyone listed (contractors and people not employed today too); headcount beside it
+    // is the employees employed today, so "how many people are in each department" never counts a contractor.
+    const deptHeads = new Map<string, number>();
+    for (const w of rows) if (w.departmentId && inHeadcount(w, today)) deptHeads.set(w.departmentId, (deptHeads.get(w.departmentId) ?? 0) + 1);
+    const byDepartment = [...depts].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([id, n]) => ({ department_id: id, department: L.dept(id), count: n, headcount: deptHeads.get(id) ?? 0 }));
+    const byType: Record<string, number> = {};
+    for (const w of rows) byType[w.type] = (byType[w.type] ?? 0) + 1;
     // By status for the rows a full record shows (a department's headcount reads "11: 9 active, 2 onboarding").
     const byStatus: Record<string, number> = {};
     for (const w of rows) if (inScope(scope, w.id)) byStatus[w.status] = (byStatus[w.status] ?? 0) + 1;
@@ -121,9 +128,9 @@ const peopleSearch = readCommand({
     const data: Record<string, unknown> = { total: rows.length, count: list.length, limit_applied: limit };
     // A department's headcount is employees employed today, never the department's whole roster (leavers, hires who
     // have not started and contractors are on it): "Operations" lists 17 people on record and a headcount of 13.
-    const today = ptDateOf(ctx.now);
-    const headcount = departmentId ? rows.filter((w) => inHeadcount(w, today)).length : null;
-    if (headcount !== null) data.headcount = headcount;
+    const headcount = rows.filter((w) => inHeadcount(w, today)).length;
+    data.headcount = headcount;
+    if (headcount !== rows.length && !named) data.headcount_note = `total and the counts by state, department, status and type cover everyone listed, contractors and people not employed today included; headcount ${headcount} is the employees employed today (by_department[].headcount splits it)`;
     if (named) data.department_note = `Query "${q}" is the ${named.name} department: listed everyone on record in it (department_id ${named.id}), not only names and titles that contain the word. total counts every status and contractors too, by_status splits it; headcount ${headcount} is the employees employed today`;
     else if (!i.department_id && words.length) {
       // A query word that is a department name, inside a longer query: say the match is on names and titles only.
@@ -137,10 +144,10 @@ const peopleSearch = readCommand({
     if (i.limit !== undefined && i.limit !== limit) data.limit_note = `limit ${i.limit} is outside 1 to ${SEARCH_MAX}; used ${limit}`;
     if (truncated) data.truncated_note = `Returned ${list.length} of ${rows.length} matches; narrow with status, state, department_id or the start date window`;
     if (scope) data.access = searchAccess(scope, i, matched.length !== rows.length);
-    Object.assign(data, { by_state: byState, by_department: byDepartment, by_status: byStatus, workers: list });
+    Object.assign(data, { by_state: byState, by_department: byDepartment, by_status: byStatus, by_type: byType, workers: list });
     const window = data.start_window ? ` starting ${i.start_from ?? "any time"} to ${i.start_to ?? "any time"}` : "";
     const inDept = named ? ` in ${named.name}` : "";
-    const hc = named && headcount !== null ? `; headcount ${headcount} (employees employed today)` : "";
+    const hc = named || headcount !== rows.length ? `; headcount ${headcount} (employees employed today)` : "";
     return { data, summary: `Found ${rows.length} ${rows.length === 1 ? "worker" : "workers"}${inDept}${window}${truncated ? ` (showing ${list.length})` : ""}${hc}` };
   },
 });
