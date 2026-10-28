@@ -9,7 +9,8 @@ export type Namespace = "people" | "payroll" | "tax" | "notices" | "benefits" | 
   | "expenses" | "time_off" | "reports" | "integrations" | "ats" | "hris" | "screening"   // wave 3
   | "compliance" | "handoffs" | "training" | "portal" | "settings"   // wave 4
   | "ui"   // the cursor assistant's presentation tools (ext/assist.ts, additive): R0, they write nothing
-  | "proposals" | "records" | "tasks";   // narrated tasks (ext/present.ts, additive): code-built reads of proposals, any record by id, a task's decision brief
+  | "proposals" | "records" | "tasks"   // narrated tasks (ext/present.ts, additive): code-built reads of proposals, any record by id, a task's decision brief
+  | "offers";   // the Hiring screen's offers list (additive)
 export type Domain = "people" | "payroll" | "tax" | "benefits" | "it" | "comms" | "company";
 export type Grant = "none" | "view" | "edit" | "approve";
 export type Effect = "read" | "draft" | "write" | "external";

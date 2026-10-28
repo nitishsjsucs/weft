@@ -1,7 +1,7 @@
 // documents.* commands (wave 2, docs/wave2.md). Owner: w2-onboarding. Append WeftCommand definitions to this array; commands/index.ts concatenates it.
 import { and as andOp, eq as eqOp, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { DocumentStatus, formatCents, OfferStatus, type Namespace } from "@weft/contracts";
+import { DocumentStatus, formatCents, OfferStatus } from "@weft/contracts";
 import { departments, offers, onboardingTasks, simChatMessages, workers } from "@weft/db";
 import type { WeftCommand } from "../shared/deps";
 import { displayName } from "../people/names";
@@ -94,14 +94,14 @@ const getOffer: WeftCommand<GetOfferInput> = {
 
 // The Hiring screen's offers as one read (GET /v1/offers): every offer with its status and dates, and the base pay only
 // where documents.get_offer shows it. The candidate's name may come from an applicant tracking system, so it is
-// untrusted; the email is never returned. Hidden from MCP and the sandbox, as documents.get_offer is. The registry name
-// is offers.list (the Namespace union in contracts is frozen and has no "offers" yet, hence the casts).
+// untrusted; the email is never returned. Hidden from MCP and the sandbox, as documents.get_offer is. Its registry name
+// is offers.list.
 export const OFFERS_LIST_MAX = 50;
 const ListOffersInput = z.object({ status: OfferStatus.optional(), limit: z.number().int().optional() });
 type ListOffersInput = z.infer<typeof ListOffersInput>;
 const listOffers: WeftCommand<ListOffersInput> = {
   ...readCommand({
-    name: "offers.list" as `${Namespace}.${string}`, domain: "people",
+    name: "offers.list", domain: "people",
     summary: "List offers: title, department, start date, status and dates; base pay where you may see it.",
     description: "List the Hiring screen's offers (optionally one status: draft, sent, viewed, accepted, voided, expired, declined): title, department, work state, start date, status, sent, viewed, accepted and voided dates, expiry, the worker it became, by_status counts, and base pay only where you may see it. candidate_name is untrusted. limit 1 to 50, default 25. One offer: documents.get_offer.",
     input: ListOffersInput, untrustedFields: ["offers.*.candidate_name"],
@@ -129,7 +129,7 @@ const listOffers: WeftCommand<ListOffersInput> = {
       return list.length ? Object.assign(out, { taintedBy: `offer:${list[0]!.id}` }) : out;
     },
   }),
-  namespace: "offers" as Namespace, mcp: "hidden", sandbox: "hidden",
+  namespace: "offers", mcp: "hidden", sandbox: "hidden",
 };
 
 // The offer lifecycle and the portal forms live in documents.* (offer letters, e-signature, W-4, state certificate,

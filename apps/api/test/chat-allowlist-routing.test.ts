@@ -12,12 +12,6 @@ import { execRuns, settings } from "@weft/db";
 import { createTestWeft, type TestWeft } from "../src/testing";
 import { chooseChatTools, chooseTaskTools, pageDomain, registered, routedDomain, routeInto } from "../src/agent/chat-allowlist";
 
-/**
- * Routed reads the tool fixes add on another branch (offers.list, payroll.get_paycheck). Until they are registered
- * their routes route nothing; once registered they are held to every rule below. Remove a name here when it lands.
- */
-const PENDING = new Set<string>(["offers.list", "payroll.get_paycheck"]);
-
 let weft: TestWeft;
 beforeAll(async () => { weft = await createTestWeft(); });
 afterAll(async () => { await weft.close(); });
@@ -78,9 +72,8 @@ describe("routedDomain", () => {
     expect(routedDomain("Is it pending?")).toBeNull();
   });
 
-  it("every route is a registered read the main agent can use (a pending one is not registered yet, so it routes nothing)", () => {
+  it("every route is a registered read the main agent can use", () => {
     for (const r of CHAT_DOMAIN_ROUTES) {
-      if (PENDING.has(r.tool) && !reg().get(r.tool)) continue;
       expect(reg().def(r.tool)?.effect, r.tool).toBe("read");
       expect(reg().get(r.tool)?.tiers.main, r.tool).toBe("executable");
     }
