@@ -9,7 +9,7 @@ import { paychecks, payrollRuns, workers } from "@weft/db";
 import { payroll } from "@weft/core";
 import type { Weft, WeftEnv } from "../http/context";
 import { parsePage, toPage } from "../http/paging";
-import { needDomain, viewerScope } from "../http/scope";
+import { needDomain } from "../http/scope";
 
 function session(c: Context<WeftEnv>): HumanSession {
   const s = c.var.session;
@@ -32,7 +32,7 @@ export function payrollsRoutes(weft: Weft): Hono<WeftEnv> {
   const r = new Hono<WeftEnv>();
   // Every payroll read needs payroll view, as payroll.list_runs and payroll.get_run do on the agent surfaces: a
   // manager (payroll: none) reads no run, total or paycheck here, her own included (the portal shows her own pay).
-  const canRead = async (c: Context<WeftEnv>) => needDomain(await viewerScope(weft, c), "payroll", "pay runs and paychecks");
+  const canRead = (c: Context<WeftEnv>) => needDomain(weft, c, "payroll", "pay runs and paychecks");
 
   r.get("/v1/payrolls", async (c) => {
     await canRead(c);

@@ -6,6 +6,7 @@ import { Inbox as InboxIcon } from "lucide-react";
 import { Badge, Tabs, TabsContent, TabsList, TabsTrigger } from "@weft/ui/components";
 import { tid, type AgentRunRow, type Proposal } from "@weft/contracts";
 import { errorText, useGet } from "@/lib/api/hooks";
+import { useCan } from "@/lib/api/access";
 import { PageHeader } from "../page";
 import { ProposalCard } from "./proposal-card";
 import { continuesTask, extraSlots, fetchGone, inboxRows, taskGoesOn, missingFromList, nextLinkTab, proposalList, ringedCards, RUN_ID_RE, tabParamFor, taskLinkTab, type LinkTab } from "./inbox-link";
@@ -50,7 +51,11 @@ export function InboxView() {
   const opened = useRef<LinkTab | null>(null);
   opened.current = nextLinkTab(opened.current, tabParam, target, linked);
   const linkTab = opened.current?.tab ?? null;
-  const tab = taskLinkTab(tabParam, { proposals: proposalIds, run: runParam }) ?? linkTab ?? "pending";
+  // Hand-offs are tax cases (handoffs.list needs tax view): a person whose grants close tax has no Hand-offs tab.
+  const can = useCan();
+  const handoffs = can("tax");
+  const linkedTab = taskLinkTab(tabParam, { proposals: proposalIds, run: runParam }) ?? linkTab ?? "pending";
+  const tab = linkedTab === "handoffs" && !handoffs ? "pending" : linkedTab;
   const setTab = (v: string) => setTabParam(tabParamFor(v, target));
   // The ring is a set: the card ?proposal= names (once its tab opened for the link), every card ?proposals= names and
   // every card ?run= names, each scrolled to (the first) and ringed while the link names it.
@@ -65,12 +70,12 @@ export function InboxView() {
           <TabsTrigger value="pending">Approvals {pending?.length ? <Badge tone="accent" size="xs">{pending.length}</Badge> : null}</TabsTrigger>
           <TabsTrigger value="suggestions">Suggestions {suggestions?.length ? <Badge size="xs">{suggestions.length}</Badge> : null}</TabsTrigger>
           <TabsTrigger value="decided">Decided</TabsTrigger>
-          <TabsTrigger value="handoffs">Hand-offs</TabsTrigger>
+          {handoffs ? <TabsTrigger value="handoffs">Hand-offs</TabsTrigger> : null}
         </TabsList>
         <TabsContent value="pending"><List items={pending} failed={!!all.error} tasks={tasks} empty="Nothing waiting for a decision." /></TabsContent>
         <TabsContent value="suggestions"><List items={suggestions} failed={!!all.error} empty="No suggestions right now." /></TabsContent>
         <TabsContent value="decided"><List items={decided} failed={!!all.error} tasks={tasks} empty="No decisions yet." /></TabsContent>
-        <TabsContent value="handoffs"><HandoffsPanel /></TabsContent>
+        {handoffs ? <TabsContent value="handoffs"><HandoffsPanel /></TabsContent> : null}
       </Tabs>
     </div>
   );

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { idInMessage, NotFound } from "@weft/contracts";
 import { principals, workers } from "@weft/db";
-import { bankSummary, getWorker, homeAddressText, inScope, listTasks, lookups, pageById, payRateHistory, readScopeFor, taxProfile, toPayRateDto, toTaskDto, toWorkerDto, withheldReason, workerWhere, type WorkerRow } from "@weft/core";
+import { bankSummary, getWorker, homeAddressText, inDirectory, inScope, listTasks, lookups, pageById, payRateHistory, readScopeFor, taxProfile, toPayRateDto, toTaskDto, toWorkerDto, withheldReason, workerWhere, type WorkerRow } from "@weft/core";
 import type { Weft, WeftEnv } from "../http/context";
 import { parsePage, toPage } from "../http/paging";
 
@@ -26,6 +26,12 @@ export async function canSeeComp(weft: Weft, principalId: string | undefined): P
   } catch { return false; }
 }
 
+/**
+ * A worker outside a narrowed viewer's reports, as people.search shows them (packages/core/src/people/scope.ts
+ * DIRECTORY_WITHHELD): the directory fields, and null for status, start and end dates, employee number and ID numbers.
+ */
+const directoryDto = (w: WorkerRow) => ({ ...toWorkerDto(w), status: null, startDate: null, endDate: null, employeeNumber: null, ssnMasked: null });
+
 export function workersRoutes(weft: Weft): Hono<WeftEnv> {
   const r = new Hono<WeftEnv>();
   r.get("/v1/workers", async (c) => {
@@ -33,10 +39,13 @@ export function workersRoutes(weft: Weft): Hono<WeftEnv> {
     const page = parsePage(c);
     const companyId = c.var.session?.companyId ?? "cmp_larkspur";
     const rows = await weft.db.select().from(workers).where(workerWhere(companyId, q));
-    // A manager (packages/core/src/people/scope.ts) sees ID numbers only for their own record and their reports.
+    // A manager (packages/core/src/people/scope.ts) reads full rows for their own record and their reports and a
+    // directory row for everyone else who still works here, by the rule people.search lists them with: a status
+    // filter covers only their own record and reports, and someone outside them who has left is not listed.
     const scope = await readScopeFor(weft.db, companyId, c.var.session?.principalId ?? null);
-    const dto = (w: WorkerRow) => (inScope(scope, w.id) ? toWorkerDto(w) : { ...toWorkerDto(w), ssnMasked: null });
-    return c.json(toPage(pageById(rows, page).map(dto), page.limit));
+    const listed = scope ? rows.filter((w) => inScope(scope, w.id) || (!q.status && inDirectory(scope, w))) : rows;
+    const dto = (w: WorkerRow) => (inScope(scope, w.id) ? toWorkerDto(w) : directoryDto(w));
+    return c.json(toPage(pageById(listed, page).map(dto), page.limit));
   });
 
   r.get("/v1/workers/:id", async (c) => {
@@ -48,9 +57,10 @@ export function workersRoutes(weft: Weft): Hono<WeftEnv> {
     const tp = await taxProfile(weft.db, w.id);
     const scope = await readScopeFor(weft.db, companyId, c.var.session?.principalId ?? null);
     if (scope && !inScope(scope, w.id)) {
-      // Outside a manager's reports: the directory record only, never pay, bank, W-4, ID numbers or personal fields.
+      // Outside a manager's reports: the directory record only (as people.get reads it), never status, dates, pay,
+      // bank, W-4, ID numbers or personal fields.
       return c.json({
-        worker: { ...toWorkerDto(w), ssnMasked: null },
+        worker: directoryDto(w),
         department: L.dept(w.departmentId), manager: L.person(w.managerId), workplace: L.place(w.workplaceId),
         payRates: null, bankAccount: null, taxProfile: null,
         profile: { preferredName: null, personalEmail: null, homeAddress: null, untrusted: true },

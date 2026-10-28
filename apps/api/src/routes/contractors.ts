@@ -12,7 +12,7 @@ import { listFxRates, listPayouts, pageById, syncRail, toPayoutDto } from "@weft
 import { contractorPayments, withWriteLock } from "@weft/db";
 import { createSimulators } from "@weft/sim";
 import type { Weft, WeftEnv } from "../http/context";
-import { needDomain, viewerScope } from "../http/scope";
+import { needDomain } from "../http/scope";
 import { stubRoutes } from "../http/stub";
 import { parsePage, toPage } from "../http/paging";
 
@@ -38,7 +38,7 @@ export async function syncContractorRail(weft: Pick<Weft, "db" | "clock">): Prom
 export function contractorsRoutes(weft: Weft): Hono<WeftEnv> {
   const r = new Hono<WeftEnv>();
   r.get("/v1/contractors/payouts", async (c) => {
-    needDomain(await viewerScope(weft, c), "payroll", "contractor payouts");
+    await needDomain(weft, c, "payroll", "contractor payouts");
     const page = parsePage(c);
     const companyId = c.var.session?.companyId ?? "cmp_larkspur";
     const status = RailStatus.safeParse(c.req.query("status") || undefined);

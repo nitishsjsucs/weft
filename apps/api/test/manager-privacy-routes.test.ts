@@ -2,14 +2,16 @@
 // manager-privacy, "Left"): payroll, offers, time off, offboarding, background checks, sync items, IT, training,
 // documents and onboarding tasks; then (demo-perfect round 2) benefits, contractor payouts, the compliance calendar,
 // hand-offs and the simulator state. Runs on the rich world, where each of these has rows about people outside Imani
-// Ferreira's reports. A manager (payroll: none, it: none) reads no pay run or paycheck at all, and for anyone
-// outside her reporting chain no leave reason or balance, no offboarding case, no background check, no onboarding
-// task, no document and no offer pay. Vic (admin) still reads everything. Scripted provider only.
+// Ferreira's reports. A manager (payroll: none, tax: none, it: none) reads no pay run, paycheck, registration,
+// notice, filing or hand-off at all, and for anyone outside her reporting chain no leave reason or balance, no
+// offboarding case, no background check, no onboarding task, no document and no offer pay. A domain grant holds for
+// every role: Theo (payroll admin, benefits: none, it: none) reads no benefits or IT route. Vic (admin) still reads
+// everything. Scripted provider only.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { type HumanSession, type ToolOutcome } from "@weft/contracts";
 import { reportsUnder } from "@weft/core";
-import { offers, workers } from "@weft/db";
+import { offers, principals, workers } from "@weft/db";
 import { seedWorldProfile } from "@weft/seed/profile";
 import { registered } from "../src/agent/chat-allowlist";
 import { createTestWeft, type TestWeft } from "../src/testing";
@@ -36,6 +38,12 @@ async function chatAs(principalId: string) {
   const session = { principalId, companyId: "cmp_larkspur", via: "ui", keyScope: null } as HumanSession;
   const handle = await weft.executor.runs.openChatRun(session, { threadId: null, surface: "human_ui", allowlist: registered(weft.executor.registry, READS)! });
   return (command: string, args: unknown) => weft.executor.agent.exec(handle, { callId: `r${++n}`, command, args });
+}
+/** Runs `fn` while `principalId` holds `patch` on top of their seeded grants (a narrowed viewer with tax view). */
+async function withGrants(principalId: string, patch: Record<string, string>, fn: () => Promise<void>): Promise<void> {
+  const [p] = await weft.db.select({ grantsJson: principals.grantsJson }).from(principals).where(eq(principals.id, principalId));
+  await weft.db.update(principals).set({ grantsJson: JSON.stringify({ ...JSON.parse(p!.grantsJson), ...patch }) }).where(eq(principals.id, principalId));
+  try { await fn(); } finally { await weft.db.update(principals).set({ grantsJson: p!.grantsJson }).where(eq(principals.id, principalId)); }
 }
 const data = <T = Record<string, unknown>>(o: ToolOutcome): T => {
   if (!(o.ok && o.status === "done")) throw new Error(JSON.stringify(o).slice(0, 400));
@@ -97,6 +105,38 @@ describe("offers", () => {
     if (sent) {
       const res = await weft.app.request(`/v1/offers/${sent.id}/accept`, { method: "POST", headers: weft.uiHeaders(IMANI) });
       expect(JSON.stringify(await res.json())).toContain("NOT_PERMITTED");
+    }
+  });
+});
+
+describe("the People list", () => {
+  it("one directory rule with people.search: outside her reports no status, dates or employee number, nobody who has left, and a status filter covers only her reports", async () => {
+    type W = { id: string; status: string | null; startDate: string | null; endDate: string | null; employeeNumber: string | null; ssnMasked: string | null };
+    const every = rowsOf<W>(await json("usr_dana", "/v1/workers?limit=100"));
+    const hers = rowsOf<W>(await json(IMANI, "/v1/workers?limit=100"));
+    expect(every.filter((w) => w.status === "inactive" && !mine.has(w.id)).length, "people outside her chain who have left").toBeGreaterThan(0);
+    expect(hers.map((w) => w.id)).toEqual(every.filter((w) => mine.has(w.id) || w.status !== "inactive").map((w) => w.id));
+    for (const w of hers) {
+      if (mine.has(w.id)) expect(w.status, w.id).not.toBeNull();
+      else expect([w.status, w.startDate, w.endDate, w.employeeNumber, w.ssnMasked], w.id).toEqual([null, null, null, null, null]);
+    }
+    const session = { principalId: IMANI, companyId: "cmp_larkspur", via: "ui", keyScope: null } as HumanSession;
+    const search = data<{ total: number; workers: { id: string; directory_only?: boolean }[]; access: { withheld_for_others: string[] } }>(await weft.executor.human.exec(session, "people.search", { limit: 50 }));
+    expect(search.total).toBe(hers.length);
+    expect(search.access.withheld_for_others).toEqual(expect.arrayContaining(["status", "start date", "end date", "employee number"]));
+    for (const w of search.workers) expect(w.directory_only === true, w.id).toBe(!mine.has(w.id));
+    const active = rowsOf<W>(await json(IMANI, "/v1/workers?status=active&limit=100"));
+    for (const w of active) expect(mine.has(w.id), w.id).toBe(true);
+    const searchActive = data<{ workers: { id: string }[] }>(await weft.executor.human.exec(session, "people.search", { status: "active", limit: 50 }));
+    expect(active.map((w) => w.id)).toEqual(searchActive.workers.map((w) => w.id));
+    // An outsider's record reads the same directory fields; the People and payroll roles read every full row.
+    const one = await json<{ worker: W; access?: { scope: string } }>(IMANI, `/v1/workers/${outsider}`);
+    expect(one.access?.scope).toBe("directory");
+    expect([one.worker.status, one.worker.startDate, one.worker.endDate, one.worker.employeeNumber]).toEqual([null, null, null, null]);
+    for (const who of ["usr_theo", "usr_sam"]) {
+      const rows = rowsOf<W>(await json(who, "/v1/workers?limit=100"));
+      expect(rows.length, who).toBe(every.length);
+      expect(rows.every((w) => w.status !== null && w.startDate !== null), who).toBe(true);
     }
   });
 });
@@ -244,7 +284,27 @@ describe("offboarding, background checks, onboarding, documents, training, IT an
     for (const who of ["usr_dana", "usr_theo"]) expect(rowsOf(await json(who, "/v1/contractors/payouts?limit=100")).length, who).toBeGreaterThan(0);
   });
 
-  it("compliance calendar: training only for her own record and reports, no contractor forms; company deadlines stay", async () => {
+  it("tax reads (registrations, rates, notices, filings, the compliance calendar, hand-offs): closed by her grants (tax: none), as the agent's tax reads refuse her", async () => {
+    const notice = rowsOf<{ id: string }>(await json("usr_dana", "/v1/notices?limit=100"))[0]!;
+    const filing = rowsOf<{ id: string }>(await json("usr_dana", "/v1/filings?limit=100"))[0]!;
+    const handoff = rowsOf<{ id: string }>(await json("usr_dana", "/v1/handoffs?limit=100"))[0]!;
+    const paths = ["/v1/tax/accounts", "/v1/tax/rates", "/v1/notices?limit=100", `/v1/notices/${notice.id}`, "/v1/filings?limit=100", `/v1/filings/${filing.id}`, "/v1/compliance/calendar", "/v1/handoffs?limit=100", `/v1/handoffs/${handoff.id}`];
+    for (const path of paths) {
+      const res = await get(IMANI, path);
+      expect(res.status, path).toBe(403);
+      const body = await res.text();
+      expect(body, path).toContain("NOT_PERMITTED");
+      expect(body, path).not.toContain("00-4817265");
+      for (const who of ["usr_dana", "usr_theo", "usr_sam"]) expect((await get(who, path)).status, `${who} ${path}`).toBe(200);
+    }
+    const session = { principalId: IMANI, companyId: "cmp_larkspur", via: "ui", keyScope: null } as HumanSession;
+    for (const command of ["tax.list_registrations", "tax.get_rates", "notices.list", "tax.list_filings", "compliance.calendar", "handoffs.list"]) {
+      const out = await weft.executor.human.exec(session, command, {});
+      expect(out.ok ? "" : out.refusal.code, command).toBe("NOT_PERMITTED");
+    }
+  });
+
+  it("compliance calendar, for a narrowed viewer who holds tax view: training only for their own record and reports, no contractor forms; company deadlines stay", async () => withGrants(IMANI, { tax: "view" }, async () => {
     type Row = { id: string; kind: string; title: string; subjectRef: string | null };
     const all = await json<Row[]>("usr_dana", "/v1/compliance/calendar");
     const hers = await json<Row[]>(IMANI, "/v1/compliance/calendar");
@@ -262,9 +322,9 @@ describe("offboarding, background checks, onboarding, documents, training, IT an
     const names = foreign.map((r) => r.title.split(" for ").at(-1)!);
     const text = JSON.stringify(hers);
     for (const n of names) expect(text, n).not.toContain(`for ${n}`);
-  });
+  }));
 
-  it("hand-offs about someone outside her chain are not listed and read as not found; company cases stay", async () => {
+  it("hand-offs, for a narrowed viewer who holds tax view: a case about someone outside their chain is not listed and reads as not found; company cases stay", async () => withGrants(IMANI, { tax: "view" }, async () => {
     type Case = { id: string; subjectRef: string | null; workerId: string | null };
     const all = rowsOf<Case>(await json("usr_dana", "/v1/handoffs?limit=100"));
     const offerManagers = new Map((await weft.db.select({ id: offers.id, managerId: offers.managerId }).from(offers)).map((o) => [o.id, o.managerId]));
@@ -278,6 +338,25 @@ describe("offboarding, background checks, onboarding, documents, training, IT an
     expect(hers.some((h) => about(h).length === 0)).toBe(true);
     expect((await get(IMANI, `/v1/handoffs/${foreign[0]!.id}`)).status).toBe(404);
     expect((await get("usr_dana", `/v1/handoffs/${foreign[0]!.id}`)).status).toBe(200);
+  }));
+
+  it("a domain grant holds for every role: Theo (payroll admin, benefits: none, it: none) reads no benefits or IT route, as benefits.* and it.* refuse him; Sam and Vic do", async () => {
+    const paths = ["/v1/benefits/enrollments?limit=100", "/v1/benefits/reconciliation", "/v1/benefits/open-enrollment", "/v1/it/accounts?limit=100", "/v1/it/devices?limit=100"];
+    for (const path of paths) {
+      const res = await get("usr_theo", path);
+      expect(res.status, path).toBe(403);
+      const body = await res.text();
+      expect(body, path).toContain("NOT_PERMITTED");
+      expect(body, path).not.toMatch(/Cents"|wrk_\d/);
+      for (const who of ["usr_dana", "usr_sam"]) expect((await get(who, path)).status, `${who} ${path}`).toBe(200);
+    }
+    const session = { principalId: "usr_theo", companyId: "cmp_larkspur", via: "ui", keyScope: null } as HumanSession;
+    for (const command of ["benefits.list_open_enrollment", "it.list_accounts"]) {
+      const out = await weft.executor.human.exec(session, command, {});
+      expect(out.ok ? "" : out.refusal.code, command).toBe("NOT_PERMITTED");
+    }
+    // His own domains stay open: pay runs, contractor payouts and the tax screens.
+    for (const path of ["/v1/payrolls?limit=100", "/v1/contractors/payouts?limit=100", "/v1/tax/accounts", "/v1/compliance/calendar"]) expect((await get("usr_theo", path)).status, path).toBe(200);
   });
 
   it("the simulator state leaves out pay run totals and device orders for her, and names what it left out", async () => {

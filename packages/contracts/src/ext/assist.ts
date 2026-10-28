@@ -191,7 +191,7 @@ export const EMPTY_CURSOR: AssistCursor = { under: null, trail: [], selection: n
  * `hosted`: only on the hosted build. `domain`: the grant the sidebar needs to show the item (nav.ts NavItem.domain); a
  * person whose grants close it does not have it in their sidebar.
  */
-export interface AssistNavItem { slug: string; label: string; href: string; words: string[]; hosted?: boolean; domain?: "payroll" | "benefits" | "it" }
+export interface AssistNavItem { slug: string; label: string; href: string; words: string[]; hosted?: boolean; domain?: "payroll" | "tax" | "benefits" | "it" }
 
 /**
  * A lookup table indexed with strings from a request (an anchor token, a route pattern, a query key): no prototype, so
@@ -214,7 +214,7 @@ export const ASSIST_NAV: readonly AssistNavItem[] = [
   { slug: "contractors", label: "Contractors", href: "/app/contractors", words: ["contractors", "contractor", "payouts"], domain: "payroll" },
   { slug: "expenses", label: "Expenses", href: "/app/expenses", words: ["expenses", "expense", "receipts", "reimbursements", "expense claims"] },
   { slug: "time-off", label: "Time Off", href: "/app/time-off", words: ["time off", "vacation", "pto", "leave", "holidays", "balances"] },
-  { slug: "compliance", label: "Taxes & Compliance", href: "/app/compliance", words: ["taxes", "tax", "compliance", "rates", "registrations", "filings", "notices", "calendar"] },
+  { slug: "compliance", label: "Taxes & Compliance", href: "/app/compliance", words: ["taxes", "tax", "compliance", "rates", "registrations", "filings", "notices", "calendar"], domain: "tax" },
   { slug: "reports", label: "Reports", href: "/app/reports", words: ["reports", "report", "metrics", "charts", "headcount"] },
   { slug: "routines", label: "Routines", href: "/app/routines", words: ["routines", "routine", "schedules", "automations"] },
   { slug: "audit", label: "Audit log", href: "/app/audit", words: ["audit", "audit log", "history", "undo", "action log"] },

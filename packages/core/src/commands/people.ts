@@ -9,7 +9,7 @@ import { nameRef } from "../people/names";
 import { acceptOffer, revertPayRate, setPayRate, updateProfile } from "../people/writes";
 import { bankSummary, currentPayRate, getWorker, homeAddressText, lookups, payRateHistory, taxProfile, workerWhere } from "../people/queries";
 import { listTasks } from "../onboarding/queries";
-import { DIRECTORY_FIELDS, directoryAccess, inScope, readScopeOf, type ReadScope } from "../people/scope";
+import { DIRECTORY_FIELDS, DIRECTORY_WITHHELD, directoryAccess, inDirectory, inScope, readScopeOf, type ReadScope } from "../people/scope";
 import { caseDto, STEP_LABEL } from "../offboarding/cases";
 import { taskLabel } from "./onboarding";
 
@@ -38,11 +38,12 @@ const SearchInput = z.object({
 type SearchInput = z.infer<typeof SearchInput>;
 
 /**
- * A narrowed search shows a worker outside the viewer's reports only when the match rests on directory fields alone:
- * no status or start date filter, and every query word in the name, title or worker id (never the employee number).
+ * A narrowed search shows a worker outside the viewer's reports only when they are in the directory (inDirectory: not
+ * someone who has left) and the match rests on directory fields alone: no status or start date filter, and every
+ * query word in the name, title or worker id (never the employee number).
  */
-function directoryMatch(w: typeof workers.$inferSelect, i: SearchInput, words: string[]): boolean {
-  if (i.status || i.start_from || i.start_to) return false;
+function directoryMatch(scope: ReadScope, w: typeof workers.$inferSelect, i: SearchInput, words: string[]): boolean {
+  if (i.status || i.start_from || i.start_to || !inDirectory(scope, w)) return false;
   const hay = [w.firstName, w.lastName, w.title ?? ""].map((x) => x.toLowerCase());
   return words.every((q) => w.id === q || hay.some((h) => h.includes(q.toLowerCase())));
 }
@@ -64,8 +65,8 @@ function searchAccess(scope: ReadScope, i: SearchInput, narrowed: boolean) {
   const filtered = !!(i.status || i.start_from || i.start_to);
   return {
     scope: "reports" as const, full_records: `${scope.display}'s own record and their ${scope.reports.size} direct and indirect reports`,
-    others: `directory fields only (${DIRECTORY_FIELDS.join(", ")}), marked directory_only`,
-    withheld_for_others: ["status", "start date", "employee number", "pay", "bank account", "W-4", "benefits elections", "ID numbers"],
+    others: `directory fields only (${DIRECTORY_FIELDS.join(", ")}) for everyone else who still works here, marked directory_only`,
+    withheld_for_others: [...DIRECTORY_WITHHELD],
     ...(filtered && narrowed ? { filter_note: "Status and start date filters cover only these reports; workers outside them are not listed" } : {}),
   };
 }
@@ -91,7 +92,7 @@ const peopleSearch = readCommand({
     const filtered = words.length ? and(where, ...words.map((w) => or(like(workers.firstName, `%${w}%`), like(workers.lastName, `%${w}%`), like(workers.title, `%${w}%`), like(workers.employeeNumber, `%${w}%`), like(workers.id, w)))) : where;
     const matched = await tx.select().from(workers).where(filtered).orderBy(asc(workers.id));
     const scope = await readScopeOf(tx, ctx);
-    const rows = scope ? matched.filter((w) => inScope(scope, w.id) || directoryMatch(w, i, words)) : matched;
+    const rows = scope ? matched.filter((w) => inScope(scope, w.id) || directoryMatch(scope, w, i, words)) : matched;
     const limit = Math.min(Math.max(i.limit ?? 20, 1), SEARCH_MAX);
     const L = await lookups(tx, ctx.companyId);
     const detailed = isDetailed(i);
