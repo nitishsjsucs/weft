@@ -17,6 +17,7 @@ import { outThisWeekLine, prechecks as w4People } from "./wave4/people";
 import { prechecks as w4Agent } from "./wave4/agent";
 import { prechecks as w4Admin } from "./wave4/admin";
 import { agencyNotice } from "./agency-notice";
+import { notCountedText } from "../../contracts/src/ext/fx-headcount";
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
@@ -105,38 +106,33 @@ export const newHire: Precheck = async (ctx, exec) => {
   };
 };
 
-/** The worker statuses that count as current employees (comms grounding's employees_count uses the same set). */
-export const DIGEST_STATUSES = ["active", "onboarding", "offboarding"] as const;
-
+/**
+ * rt_people_digest: the headcount by work state on today's date, read from reports.query headcount_by_state, which
+ * counts with the one headcount definition (contracts ext/fx-headcount.ts): employees employed today. The digest used to
+ * add up active, onboarding and offboarding statuses, so on Oct 26 it said 51 (a leaver past their last day and three
+ * hires who start in November) while the exec briefing a minute later said 47. Contractors and hires who have not
+ * started are named beside the count, never in it. comms grounding's employees_count and by_state use the same rule.
+ */
 export const peopleDigest: Precheck = async (ctx, exec) => {
-  // comms.send_message grounds its numbers against company facts: employees by work state and the employee count in
-  // active, onboarding and offboarding status (contractors carry no work state). Wave 4 round 1 (FM10, RT-04): the
-  // digest counts with that same status filter, one people.search per status, so a new hire who is still onboarding
-  // is counted and the total matches the fact the post is checked against.
-  const byStateMap = new Map<string, number>();
-  let read0: Obj | null = null;
-  let counted = 0;
-  for (const status of DIGEST_STATUSES) {
-    const people = await read(exec, ctx.companyId, "people.search", { status, limit: 1 });
-    if (!people) continue;
-    counted++;
-    if (status === "active") read0 = people;
-    for (const [state, n] of Object.entries(obj(pick(people, "by_state")))) {
-      const v = Number(n);
-      if (Number.isFinite(v) && v > 0) byStateMap.set(state, (byStateMap.get(state) ?? 0) + v);
-    }
-  }
-  const byState = [...byStateMap.entries()].sort(([a], [b]) => a.localeCompare(b));
-  const total = Number(pick(read0 ?? {}, "total", "count") ?? arr(pick(read0 ?? {}, "items", "workers", "results")).length);
-  const headcount = byState.length ? byState.reduce((sum, [, n]) => sum + n, 0) : total;
+  const today = ptDate(ctx.now);
+  const report = await read(exec, ctx.companyId, "reports.query", { metric: "headcount_by_state", to: today });
+  if (!report) return { action: "skip", reason: "The headcount could not be read." };
+  const byState = arr(pick(report, "rows")).map((r) => [str(pick(r, "state")) ?? "None", Number(pick(r, "employees") ?? 0)] as const)
+    .filter(([, n]) => Number.isFinite(n) && n > 0).sort(([a], [b]) => a.localeCompare(b));
+  const headcount = byState.reduce((sum, [, n]) => sum + n, 0);
+  const left = obj(pick(report, "not_counted"));
+  const notCounted = { contractors: Number(left.contractors ?? 0) || 0, hires_not_started: Number(left.hires_not_started ?? 0) || 0 };
   const slot = str(obj(ctx.payload).slot) ?? ctx.triggerRef;
   const states = byState.map(([state, n]) => `${state} ${n}`).join(", ");
-  const text = byState.length
-    ? `Weekly people digest: ${headcount} employees by work state (${states}). Open items are in the Weft inbox.`
-    : `Weekly people digest: ${headcount} active people. Open items are in the Weft inbox.`;
+  const others = notCountedText(notCounted);
+  const text = `Weekly people digest: ${headcount} employees on ${today}${states ? ` by work state (${states})` : ""}.${others ? ` Not counted: ${others}.` : ""} Open items are in the Weft inbox.`;
   // wave 4 (w4-parity-people, R6): the out-this-week line from the time-off ledger; null on a failed read, so the digest still posts.
   const out = await outThisWeekLine(ctx, exec);
-  return { action: "run", severity: "digest", subjectRefs: [], findings: { headcount, by_state: Object.fromEntries(byState), statuses: [...DIGEST_STATUSES], status_reads: counted, slot }, derivedArgs: { slot, "comms.send_message": { channel: "#people-ops", text: `${text}${out ? ` ${out}` : ""}` } } };
+  return {
+    action: "run", severity: "digest", subjectRefs: [],
+    findings: { as_of: today, headcount, by_state: Object.fromEntries(byState), contractors: notCounted.contractors, hires_not_started: notCounted.hires_not_started, slot },
+    derivedArgs: { slot, "comms.send_message": { channel: "#people-ops", text: `${text}${out ? ` ${out}` : ""}` } },
+  };
 };
 
 export const openApprovals: Precheck = async (ctx, exec) => {
