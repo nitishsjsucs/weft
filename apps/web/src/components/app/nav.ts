@@ -1,8 +1,8 @@
 import { Banknote, BookOpen, BotMessageSquare, Cable, ChartColumn, FlaskConical, Gauge, Globe, HeartPulse, House, Inbox, Landmark, Laptop, Plane, Receipt, Repeat, Scale, ScrollText, Settings, UserMinus, UserPlus, Users, type LucideIcon } from "lucide-react";
 import { HOSTED } from "@/lib/hosted/flags";
 
-/** `domain`: the grant a section reads; a person whose grants close it (a manager: payroll, benefits, IT) does not see the item. */
-export interface NavItem { slug: string; label: string; href: string; icon: LucideIcon; badge?: "inbox"; domain?: "payroll" | "benefits" | "it" }
+/** `domain`: the grant a section reads; a person whose grants close it (a manager: payroll, tax, benefits, IT) does not see the item. */
+export interface NavItem { slug: string; label: string; href: string; icon: LucideIcon; badge?: "inbox"; domain?: "payroll" | "tax" | "benefits" | "it" }
 export interface NavGroup { label: string | null; items: NavItem[] }
 
 // Sidebar per SPEC 11.3. Slugs feed the `nav-<slug>` test ids.
@@ -24,7 +24,7 @@ const BASE_NAV: NavGroup[] = [
     { slug: "time-off", label: "Time Off", href: "/app/time-off", icon: Plane },
   ] },
   { label: "Company", items: [
-    { slug: "compliance", label: "Taxes & Compliance", href: "/app/compliance", icon: Landmark },
+    { slug: "compliance", label: "Taxes & Compliance", href: "/app/compliance", icon: Landmark, domain: "tax" },
     { slug: "reports", label: "Reports", href: "/app/reports", icon: ChartColumn },   // wave 4 (w4-parity-admin)
     { slug: "routines", label: "Routines", href: "/app/routines", icon: Repeat },
     { slug: "audit", label: "Audit log", href: "/app/audit", icon: ScrollText },

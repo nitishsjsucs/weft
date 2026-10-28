@@ -35,7 +35,8 @@ export function HomeView() {
   const payroll = can("payroll");   // a manager's grants close payroll: no widget, and no refused read behind it
   const runs = useGet("/v1/payrolls", { query: { limit: 100 }, enabled: payroll });   // ordered by id: a year of history fills a short page
   const props = useGet("/v1/proposals", { query: { status: "pending", limit: 100 }, refreshMs: 5_000 });
-  const accounts = useGet("/v1/tax/accounts");
+  const tax = can("tax");   // tax: none (a manager) closes the registrations: no widget, and no refused read behind it
+  const accounts = useGet("/v1/tax/accounts", { enabled: tax });
   const workers = useGet("/v1/workers", { query: { type: "employee", limit: 100 } });
   const upcoming = (runs.data?.data ?? []).filter((r) => r.status !== "processed").slice(0, 3);
   // Only requests that end today or later: a company with a year of history has more than one page of past ones.
@@ -97,7 +98,7 @@ export function HomeView() {
             {approvals.slice(0, 3).map((p) => <li key={p.id} data-entity={p.id} data-entity-kind="proposal"><Link href="/app/inbox" title={p.headline} className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-gray-2">{p.risk ? <Badge size="xs" className="shrink-0">{p.risk}</Badge> : null}<span className="min-w-0 flex-1 truncate">{humanLine(p.headline)}</span></Link></li>)}
           </ul>
         </Widget>
-        <Widget testid="home-widget-registrations" icon={<Landmark />} title="State tax registrations" href="/app/compliance">
+        {tax ? <Widget testid="home-widget-registrations" icon={<Landmark />} title="State tax registrations" href="/app/compliance">
           {accounts.error ? <div className="p-4 text-2 text-gray-10">Registrations are not available yet.</div> : null}
           <ul>
             {(accounts.data ?? []).filter((a) => a.jurisdiction !== "US").map((a) => (
@@ -107,7 +108,7 @@ export function HomeView() {
               </li>
             ))}
           </ul>
-        </Widget>
+        </Widget> : null}
         <Widget testid="home-widget-time-off" icon={<CalendarDays />} title="Time off" href="/app/time-off" footer={<><span>{timeOff.data ? `${soon.length} approved in the next 30 days` : ""}</span><Link href="/app/time-off" className="hover:text-foreground">Review</Link></>}>
           <div className="grid grid-cols-2 gap-2 px-4 pt-4 pb-3">
             <div><div data-testid="home-time-off-out" className="text-7 font-semibold tabular">{timeOff.data ? outToday.length : "-"}</div><div className="text-1 text-gray-10">out today</div></div>
