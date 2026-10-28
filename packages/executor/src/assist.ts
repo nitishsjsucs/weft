@@ -7,7 +7,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { ID_SHAPE, idPrefixOf, Refused } from "@weft/contracts";
-import { auditRowVisible, commandDomain, expenses, inScope, proposalVisible, readScopeOf, viewerIdOf, type ReadScope, type WeftCommand } from "@weft/core";
+import { auditRowVisible, auditScopeOf, commandDomain, expenses, inScope, proposalVisible, readScopeOf, viewerIdOf, type ReadScope, type WeftCommand } from "@weft/core";
 import { principals, proposals, type DbTx } from "@weft/db";
 import {
   anchorOn, ASSIST_ANCHORS, ASSIST_COPY, ASSIST_INTENTS, ASSIST_NAV, ASSIST_RECORD_ROUTES, ASSIST_SCREEN_FILE, ASSIST_SHOW_ACTIONS, checkIntent, checkRoute, fillSelectors, HandoffArgs, NavigateArgs, parseTarget, PointArgs, readsMutating,
@@ -178,7 +178,7 @@ async function idsExist(tx: DbTx, ctx: Ctx, ids: readonly string[], what: string
   const viewer = await viewerOf(tx, ctx);
   const grants = viewer.grants;
   let scoped: Promise<ReadScope | null> | null = null;
-  const scope: Scope = () => (scoped ??= readScopeOf(tx, ctx));
+  const scope: Scope = () => (scoped ??= auditScopeOf(tx, ctx));
   const refused = (id: string, closest: string[] = []) => new Refused("UNKNOWN_REFERENCE", `${what}: ${id} does not exist in this company`, { hint: closest.length ? `Closest ids: ${closest.join(", ")}` : "Use an id from a tool result or the screen map.", example: { route: "/app/payroll" } });
   const known: string[] = [];
   for (const id of ids) {
@@ -411,7 +411,7 @@ export function assistCommands(e: Engine): WeftCommand[] {
           // The card the person could read in their own Inbox: a narrowed person (a manager) gets none for a proposal
           // outside their reports and domains, exactly as GET /v1/proposals/:id answers them (proposalVisible).
           const [p] = await deps.tx.select().from(proposals).where(and(eq(proposals.id, c.params.proposalId!), eq(proposals.companyId, ctx.companyId))).limit(1);
-          if (!p || !proposalVisible(await readScopeOf(deps.tx, ctx), p)) throw new Refused("UNKNOWN_REFERENCE", `No proposal ${c.params.proposalId}`);
+          if (!p || !proposalVisible(await auditScopeOf(deps.tx, ctx), p)) throw new Refused("UNKNOWN_REFERENCE", `No proposal ${c.params.proposalId}`);
         }
         // A card or record the person is already looking at is never shown again (the popover would copy it): the model
         // points at it or answers in words instead, and the run goes on. Checked once the record is known to be theirs

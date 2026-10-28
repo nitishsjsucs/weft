@@ -3,13 +3,14 @@
 import { and, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import type { ApprovalCardW3, PolicyDecision, Preview, Proposal, ProposalKind, ProposalStatus, RiskClass, ToolOutcome } from "@weft/contracts";
 import { emitEvent, newId, payroll, type WeftCommand } from "@weft/core";
-import { actions, payrollRuns, principals, proposals, routineRuns, routines, type Db, type DbTx } from "@weft/db";
+import { actions, payrollRuns, principals, proposals, routineRuns, routines, timeOffRequests, type Db, type DbTx } from "@weft/db";
 import { digestOf } from "./digest";
 import type { Engine } from "./engine";
 import { appendAudit } from "./chain";
 import type { CallScope } from "./scope";
 import { idShapedValues } from "./references";
 import { DUPLICATE_PROPOSAL_CODE, type ExistingProposalOutcome } from "../../contracts/src/ext/fx-duplicate-proposal";
+import { approverWords, canDecideProposal, routedRequestOf } from "../../contracts/src/ext/fx-approvals";
 
 export type ProposalRow = typeof proposals.$inferSelect;
 export const PROPOSAL_TTL_MS = 72 * 3600_000;
@@ -187,12 +188,64 @@ export async function approvalCardOf(db: Db | DbTx, row: ProposalRow): Promise<A
     const [r] = await db.select({ name: routines.name }).from(routineRuns).innerJoin(routines, eq(routines.id, routineRuns.routineId)).where(eq(routineRuns.id, row.routineRunId)).limit(1);
     routineName = r?.name ?? null;
   }
-  const approverId = row.decidedBy ?? row.onBehalfOf;
-  const [approver] = approverId ? await db.select({ display: principals.display }).from(principals).where(inArray(principals.id, [approverId])).limit(1) : [];
   return {
     proposalId: row.id, headline: row.headline, risk: row.risk ?? "R1", moneyCents: row.moneyCents, routineName, subjectName,
-    approverName: approver?.display ?? null, fields, status: CARD_STATUS[row.status] ?? "pending",
+    approverName: await approverNameOf(db, row), fields, status: CARD_STATUS[row.status] ?? "pending",
   };
+}
+
+/**
+ * The routed approver of each time_off.decide proposal: its request's approver_principal_id (canDecideProposal), by
+ * proposal id. Other proposals are left out; a request with no approver maps to null.
+ */
+export async function routedApprovers(db: Db | DbTx, rows: readonly Pick<ProposalRow, "id" | "companyId" | "command" | "argsJson">[]): Promise<Map<string, string | null>> {
+  const want = new Map<string, string>();
+  for (const r of rows) { const tor = routedRequestOf(r); if (tor) want.set(r.id, tor); }
+  const out = new Map<string, string | null>();
+  if (!want.size) return out;
+  const found = await db.select({ id: timeOffRequests.id, companyId: timeOffRequests.companyId, approver: timeOffRequests.approverPrincipalId }).from(timeOffRequests).where(inArray(timeOffRequests.id, [...new Set(want.values())]));
+  for (const r of rows) {
+    const tor = want.get(r.id);
+    if (tor) out.set(r.id, found.find((f) => f.id === tor && f.companyId === r.companyId)?.approver ?? null);
+  }
+  return out;
+}
+
+/** The ids among `rows` that principal `principalId` may decide (canDecideProposal): the Inbox's and Home's "for you". */
+export async function decidableBy(db: Db | DbTx, principalId: string, rows: readonly ProposalRow[]): Promise<Set<string>> {
+  const [p] = await db.select({ id: principals.id, kind: principals.kind, grantsJson: principals.grantsJson }).from(principals).where(eq(principals.id, principalId)).limit(1);
+  if (!p || p.kind !== "human" || !rows.length) return new Set();
+  let grants: Record<string, string> = {};
+  try { grants = JSON.parse(p.grantsJson) as Record<string, string>; } catch { /* holds none */ }
+  const routed = await routedApprovers(db, rows);
+  return new Set(rows.filter((r) => canDecideProposal({ id: p.id, grants }, r, routed.get(r.id) ?? null)).map((r) => r.id));
+}
+
+/** True when principal `who` may decide `row` (canDecideProposal with the row's routed approver). */
+export async function mayDecide(db: Db | DbTx, who: { id: string; grants: Readonly<Record<string, string>> }, row: ProposalRow): Promise<boolean> {
+  return canDecideProposal(who, row, (await routedApprovers(db, [row])).get(row.id) ?? null);
+}
+
+/**
+ * Who the card names as its approver. Decided: the person who decided it. Pending: the request's routed approver for
+ * a time_off.decide card, else every person of the company who may decide it by grant (the domain's own approvers
+ * before the admins). Never the person or routine owner it was filed on behalf of. Expired or withdrawn: nobody.
+ */
+async function approverNameOf(db: Db | DbTx, row: ProposalRow): Promise<string | null> {
+  if (row.decidedBy) {
+    const [d] = await db.select({ display: principals.display }).from(principals).where(eq(principals.id, row.decidedBy)).limit(1);
+    return d?.display ?? null;
+  }
+  if (row.status !== "pending") return null;
+  const routed = (await routedApprovers(db, [row])).get(row.id) ?? null;
+  const humans = await db.select({ id: principals.id, display: principals.display, role: principals.role, grantsJson: principals.grantsJson }).from(principals)
+    .where(and(eq(principals.companyId, row.companyId), eq(principals.kind, "human")));
+  const routedHuman = routed ? humans.find((h) => h.id === routed) : undefined;
+  if (routedHuman) return routedHuman.display;
+  const grantsOf = (j: string) => { try { return JSON.parse(j) as Record<string, string>; } catch { return {}; } };
+  const by = humans.filter((h) => canDecideProposal({ id: h.id, grants: grantsOf(h.grantsJson) }, row, null))
+    .sort((a, b) => Number(a.role === "admin") - Number(b.role === "admin") || a.display.localeCompare(b.display));
+  return approverWords(by.map((h) => h.display));
 }
 
 /**

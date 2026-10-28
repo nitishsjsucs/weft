@@ -5,7 +5,7 @@
 // (packages/agent/src/thread-title.ts); a person's title is never replaced by it.
 import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { agentThreads, proposals, withWriteLock, type Db } from "@weft/db";
-import { proposalVisible, readScopeFor } from "@weft/core";
+import { auditScopeFor, proposalVisible } from "@weft/core";
 import { NotFound } from "@weft/contracts";
 import type { AgentThreadMeta, AgentThreadUpdate } from "../../../../packages/contracts/src/ext/agent-threads";
 import { cleanPersonTitle } from "../../../../packages/contracts/src/ext/agent-threads";
@@ -77,7 +77,7 @@ export async function pendingByRun(db: Db, companyId: string, viewerId: string |
   if (!ids.length) return out;
   const rows = await db.select().from(proposals).where(and(eq(proposals.companyId, companyId), eq(proposals.status, "pending"), inArray(proposals.proposerRunId, ids)));
   if (!rows.length) return out;
-  const scope = await readScopeFor(db, companyId, viewerId);
+  const scope = await auditScopeFor(db, companyId, viewerId);
   for (const p of rows) {
     if (!p.proposerRunId || !proposalVisible(scope, p)) continue;
     out.set(p.proposerRunId, (out.get(p.proposerRunId) ?? 0) + 1);

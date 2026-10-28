@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import { COMPLIANCE_DUE_SOON_DAYS, FilingForm, W4_PLANNED_COMMANDS } from "@weft/contracts";
 import { directCtx, directDeps, directExecutors, ensureTestPrincipals, findCommand, runDirect } from "@weft/core";
-import { complianceItems, events, filings, handoffCases, notices, proposals, simAgencyMail, simEmailMessages, ytdLedger } from "@weft/db";
+import { complianceItems, events, filings, handoffCases, notices, principals, proposals, simAgencyMail, simEmailMessages, taxAccounts, ytdLedger } from "@weft/db";
 import { FILING_RULES, dueOn, nextBusinessDay, periodBounds } from "../../../packages/core/src/compliance/rules";
 import { liveStatus } from "../../../packages/core/src/compliance/calendar";
 import { w4ComplianceCommands } from "../../../packages/core/src/commands/w4-compliance";
@@ -239,5 +239,23 @@ describe("hand-offs", () => {
     const res = await call("POST", `/v1/handoffs/${o.data.handoff_id}/resolve`, { note: "Lookback confirmed." });
     expect(res.json).toMatchObject({ ok: true, data: { status: "resolved" } });
     expect((await weft.db.select().from(handoffCases))[0]).toMatchObject({ status: "resolved", resolutionNote: "Lookback confirmed." });
+  });
+
+  it("names the person a case was assigned to, and the kind's inbox while it has no one else", async () => {
+    const d = directExecutors(weft.db, weft.clock, weft.sims).human("usr_dana");
+    const [acct] = await weft.db.select({ id: taxAccounts.id }).from(taxAccounts).limit(1);
+    const o = await d.exec("handoffs.open", { kind: "tax_specialist", reason: "judgment_needed", subject_ref: acct!.id, summary: "Confirm the withholding setup for a remote hire." }) as any;
+    expect(o.ok, JSON.stringify(o)).toBe(true);
+    const id = o.data.handoff_id as string;
+    const named = async () => ({
+      list: ((await call("GET", "/v1/handoffs")).json.data as { id: string; assigneeName: string }[]).find((c) => c.id === id)?.assigneeName,
+      one: (await call("GET", `/v1/handoffs/${id}`)).json.assigneeName,
+      tool: ((await d.exec("handoffs.list", {}) as any).data.cases as { id: string; assignee: string }[]).find((c) => c.id === id)?.assignee,
+    });
+    expect(await named()).toEqual({ list: "Tax specialist", one: "Tax specialist", tool: "Tax specialist" });
+    // Theo takes the case over (as the seeded world's acknowledged one is): every read names him.
+    const [theo] = await weft.db.select({ display: principals.display }).from(principals).where(eq(principals.id, "usr_theo"));
+    await weft.db.update(handoffCases).set({ assigneePrincipalId: "usr_theo" }).where(eq(handoffCases.id, id));
+    expect(await named()).toEqual({ list: theo!.display, one: theo!.display, tool: theo!.display });
   });
 });

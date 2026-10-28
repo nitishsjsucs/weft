@@ -3,7 +3,7 @@
 import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import { z } from "zod";
 import { DEFAULT_CODE_LIMITS, Refused, type Preview } from "@weft/contracts";
-import { auditAccess, auditRowVisible, readScopeOf, WITHHELD_SUMMARY, type ReadScope, type WeftCommand } from "@weft/core";
+import { auditAccess, auditRowVisible, auditScopeOf, WITHHELD_SUMMARY, type ReadScope, type WeftCommand } from "@weft/core";
 import { actions, execRuns, proposals, runArtifacts } from "@weft/db";
 import type { Engine } from "./engine";
 import { codeFiles } from "./sandbox/files";
@@ -72,7 +72,7 @@ export function builtinCommands(e: Engine): WeftCommand[] {
       if (i.command) conds.push(eq(actions.command, i.command));
       const rows = await deps.tx.select().from(actions).where(conds.length ? and(...conds) : undefined).orderBy(desc(actions.seq)).limit(limit);
       const detailed = i.response_format === "detailed";
-      const scope = await readScopeOf(deps.tx, ctx);
+      const scope = await auditScopeOf(deps.tx, ctx);
       const shows = scope ? auditFilter(e, scope) : null;
       let withheld = 0;
       const data = rows.map((r) => {
@@ -99,7 +99,7 @@ export function builtinCommands(e: Engine): WeftCommand[] {
       const [run] = await deps.tx.select().from(execRuns).where(eq(execRuns.id, i.run_id)).limit(1);
       const acts = await deps.tx.select().from(actions).where(eq(actions.agentRunId, i.run_id)).orderBy(actions.seq);
       const props = await deps.tx.select().from(proposals).where(eq(proposals.proposerRunId, i.run_id)).orderBy(proposals.id);
-      const scope = await readScopeOf(deps.tx, ctx);
+      const scope = await auditScopeOf(deps.tx, ctx);
       const shows = scope ? auditFilter(e, scope) : null;
       let withheld = 0;
       const open = (ok: boolean) => { if (!ok) withheld++; return ok; };

@@ -104,7 +104,7 @@ function BeatView({ beat }: { beat: FinaleBeat }) {
       <ul className="flex flex-col gap-0.5 text-1 text-gray-11">
         {f.moneyCents ? <li className="tabular-nums">{TASK_COPY.moves(formatCents(f.moneyCents))}</li> : null}
         {f.subjectName ? <li>{TASK_COPY.forWho(f.subjectName)}</li> : null}
-        {f.approverName ? <li>{TASK_COPY.asker(f.approverName)}</li> : null}
+        {f.approverName ? <li>{TASK_COPY.waitingOn(f.approverName)}</li> : null}
         {f.expiresAt ? <li>{TASK_COPY.expires(fmtDateTime(f.expiresAt))}</li> : null}
       </ul>
       {beat.line ? <p data-testid={ASSIST_TID.taskNarration} className="text-1 leading-5 text-gray-10">{beat.line}</p> : null}

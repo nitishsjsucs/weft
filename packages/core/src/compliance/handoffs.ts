@@ -3,9 +3,9 @@
 // cannot handle, low-confidence extractions and the portal's human-only topics share one Inbox section. A notice
 // hand-off reuses the wave 3 evidence pack (notice, tax account, filings, parser extract), sets the notice to
 // escalated and emails the simulated specialist, like notices.escalate.
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { HandoffCase, HandoffKind, HandoffReason, HandoffStatus } from "@weft/contracts";
-import { handoffCases, notices, type DbTx } from "@weft/db";
+import { handoffCases, notices, principals, type DbTx } from "@weft/db";
 import { evidencePack, SPECIALIST } from "../parity/escalation";
 import { subjectInScope, type ReadScope } from "../people/scope";
 
@@ -29,14 +29,27 @@ export const HANDOFF_REASON_LABEL: Record<HandoffReason, string> = {
   other: "it needs a person",
 };
 
-export function toHandoffDto(r: HandoffRow): HandoffCase & { resolutionNote: string | null; assigneeName: string } {
+/**
+ * The display names of the people cases were assigned to other than their kind's own inbox (a tax specialist case
+ * Theo took over), by principal id; a case still with its kind's inbox keeps the kind's name ("Tax specialist").
+ */
+export async function assigneeNames(tx: DbTx, companyId: string, rows: readonly HandoffRow[]): Promise<Map<string, string>> {
+  const ids = new Set<string>();
+  for (const r of rows) if (r.assigneePrincipalId && r.assigneePrincipalId !== HANDOFF_ASSIGNEE[r.kind as HandoffKind]?.principal) ids.add(r.assigneePrincipalId);
+  if (!ids.size) return new Map();
+  const found = await tx.select({ id: principals.id, display: principals.display }).from(principals).where(and(eq(principals.companyId, companyId), inArray(principals.id, [...ids])));
+  return new Map(found.map((p) => [p.id, p.display]));
+}
+
+/** The case as the Inbox and handoffs.list read it; `names` (assigneeNames) names a person the case was assigned to. */
+export function toHandoffDto(r: HandoffRow, names: ReadonlyMap<string, string> = new Map()): HandoffCase & { resolutionNote: string | null; assigneeName: string } {
   let evidence: { label: string; ref: string }[] = [];
   try { const v = JSON.parse(r.evidenceJson as string); if (Array.isArray(v)) evidence = v; } catch { /* empty */ }
   return {
     id: r.id as `hnd_${string}`, kind: r.kind as HandoffKind, reason: r.reason as HandoffReason, subjectRef: r.subjectRef, workerId: (r.workerId as `wrk_${string}` | null) ?? null,
     summary: r.summary, evidence, status: r.status as HandoffStatus, assigneePrincipalId: r.assigneePrincipalId, openedBy: r.openedBy,
     runId: (r.runId as `run_${string}` | null) ?? null, createdAt: r.createdAt, resolvedAt: r.resolvedAt, resolutionNote: r.resolutionNote,
-    assigneeName: HANDOFF_ASSIGNEE[r.kind as HandoffKind]?.name ?? r.kind,
+    assigneeName: (r.assigneePrincipalId ? names.get(r.assigneePrincipalId) : undefined) ?? HANDOFF_ASSIGNEE[r.kind as HandoffKind]?.name ?? r.kind,
   };
 }
 

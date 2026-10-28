@@ -97,7 +97,7 @@ export function ApprovalCard({ card, status, taintedBy = null, known = true, com
         <dl className="flex flex-col gap-0.5 text-1 text-gray-11">
           {card.subjectName ? <div className="flex gap-1.5"><dt className="text-gray-10">For</dt><dd className="min-w-0 break-words">{card.subjectName}</dd></div> : null}
           {card.routineName ? <div className="flex gap-1.5"><dt className="text-gray-10">Routine</dt><dd className="min-w-0 break-words">{card.routineName}</dd></div> : null}
-          {card.approverName ? <div className="flex gap-1.5"><dt className="text-gray-10">{pending ? "Asked by" : "Decided by"}</dt><dd className="min-w-0 break-words">{card.approverName}</dd></div> : null}
+          {card.approverName ? <div className="flex gap-1.5"><dt className="text-gray-10">{pending ? "Waiting on" : "Decided by"}</dt><dd className="min-w-0 break-words">{card.approverName}</dd></div> : null}
         </dl>
       </ItemContent>
       {fields.length > 0 ? (

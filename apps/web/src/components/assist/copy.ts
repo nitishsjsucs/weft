@@ -170,7 +170,8 @@ export const TASK_COPY = {
   forWho: (name: string) => `For ${name}`,
   moves: (money: string) => `Moves ${money}`,
   expires: (when: string) => `Expires ${when}`,
-  asker: (name: string) => `Asked by ${name}`,
+  /** The card's approver (approverName): the routed approver of a time-off card, else who holds approve on its domain. */
+  waitingOn: (name: string) => `Waiting on ${name}`,
   cardOf: (i: number, n: number) => `Card ${i} of ${n}`,
 } as const;
 

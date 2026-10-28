@@ -1,12 +1,14 @@
 // The chat context's approvals count (answers, Nitish 2026-10-27): the company line said "pending approvals: 10", a
 // count that took in the Inbox's suggestions, while proposals.list for the same person read 8, and the live model
 // opened "Eight approvals are pending for Vic Akisole, not ten." The line now counts the approvals waiting on the
-// person the run acts for, exactly what their own proposals.list and Inbox Pending tab hold, and the open-loops board
-// marks its suggestions so its rows and the count add up. On the rich world, scripted provider only.
+// person the run acts for: the cards of their own proposals.list and Inbox Pending tab that they can decide (the data
+// audit found a manager told of approvals "for you" she could not approve); the rest are counted as waiting on others.
+// The open-loops board marks its suggestions so its rows and the counts add up, and the payroll drafts and notices
+// lines are shared only with a person who can view payroll and tax. On the rich world, scripted provider only.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { HumanSession, ToolOutcome } from "@weft/contracts";
-import { proposals } from "@weft/db";
+import { proposals, timeOffRequests } from "@weft/db";
 import { seedWorldProfile } from "@weft/seed/profile";
 import { registered } from "../src/agent/chat-allowlist";
 import { createChatContextSource } from "../src/routes/agent";
@@ -28,7 +30,7 @@ async function runFor(principalId: string) {
   const handle = await weft.executor.runs.openChatRun(session, { threadId: null, surface: "human_ui", allowlist: registered(weft.executor.registry, ["proposals.list"])! });
   const out: ToolOutcome = await weft.executor.agent.exec(handle, { callId: `c${++n}`, command: "proposals.list", args: { status: "pending", limit: 20 } });
   if (!(out.ok && out.status === "done")) throw new Error(JSON.stringify(out).slice(0, 300));
-  return { runId: handle.runId, listed: (out.data as { count: number; more: boolean }) };
+  return { runId: handle.runId, listed: (out.data as { count: number; more: boolean; proposals: { id: string; command: string | null }[] }) };
 }
 
 describe("the chat context's approvals count", () => {
@@ -49,9 +51,28 @@ describe("the chat context's approvals count", () => {
     expect(c.openLoops.filter((l) => !l.title.startsWith("Suggestion: "))).toHaveLength(listed.count);
   });
 
-  it("is narrowed with the person's Inbox: a manager's count is her own proposals.list count", async () => {
+  it("a manager's count is the cards of her own proposals.list she can decide; the rest wait on others", async () => {
     const { runId, listed } = await runFor("usr_imani");
+    expect(listed.more).toBe(false);
+    // She holds approve on no domain, so hers are the time-off cards whose request is routed to her.
+    const timeOff = listed.proposals.filter((p) => p.command === "time_off.decide");
+    const rows = timeOff.length ? await weft.db.select({ args: proposals.argsJson, id: proposals.id }).from(proposals).where(inArray(proposals.id, timeOff.map((p) => p.id))) : [];
+    const tors = rows.map((r) => (JSON.parse(r.args ?? "{}") as { request_id: string }).request_id);
+    const routed = tors.length ? await weft.db.select({ id: timeOffRequests.id, approver: timeOffRequests.approverPrincipalId }).from(timeOffRequests).where(inArray(timeOffRequests.id, tors)) : [];
+    const mine = routed.filter((r) => r.approver === "usr_imani").length;
     const c = await createChatContextSource(weft.db).chat({ companyId: "cmp_larkspur", runId });
-    expect(c.companySummary).toContain(`pending approvals for you: ${listed.count}\n`);
+    expect(c.companySummary).toContain(`pending approvals for you: ${mine}\n`);
+    if (listed.count > mine) expect(c.companySummary).toContain(`pending approvals waiting on others: ${listed.count - mine}\n`);
+    else expect(c.companySummary).not.toContain("waiting on others");
+  });
+
+  it("shares the payroll drafts and the notices only with a person who can view payroll and tax", async () => {
+    const imani = await createChatContextSource(weft.db).chat({ companyId: "cmp_larkspur", runId: (await runFor("usr_imani")).runId });
+    expect(imani.companySummary).toContain("open payroll drafts: not shared with your role\n");
+    expect(imani.companySummary).toMatch(/open notices: not shared with your role$/m);
+    expect(imani.companySummary).not.toMatch(/pay_\d|ntc_\d/);
+    const vic = await createChatContextSource(weft.db).chat({ companyId: "cmp_larkspur", runId: (await runFor("usr_dana")).runId });
+    expect(vic.companySummary).toMatch(/open payroll drafts: pay_/);
+    expect(vic.companySummary).not.toContain("not shared");
   });
 });

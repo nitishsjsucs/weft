@@ -204,7 +204,7 @@ describe("the task card", () => {
   it("a finale beat shows the card's stored facts, the grounded line and the code note", () => {
     const view: PresenterView = { ...IDLE_VIEW, beat: { kind: "card", id: "prp_0012", index: 0, total: 2, facts: { headline: "Approve Lena Brooks's meal expense", moneyCents: 4_210, subjectName: "Lena Brooks", approverName: "Dana Whitfield", expiresAt: null }, line: "Approves it so it is paid on Oct 30", note: FINALE_COPY.selfApproval } };
     const t = text(renderToStaticMarkup(<TaskCard {...props({ status: "waiting", view })} />));
-    for (const w of ["Card 1 of 2", "Approve Lena Brooks's meal expense", "Moves $42.10", "For Lena Brooks", "Asked by Dana Whitfield", "Approves it so it is paid on Oct 30", FINALE_COPY.selfApproval, "You decide here"]) expect(t).toContain(w);
+    for (const w of ["Card 1 of 2", "Approve Lena Brooks's meal expense", "Moves $42.10", "For Lena Brooks", "Waiting on Dana Whitfield", "Approves it so it is paid on Oct 30", FINALE_COPY.selfApproval, "You decide here"]) expect(t).toContain(w);
   });
 
   it("with proposing off, the ending says so in code words, with a Settings link only for an admin", () => {

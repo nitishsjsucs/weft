@@ -10,9 +10,9 @@ import type { Engine } from "./engine";
 import { refusal, Rollback } from "./outcome";
 import { runInTx } from "./pipeline";
 import { riskOf } from "./policy";
-import { toProposal, type ProposalRow } from "./proposals";
+import { mayDecide, toProposal, type ProposalRow } from "./proposals";
 import { humanScope, runGrants, type CallScope } from "./scope";
-import { GRANT_RANK, intersect, loadPrincipal, readSetting, type PrincipalRow } from "./store";
+import { intersect, loadPrincipal, readSetting, type PrincipalRow } from "./store";
 import { readTaint, untrustedFlagging } from "./taint";
 import { afterCommit } from "./timeline";
 import { writeLocked } from "./write";
@@ -146,9 +146,11 @@ export function createHumanExecutor(e: Engine): HumanExecutor {
       if (suggestion !== (input.decision === "dismiss" || input.decision === "start")) {
         return no("WRONG_ROLE", suggestion ? "Suggestions are dismissed or started" : "Proposals are approved or denied");
       }
-      const needs = suggestion ? GRANT_RANK.view : GRANT_RANK.approve;
+      // Approve on the card's domain (view for a suggestion), or the routed approver of a time_off.decide card, who
+      // decides that request directly with people: view (canDecideProposal). The command still checks the decider
+      // when it runs: a manager decides only a direct report's request.
       const domain = (row.domain ?? "company") as keyof PrincipalRow["grants"];
-      if (GRANT_RANK[who.grants[domain] ?? "none"] < needs) return no("WRONG_ROLE", `${who.display} cannot ${input.decision} ${domain} proposals`);
+      if (!(await mayDecide(e.db, who, row))) return no("WRONG_ROLE", `${who.display} cannot ${input.decision} ${domain} proposals`);
       if (input.decision === "approve" && row.onBehalfOf === who.id && (await readSetting(e.db, "require_second_approver", false)) === true) {
         return no("SELF_APPROVAL", "A second approver is required for proposals made on your behalf");
       }
