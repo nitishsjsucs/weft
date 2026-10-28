@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, eq, inArray } from "drizzle-orm";
 import type { HumanSession, ToolOutcome } from "@weft/contracts";
 import { proposals, timeOffRequests } from "@weft/db";
+import { approvalCardOf } from "@weft/executor";
 import { seedWorldProfile } from "@weft/seed/profile";
 import { registered } from "../src/agent/chat-allowlist";
 import { createChatContextSource } from "../src/routes/agent";
@@ -49,6 +50,14 @@ describe("the chat context's approvals count", () => {
     expect(c.openLoops).toHaveLength(pending.length);
     expect(c.openLoops.filter((l) => l.title.startsWith("Suggestion: "))).toHaveLength(suggestions);
     expect(c.openLoops.filter((l) => !l.title.startsWith("Suggestion: "))).toHaveLength(listed.count);
+    // Each row names who decides it, as its approval card does, never the person it was filed on behalf of: a time-off
+    // card routed to Imani Ferreira is hers to decide, though it was filed for Vic.
+    const rows = await weft.db.select().from(proposals).where(and(eq(proposals.companyId, "cmp_larkspur"), eq(proposals.status, "pending")));
+    for (const l of c.openLoops) expect(l.owner).toBe((await approvalCardOf(weft.db, rows.find((r) => r.id === l.id)!)).approverName ?? "people ops");
+    const routedToImani = (await weft.db.select({ id: timeOffRequests.id }).from(timeOffRequests).where(eq(timeOffRequests.approverPrincipalId, "usr_imani"))).map((r) => r.id);
+    const imaniCards = rows.filter((r) => r.command === "time_off.decide" && routedToImani.includes((JSON.parse(r.argsJson ?? "{}") as { request_id?: string }).request_id ?? ""));
+    for (const r of imaniCards) expect(c.openLoops.find((l) => l.id === r.id)?.owner).toBe("Imani Ferreira");
+    expect(c.openLoops.some((l) => /^(usr|agt|rt)_/.test(l.owner))).toBe(false);
   });
 
   it("a manager's count is the cards of her own proposals.list she can decide; the rest wait on others", async () => {

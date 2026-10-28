@@ -134,8 +134,11 @@ export function createChatContextSource(db: Db, deps: ChatContextDeps = {}): Cha
         actingFor: who ? `${who.display} (${who.id}), role ${who.role ?? "none"}` : (run?.onBehalfOf ?? "the person in this chat"),
         grants: who ? (JSON.parse(who.grantsJson) as Record<string, string>) : {},
         companySummary: summary,
-        // A suggestion says so on the board, so its rows and the approvals count above add up.
-        openLoops: open.slice(0, 20).map((p) => ({ id: p.id, title: p.kind === "suggestion" ? `Suggestion: ${p.headline}` : p.headline, owner: p.onBehalfOf ?? "people ops", due: p.expiresAt })),
+        // A suggestion says so on the board, so its rows and the approvals count above add up. Each row's owner is who
+        // decides it, named as its approval card names its approver (the time-off request's routed approver, else who
+        // holds approve on its domain), never the person or routine owner it was filed on behalf of.
+        openLoops: await Promise.all(open.slice(0, 20).map(async (p) => ({ id: p.id, title: p.kind === "suggestion" ? `Suggestion: ${p.headline}` : p.headline,
+          owner: (await approvalCardOf(db, p)).approverName ?? "people ops", due: p.expiresAt }))),
         waitingTask: await waitingTaskLine(db, { companyId, runId }).catch(() => null),
       };
     },
