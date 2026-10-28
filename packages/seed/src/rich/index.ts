@@ -19,12 +19,12 @@ import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { PREBUILT } from "@weft/routines";
 import {
   actions, approvalAudit, benefitEnrollments, complianceItems, contractorPayments, documents, employerTaxRates, enrollmentWindows, expensePolicies, expenses, filings, handoffCases,
-  itAccounts, lifeEvents as lifeEventRows, notices, offboardingCases, offboardingSteps, onboardingTasks, openEnrollment, paychecks, payRates, payrollRuns, principals, proposals,
+  itAccounts, notices, offboardingCases, offboardingSteps, onboardingTasks, openEnrollment, paychecks, payRates, payrollRuns, principals, proposals,
   routines, simAgencyMail, simChatMessages, simIdpAccounts, simRailTransfers, simRegistrations, taxAccounts, taxProfiles, timeOffAssignments, timeOffLedger, timeOffPolicies,
   timeOffRequests, trainingAssignments, trainingCourses, workers, withWriteLock, type DbTx,
 } from "@weft/db";
 import {
-  canonicalJson, commands, complianceRules, directCtx, directDeps, eligibleForOpenEnrollment, expenses as expenseRules, lifeEvents, newId, offboarding, OPEN_ENROLLMENT_DEADLINE, payroll,
+  canonicalJson, commands, complianceRules, directCtx, directDeps, eligibleForOpenEnrollment, expenses as expenseRules, newId, offboarding, OPEN_ENROLLMENT_DEADLINE, payroll,
   routeRequest, runDirect, SEED_TIME, sha256Hex,
 } from "@weft/core";
 import { EXPENSE_RATES, type ExecContext, type Preview, type SimClock, type Simulators } from "@weft/contracts";
@@ -411,19 +411,28 @@ export function cronSlot(routineId: string, day: string, hour = 9): string {
   return pt(d, h === "*" ? hour : Number(h), Number(mi));
 }
 
-/** A marriage reported in September whose 30-day window closed with no changes (Kofi Mensah): the life-event record
- * and its closed window, so the Benefits page and the life-event routine have history to read. The window is the one
- * the rule opens (lifeEvents.windowFor: from the event date, 30 days, 29 CFR 2590.701-6), and no reminder went out:
- * the Benefits window reminders routine is off. */
+/** A marriage reported in September whose window Kofi Mensah closed with no changes: the life-event record and its
+ * closed window, so the Benefits page and the life-event routine have history to read. Reporting a life event is the
+ * employee's own portal step (benefits.report_life_event records the reporter as the person's own sign-in), so Kofi
+ * reported it from his portal sign-in two days after the wedding, which opened the window the rule gives
+ * (lifeEvents.windowFor: from the event date, 30 days, 29 CFR 2590.701-6), and a week later chose no change there
+ * (benefits.elect_in_window), which closed it. No reminder went out: the Benefits window reminders routine is off. */
 async function seedLifeEventHistory(L: Layer): Promise<void> {
   const all = await L.tx.select().from(workers).orderBy(asc(workers.id));
   const kofi = all.find((w) => w.firstName === "Kofi" && w.lastName === "Mensah");
   if (!kofi) return;
-  const eventId = await newId(L.tx, "lev_");
-  const windowId = await newId(L.tx, "ewn_");
-  const win = lifeEvents.windowFor("marriage", "2026-09-12");
-  await L.tx.insert(enrollmentWindows).values({ id: windowId, companyId: CO, workerId: kofi.id, kind: "life_event", lifeEventId: eventId, opensOn: win.opensOn, closesOn: win.closesOn, status: "closed", remindersSent: 0, createdAt: pt("2026-09-14", 9) });
-  await L.tx.insert(lifeEventRows).values({ id: eventId, workerId: kofi.id, kind: "marriage", eventDate: "2026-09-12", note: "", status: "closed_no_change", reportedBy: "usr_sam", reportedAt: pt("2026-09-14", 9), windowId });
+  const login = { id: await newId(L.tx, "usr_"), kind: "human", role: "employee" } as const;
+  await L.tx.insert(principals).values({ id: login.id, companyId: CO, kind: "human", workerId: kofi.id, display: name(kofi), email: kofi.workEmail ?? `${kofi.firstName.toLowerCase()}.${kofi.lastName.toLowerCase()}@larkspur.example`,
+    role: login.role, grantsJson: JSON.stringify({ people: "view", payroll: "none", tax: "none", benefits: "view", it: "none", comms: "none", company: "none" }) });
+  L.bump("principals");
+  const reported = pt("2026-09-14", 9);
+  const report = { kind: "marriage", event_date: "2026-09-12" };
+  const r = await L.exec<{ window_id: string }>("benefits.report_life_event", report, reported, login);
+  L.action({ ts: reported, actorKind: "human", actorId: login.id, command: "benefits.report_life_event", args: report, summary: r.summary, reversible: "no" });
+  const kept = pt("2026-09-21", 18);
+  const choice = { window_id: r.data.window_id, elections: [], no_change: true };
+  const c = await L.exec<unknown>("benefits.elect_in_window", choice, kept, login);
+  L.action({ ts: kept, actorKind: "human", actorId: login.id, command: "benefits.elect_in_window", args: choice, summary: c.summary, reversible: "no" });
   L.bump("life_events"); L.bump("enrollment_windows");
 }
 
