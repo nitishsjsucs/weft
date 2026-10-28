@@ -28,7 +28,7 @@ export { canonicalJson, sha256, newNonce, escapeTagText } from "./canonical";
 export { lockedWrite, isBusy } from "./busy";
 export { setTraceRedactor, traceRedact, runTraceTags, traceMcpCall, type McpCallInfo } from "./otel";   // wave 4 telemetry seam (w4-telemetry)
 export { assistPack, assistUntrustedSource, intentsLine, ASSIST_BUDGET_TOKENS, type AssistPackInput } from "./assist/pack";   // the cursor assistant
-export { readsAsChange, resolveAssist, resolverProvider, RESOLVER_LABEL, type AssistCall, type AssistResolution } from "./assist/resolver";
+export { readsAsChange, readsAsOverview, resolveAssist, resolverProvider, RESOLVER_LABEL, type AssistCall, type AssistResolution } from "./assist/resolver";
 export { chipFor, closingShow, entitiesIn, CLOSING_CHIPS, type AssistClosing, type ClosingChip } from "./assist/closing";
 export { answerSources } from "./assist/sources";
 export { handoffPageLine, pointerRecordOf, type TaskStart } from "./runtime";

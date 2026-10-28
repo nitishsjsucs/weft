@@ -30,6 +30,19 @@ const CHANGE = /^(?:(?:please|can you|could you|would you|i want to|i need to|he
 export function readsAsChange(question: string): boolean {
   return CHANGE.test(norm(question));
 }
+/**
+ * A request for what needs attention across an area ("Can you explain everything in time off that I have to look at
+ * that's important?"): the assist reads cannot list time-off requests, approvals, expenses or offers, so the full
+ * agent takes it (Nitish, 2026-10-28: asked on Home, the assist read the four approved requests the page listed and
+ * left out the three waiting for a decision). Both an overview word and an area are needed; "what is waiting" alone
+ * or a question about one record is not one.
+ */
+const OVERVIEW = /\b(?:everything|anything|all (?:the )?(?:things|items)|what(?:'s| is| are| do| does| should)?)\b[^.?!]{0,80}\b(?:important|attention|(?:look|looking) (?:at|into)|waiting|pending|outstanding|to (?:do|review|decide)|i should know|on my plate)\b/;
+const AREA = /\b(?:time off|time-off|leave|pto|vacations?|sick|approvals?|inbox|expenses?|payroll|pay runs?|hiring|offers?|onboarding|offboarding|benefits|compliance|taxes|notices|training|contractors?)\b/;
+export function readsAsOverview(question: string): boolean {
+  const t = norm(question);
+  return OVERVIEW.test(t) && AREA.test(t);
+}
 /** "Lena Brooks (wrk_0026)": the person picked one of an earlier question's options (contracts choiceText). */
 const CHOICE = CHOICE_TEXT_RE;
 /**
@@ -192,7 +205,10 @@ export function resolveAssist(question: string, input: AssistInput, opts: { host
     const steps = walk.steps!.map((st) => ({ route: st.route, target: `#${st.anchor}`, label: st.label, text: st.text }));
     return { via: "help", id: walk.id, calls: [{ name: "ui__steps", args: { steps } }, say(walk.answer)] };
   }
-  if (!where) return readsAsChange(question) ? { via: "handoff", id: "change", calls: [{ name: "ui__handoff", args: { reason: "change", task: question.trim().slice(0, 600) } }] } : null;
+  if (!where) {
+    if (readsAsChange(question)) return { via: "handoff", id: "change", calls: [{ name: "ui__handoff", args: { reason: "change", task: question.trim().slice(0, 600) } }] };
+    return readsAsOverview(question) ? { via: "handoff", id: "overview", calls: [{ name: "ui__handoff", args: { reason: "analysis", task: question.trim().slice(0, 600) } }] } : null;
+  }
   const names = namesIn(question.trim());
 
   // 1. The help corpus: the first entry whose phrase matches (the corpus is ordered most specific first).

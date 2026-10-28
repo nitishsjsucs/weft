@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SimClock, ToolOutcome } from "@weft/contracts";
 import { agentRuns as agentRunsTable, closeDb, migrate, openDb, runSteps as runStepsTable, type Db } from "@weft/db";
 import { ASSIST_COPY, ASSIST_TIER_TOOLS, ASSIST_TOOLS, EMPTY_CURSOR, type AssistInput, type ScreenItem, type ShowTier } from "../../contracts/src/ext/assist";
-import { approxTokens, ASSIST_BUDGET_TOKENS, assistPack, assistUntrustedSource, createAgentRuntime, earlierConversationBlock, createSpendLedger, frozenPrompt, readsAsChange, resolveAssist as resolveAssistAt, scriptedProvider, type ChatContextSource, type Script, type WeftAgentRuntime } from "../src/index";
+import { approxTokens, ASSIST_BUDGET_TOKENS, assistPack, assistUntrustedSource, createAgentRuntime, earlierConversationBlock, createSpendLedger, frozenPrompt, readsAsChange, readsAsOverview, resolveAssist as resolveAssistAt, scriptedProvider, type ChatContextSource, type Script, type WeftAgentRuntime } from "../src/index";
 import { check, runEvidence } from "@weft/grounding";
 import { EMPTY_ANSWER_NOTICE, presentationText, SAY_HELD, SAY_NOT_SHOWN } from "../src/loop";
 import { createFakeExecutor, type FakeExecutor } from "./fake-executor";
@@ -867,3 +867,24 @@ describe("assist runs", () => {
     await rt.idle();
   });
 });
+
+describe("an overview of an area goes to the full agent", () => {
+  it("hands off a request for what needs attention across an area, and nothing narrower", () => {
+    // Asked on Home (2026-10-28): the assist read the four approved requests the page listed and left out the three
+    // waiting for a decision, which its reads cannot list.
+    for (const q of [
+      "Can you explain everything in time off that I have to look at that's important?",
+      "What's pending in payroll?",
+      "Is there anything in expenses I should know about?",
+      "What do I have to look at in hiring?",
+    ]) expect(readsAsOverview(q), q).toBe(true);
+    for (const q of [
+      "Where is time off?",
+      "What is Ruth Okoro's vacation balance?",
+      "Is Ruth's request pending?",
+      "Explain this to me",
+      "What's waiting?",
+    ]) expect(readsAsOverview(q), q).toBe(false);
+  });
+});
+
