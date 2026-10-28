@@ -78,15 +78,16 @@ const SCRIPT: Step[] = [
   { kind: "chat", at: pt(FRI, 18, 4), who: "usr_dana", thread: thread("flagged"), text: "Which paychecks are flagged in the Oct 30 payroll draft?" },
   { kind: "chat", at: pt(FRI, 18, 7), who: "usr_dana", thread: thread("flagged"), text: "Why is Lena Brooks flagged?" },
   { kind: "chat", at: pt(FRI, 18, 10), who: "usr_dana", thread: thread("flagged"), text: "Will Mira Delgado get paid on Oct 30?" },
-  // Monday morning: the scheduled routines, the review before the deadline, and the week's questions.
-  { kind: "cron", at: cronSlot("rt_compliance_training", MON), routine: "rt_compliance_training" },
+  // Monday morning: the routines people ran by hand (the scheduled ones are off in this world), the review before the
+  // deadline, and the week's questions.
+  { kind: "run_now", at: cronSlot("rt_compliance_training", MON), routine: "rt_compliance_training", who: "usr_sam" },
   { kind: "run_now", at: pt(MON, 7, 40), routine: "rt_pre_payroll", who: "usr_theo" },
   { kind: "chat", at: pt(MON, 7, 46), who: "usr_dana", thread: thread("offboarding"), text: "Where are we with offboarding Owen Mercer and Jonah Pell?" },
   { kind: "chat", at: pt(MON, 7, 49), who: "usr_dana", thread: thread("offboarding"), text: "What is left to do before Jonah's last day?" },
-  { kind: "cron", at: cronSlot("rt_compliance_reminders", MON), routine: "rt_compliance_reminders" },
-  { kind: "cron", at: cronSlot("rt_exec_briefing", MON), routine: "rt_exec_briefing" },
-  { kind: "cron", at: cronSlot("rt_weekly_cost_by_state", MON), routine: "rt_weekly_cost_by_state" },
-  { kind: "cron", at: cronSlot("rt_first_day_message", MON), routine: "rt_first_day_message" },
+  { kind: "run_now", at: cronSlot("rt_compliance_reminders", MON), routine: "rt_compliance_reminders", who: "usr_theo" },
+  { kind: "run_now", at: cronSlot("rt_exec_briefing", MON), routine: "rt_exec_briefing", who: "usr_dana" },
+  { kind: "run_now", at: cronSlot("rt_weekly_cost_by_state", MON), routine: "rt_weekly_cost_by_state", who: "usr_theo" },
+  { kind: "run_now", at: cronSlot("rt_first_day_message", MON), routine: "rt_first_day_message", who: "usr_sam" },
   { kind: "chat", at: pt(MON, 8, 6), who: "usr_dana", thread: thread("deadlines"), text: "What filing and deposit deadlines are coming up?" },
   { kind: "chat", at: pt(MON, 8, 9), who: "usr_dana", thread: thread("expense-policy"), text: "What does our expense policy say about client dinners and hotel stays?" },
   { kind: "chat", at: pt(MON, 8, 11), who: "usr_dana", thread: thread("expense-policy"), text: "And what do we pay for mileage?" },
