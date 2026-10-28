@@ -2,19 +2,22 @@
 // has data (WEFT_SEED_PROFILE=rich, the default for `pnpm dev`). Tests, `pnpm e2e`, `pnpm demo` and the eval worlds
 // keep the base profile, so their digests and golden numbers never see this layer.
 //
-// Rules: it only adds rows, never edits a planted row (the four pay runs, Ruth's coverage conflict, the 8 expenses in
-// review, the DE 2088 flow, Noor's offer, the open October reconciliation), except the few a year of history would
-// contradict (docs/tracks/rich-seed.md: the offboarded leavers, the opening time-off balances, Lucy Harrow's past day
-// off and the 2027 open enrollment elections). Ids come from the same id counters the app
-// uses, timestamps are fixed sim-clock instants before the seed time, every domain is *.example, and nothing here
-// calls a model. The agent's runs are real: the showcase runs (./showcase.ts), recorded once on the live model by
+// Rules: it adds rows and never changes what a planted row says (the four pay runs, Ruth's coverage conflict, the 8
+// expenses in review, the DE 2088 flow, Noor's offer, the open October reconciliation), except the few a year of
+// history would contradict (docs/tracks/rich-seed.md: the offboarded leavers, the opening time-off balances, Lucy
+// Harrow's past day off and the 2027 open enrollment elections). It also completes the records its own story implies:
+// Noor's offer gets its send records, base rows get dates before the history around them, and the base world's one
+// action takes its place in the time-ordered log, its references moving with it. Ids come from the same id counters
+// the app uses, timestamps are fixed sim-clock instants before the seed time, every domain is *.example, and nothing
+// here calls a model. The agent's runs are real: the showcase runs (./showcase.ts), recorded once on the live model by
 // `pnpm seed:record-showcase`, are replayed as the last step, on exactly the world this layer builds before them.
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { PREBUILT } from "@weft/routines";
 import {
-  actions, benefitEnrollments, enrollmentWindows, itAccounts, lifeEvents as lifeEventRows, approvalAudit, contractorPayments, documents, employerTaxRates, filings, handoffCases, notices, offboardingCases, offboardingSteps,
-  complianceItems, expensePolicies, onboardingTasks, paychecks, payRates, payrollRuns, principals, proposals, simAgencyMail, simChatMessages, simRailTransfers, simRegistrations,
-  openEnrollment, taxAccounts, taxProfiles, timeOffAssignments, timeOffLedger, timeOffPolicies, timeOffRequests, workers, withWriteLock, type DbTx,
+  actions, approvalAudit, benefitEnrollments, complianceItems, contractorPayments, documents, employerTaxRates, enrollmentWindows, expensePolicies, filings, handoffCases,
+  itAccounts, lifeEvents as lifeEventRows, notices, offboardingCases, offboardingSteps, onboardingTasks, openEnrollment, paychecks, payRates, payrollRuns, principals, proposals,
+  routines, simAgencyMail, simChatMessages, simIdpAccounts, simRailTransfers, simRegistrations, taxAccounts, taxProfiles, timeOffAssignments, timeOffLedger, timeOffPolicies,
+  timeOffRequests, trainingAssignments, trainingCourses, workers, withWriteLock, type DbTx,
 } from "@weft/db";
 import {
   canonicalJson, commands, directCtx, directDeps, eligibleForOpenEnrollment, lifeEvents, newId, offboarding, OPEN_ENROLLMENT_DEADLINE, payroll, routeRequest, runDirect, SEED_TIME, sha256Hex,
@@ -59,6 +62,31 @@ interface PendingAction {
   ts: string; actorKind: "human" | "agent" | "routine" | "system"; actorId: string; onBehalfOf?: string | null; agentRunId?: string | null;
   routineRunId?: string | null; proposalId?: string | null; command: string; args: Record<string, unknown>; summary: string;
   reversible?: "yes" | "no" | "na"; reverse?: unknown; reverses?: string; key?: string;
+}
+
+/** One row of the action log as the layer wrote it; `planted` is the seq a row already on the log had before. */
+export interface FlushedAction { seq: number; hash: string; ts: string; command: string; summary: string; planted: number | null }
+
+/** The columns that hold the seq of the action that wrote their row. */
+const SEQ_COLUMNS: readonly [string, string][] = [
+  ["pay_rates", "created_action_seq"], ["employer_tax_rates", "created_action_seq"], ["employer_tax_rates", "superseded_action_seq"], ["payroll_runs", "submitted_action_seq"],
+  ["proposals", "executed_action_seq"], ["signatures", "action_seq"], ["onboarding_submissions", "action_seq"], ["offboarding_steps", "action_seq"], ["expenses", "action_seq"],
+  ["time_off_ledger", "action_seq"], ["time_off_requests", "action_seq"], ["screening_orders", "action_seq"],
+];
+
+/** Moves every reference to a planted action's seq to its new seq (one statement per column, so no two moves collide),
+ * and the seq a paycheck flag cites as the evidence for a pay rate change. */
+async function movePlantedSeqs(tx: DbTx, moved: Map<number, number>): Promise<void> {
+  const changes = [...moved].filter(([from, to]) => from !== to);
+  if (!changes.length) return;
+  const cases = changes.map(([from, to]) => `WHEN ${Number(from)} THEN ${Number(to)}`).join(" ");
+  const list = changes.map(([from]) => Number(from)).join(", ");
+  for (const [table, column] of SEQ_COLUMNS) await tx.run(sql.raw(`UPDATE "${table}" SET "${column}" = CASE "${column}" ${cases} END WHERE "${column}" IN (${list})`));
+  for (const p of await tx.select({ id: paychecks.id, flags: paychecks.flagsJson }).from(paychecks)) {
+    if (!p.flags.includes("\"created_action_seq\":")) continue;
+    const flags = p.flags.replace(/"created_action_seq":(\d+)/g, (m, n: string) => (moved.has(Number(n)) ? `"created_action_seq":${moved.get(Number(n))}` : m));
+    if (flags !== p.flags) await tx.update(paychecks).set({ flagsJson: flags }).where(eq(paychecks.id, p.id));
+  }
 }
 
 class Layer {
@@ -130,24 +158,53 @@ class Layer {
 
   action(a: PendingAction) { this.pending.push(a); }
 
-  /** Appends every pending action in time order after the current chain head, then links executed proposals. */
-  async flushActions(): Promise<{ seq: number; hash: string; ts: string; command: string; summary: string }[]> {
+  /**
+   * Writes the action log in time order: the rows already on it (the base world's) and every pending action, sorted by
+   * timestamp with a planted row first on a tie, numbered from #1 and hash-chained again, so the log reads forward in
+   * time and still verifies. A planted row keeps its action and result ids and its contents, and every reference to its
+   * seq (the columns that record the action that wrote a row, and a paycheck flag's evidence) moves with it. Then links
+   * executed proposals. Returns the rows in order; `planted` marks the ones that were on the log before.
+   */
+  async flushActions(): Promise<FlushedAction[]> {
     const { tx } = this;
-    const [head] = await tx.select({ seq: actions.seq, hash: actions.hash }).from(actions).orderBy(asc(actions.seq));
-    const all = await tx.select({ seq: actions.seq, hash: actions.hash }).from(actions).orderBy(asc(actions.seq));
-    let seq = all.at(-1)?.seq ?? 0;
-    let prev = all.at(-1)?.hash ?? head?.hash ?? GENESIS;
+    const planted = await tx.select().from(actions).orderBy(asc(actions.seq));
+    const order = [...planted.map((r) => ({ ts: r.ts, planted: r, pending: null })), ...this.pending.map((a) => ({ ts: a.ts, planted: null, pending: a }))]
+      .sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.planted && !b.planted ? -1 : !a.planted && b.planted ? 1 : 0));
+    // Where each planted row lands, moved before anything new can hold a seq.
+    const moved = new Map(order.flatMap((x, i) => (x.planted ? [[x.planted.seq, i + 1] as [number, number]] : [])));
+    await movePlantedSeqs(tx, moved);
+    if (planted.length) {
+      // actions is append-only (migration 0001_triggers). The rows the base world wrote moments ago move into time order
+      // under the trigger dance the snapshot restore uses: drop the delete guard, take them out, put the guard back,
+      // all in this transaction, then write them again below at their new seqs, chained like every other row.
+      const [guard] = await tx.all<{ sql: string }>(sql`SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'actions_no_delete'`);
+      if (guard) await tx.run(sql.raw(`DROP TRIGGER "actions_no_delete"`));
+      await tx.delete(actions);
+      if (guard) await tx.run(sql.raw(guard.sql));
+    }
+    let seq = 0;
+    let prev = GENESIS;
     const byKey = new Map<string, number>();
-    const out: { seq: number; hash: string; ts: string; command: string; summary: string }[] = [];
-    const sorted = [...this.pending].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
-    for (const a of sorted) {
+    const out: FlushedAction[] = [];
+    const hashOf = (r: { ts: string; actorKind: string; actorId: string; command: string; argsHash: string; proposalId: string | null; resultDigest: string | null }) =>
+      sha256Hex(canonicalJson({ seq, prev_hash: prev, ts: r.ts, actor: `${r.actorKind}:${r.actorId}`, command: r.command, args_hash: r.argsHash, proposal_id: r.proposalId, result_digest: r.resultDigest }));
+    for (const x of order) {
       seq += 1;
+      if (x.planted) {
+        const r = x.planted;
+        const hash = hashOf(r);
+        await tx.insert(actions).values({ ...r, seq, prevHash: prev, hash, reversesSeq: r.reversesSeq === null ? null : (moved.get(r.reversesSeq) ?? null) });
+        prev = hash;
+        out.push({ seq, hash, ts: r.ts, command: r.command, summary: r.summary, planted: r.seq });
+        continue;
+      }
+      const a = x.pending!;
       const actionId = await newId(tx, "act_");
       const resultId = await newId(tx, "res_");
       const argsHash = sha256Hex(canonicalJson(a.args));
       const resultDigest = sha256Hex(canonicalJson({ resultId, summary: a.summary }));
       const row = { seq, prevHash: prev, ts: a.ts, actorKind: a.actorKind, actorId: a.actorId, command: a.command, argsHash, proposalId: a.proposalId ?? null, resultDigest };
-      const hash = sha256Hex(canonicalJson({ seq, prev_hash: prev, ts: a.ts, actor: `${a.actorKind}:${a.actorId}`, command: a.command, args_hash: argsHash, proposal_id: row.proposalId, result_digest: resultDigest }));
+      const hash = hashOf(row);
       await tx.insert(actions).values({
         ...row, actionId, hash, onBehalfOf: a.onBehalfOf ?? null, agentRunId: a.agentRunId ?? null, routineRunId: a.routineRunId ?? null, argsJson: JSON.stringify(a.args),
         resultId, summary: a.summary, reversible: a.reversible ?? "no", reverseJson: a.reverse ? JSON.stringify(a.reverse) : null,
@@ -156,9 +213,9 @@ class Layer {
       if (a.key) byKey.set(a.key, seq);
       if (a.proposalId) await tx.update(proposals).set({ executedActionSeq: seq }).where(eq(proposals.id, a.proposalId));
       prev = hash;
-      out.push({ seq, hash, ts: a.ts, command: a.command, summary: a.summary });
+      out.push({ seq, hash, ts: a.ts, command: a.command, summary: a.summary, planted: null });
     }
-    this.bump("actions", out.length);
+    this.bump("actions", out.filter((x) => x.planted === null).length);
     // The approval audit chain, in decision order.
     const [ah] = (await tx.select({ seq: approvalAudit.seq, hash: approvalAudit.hash }).from(approvalAudit).orderBy(asc(approvalAudit.seq))).slice(-1);
     let aseq = ah?.seq ?? 0;
@@ -211,7 +268,7 @@ async function seedHistory(L: Layer): Promise<void> {
   // Open hand-offs to a tax specialist, and one already resolved.
   const hand = [
     { kind: "tax_specialist", reason: "deposit_schedule_question", summary: "The IRS letter asks whether Larkspur moves to a semiweekly deposit schedule next year; a tax specialist should confirm the lookback period.", status: "open", createdAt: pt("2026-10-22", 10), subjectRef: "txa_0001" },
-    { kind: "tax_specialist", reason: "multi_state_withholding", summary: "Noor Castellanos will work remotely from Colorado; confirm the CO withholding and FAMLI setup before her first payroll.", status: "acknowledged", createdAt: pt("2026-10-23", 14), subjectRef: "offr_0001", assignee: "usr_theo" },
+    { kind: "tax_specialist", reason: "multi_state_withholding", summary: "Noor Castellanos's offer is for remote work from Colorado, starting Nov 2 if she accepts; confirm the CO withholding and FAMLI setup before her first payroll.", status: "acknowledged", createdAt: pt("2026-10-23", 14), subjectRef: "offr_0001", assignee: "usr_theo" },
     { kind: "hr_person", reason: "leave_question", summary: "Talia Brennan asked about paid family leave timing; Sam answered with the NY PFL guide.", status: "resolved", createdAt: pt("2026-09-08", 11), subjectRef: "wrk_0028", resolvedAt: pt("2026-09-09", 15), note: "Answered with the NY PFL guide." },
   ];
   for (const h of hand) {
@@ -265,16 +322,15 @@ async function seedDecidedProposals(L: Layer, ws: W[]): Promise<void> {
     .filter((q) => q.status === "taken" && q.policyId === "top_vac_us" && q.decidedAt);
   const decided: Parameters<Layer["proposal"]>[0][] = [
     { at: pt("2026-03-03", 9), command: "people.update_profile", args: rename, subjectRef: tomasz.id, risk: L.risk("people.update_profile", rename), headline: `Set the preferred name for ${name(tomasz)} to Tom`,
-      diff: [{ label: "Preferred name", before: "none", after: "Tom" }], evidence: [{ label: "Worker", ref: tomasz.id }], domain: "people", status: "executed", decidedBy: "usr_sam", decidedAt: pt("2026-03-03", 11), reversible: true,
-      exec: { ts: pt("2026-03-03", 11), actorKind: "human", actorId: "usr_sam", summary: `Set the preferred name of ${name(tomasz)} to Tom`, reversible: "yes", reverse: { command: "people.update_profile", args: { worker_id: tomasz.id, preferred_name: null } } } },
+      diff: [{ label: "Preferred name", before: "none", after: "Tom" }], evidence: [{ label: "Worker", ref: tomasz.id }], domain: "people", status: "executed", decidedBy: "usr_dana", decidedAt: pt("2026-03-03", 11), reversible: true,
+      exec: { ts: pt("2026-03-03", 11), actorKind: "human", actorId: "usr_dana", summary: `Set the preferred name of ${name(tomasz)} to Tom`, reversible: "yes", reverse: { command: "people.update_profile", args: { worker_id: tomasz.id, preferred_name: null } } } },
     { at: pt("2026-05-11", 10), command: "it.order_device", args: laptop, subjectRef: laptopPreview.subjectRef, risk: laptopPreview.risk, headline: laptopPreview.title, diff: laptopPreview.diff,
       moneyCents: laptopPreview.moneyCents ?? undefined, evidence: laptopPreview.evidence, domain: "it", status: "denied", decidedBy: "usr_dana", decidedAt: pt("2026-05-11", 14), decisionCode: "not_needed",
       decisionNote: "Repair first; the screen is under warranty." },
     { at: pt("2026-07-30", 9), command: "comms.send_message", args: { channel: "#general", text: "Summer hours start Monday." }, subjectRef: "#general", risk: "R1", headline: "Post the summer hours note in #general", kind: "suggestion", domain: "comms", status: "dismissed", decidedBy: "usr_dana", decidedAt: pt("2026-07-30", 12) },
     { at: pt("2026-10-05", 9), command: "benefits.nudge_open_enrollment", args: { plan_year: 2027 }, subjectRef: "open_enrollment:2027", risk: "R1", headline: "Remind the employees who have not opened the 2027 enrollment", kind: "suggestion", domain: "benefits", status: "dismissed", decidedBy: "usr_sam", decidedAt: pt("2026-10-05", 10), decisionNote: "Waiting until the carrier rates are final." },
   ];
-  const decidedIds: string[] = [];
-  for (const d of decided) decidedIds.push(await L.proposal(d));
+  for (const d of decided) await L.proposal(d);
   if (req) {
     const year = Number(req.startAt.slice(0, 4));
     const span = req.startAt === req.endAt ? payroll.shortDay(req.startAt, year) : `${payroll.shortDay(req.startAt, year)} to ${payroll.shortDay(req.endAt, year)}`;
@@ -286,8 +342,6 @@ async function seedDecidedProposals(L: Layer, ws: W[]): Promise<void> {
     const act = L.pending.find((a) => a.command === "time_off.decide" && a.args.request_id === req.id);
     if (act) { act.proposalId = id; act.key = id; }
   }
-  // The rolled-back profile edit: the reversing row points at the edit above (its action key is the proposal id).
-  L.action({ ts: pt("2026-03-03", 15), actorKind: "human", actorId: "usr_sam", command: "people.update_profile", args: { worker_id: tomasz.id, preferred_name: null }, summary: `Rolled back the preferred name edit on ${name(tomasz)}: he asked to keep his full name`, reversible: "no", reverses: decidedIds[0] });
   // Pending suggestions in the Inbox for this week. Colorado's registrations are not among them: accepting Noor's offer
   // files them through the new-hire routine, per tax account, and a planted one would sit beside those as a duplicate.
   const sug: Parameters<Layer["proposal"]>[0][] = [
@@ -312,6 +366,24 @@ export function cronSlot(routineId: string, day: string, hour = 9): string {
   let d = day;
   for (let i = 0; i < 40 && !((dom === "*" || Number(dom) === Number(d.slice(8))) && inDow(d)); i++) d = addDays(d, -1);
   return pt(d, h === "*" ? hour : Number(h), Number(mi));
+}
+
+/** The routines that ran on their own schedule this morning (the showcase's cron runs) are on, so no switched-off
+ * routine shows a scheduled run. Their rows are the ones the routines engine writes for a prebuilt routine; it adds the
+ * other prebuilt rows on first use and never changes an enabled flag it finds. */
+export const SCHEDULED_ROUTINES_ON = ["rt_compliance_training", "rt_compliance_reminders", "rt_exec_briefing", "rt_weekly_cost_by_state", "rt_first_day_message"] as const;
+async function enableScheduledRoutines(L: Layer): Promise<void> {
+  for (const id of SCHEDULED_ROUTINES_ON) {
+    const r = PREBUILT.find((x) => x.id === id);
+    if (!r) continue;
+    await L.tx.insert(routines).values({
+      id: r.id, companyId: CO, name: r.name, description: r.description, ownerPrincipalId: r.ownerPrincipalId, enabled: true, autonomy: r.autonomy,
+      triggerJson: JSON.stringify(r.trigger), filterJson: r.filter ? JSON.stringify(r.filter) : null, instructions: r.instructions, toolsJson: JSON.stringify(r.tools),
+      precheck: r.precheck, checklistJson: JSON.stringify(r.checklist), budgetJson: JSON.stringify(r.budget), surfaceJson: JSON.stringify(r.surface), source: r.source,
+      taintedBy: r.taintedBy, createdAt: SEED_TIME,
+    });
+    L.bump("routines");
+  }
 }
 
 /** A marriage reported in September whose 30-day window closed with no changes (Kofi Mensah): the life-event record
@@ -382,6 +454,24 @@ async function numberRichEmployees(L: Layer): Promise<void> {
   for (const w of mine) {
     n += 1;
     await L.tx.update(workers).set({ employeeNumber: `EMP-${String(n).padStart(4, "0")}` }).where(eq(workers.id, w.id));
+  }
+}
+
+/** The base world stamps every row it writes with the seed instant. Amid a year of history that reads backwards (a
+ * worker created after their onboarding was done, a course assigned after it was finished or fell due), so the base
+ * workers are dated the way this layer dates its own hires, 21 days before the start date at 10 am PT, and each base
+ * training assignment from the start of its cycle: the due date less the course's window, never before the start date. */
+async function dateBaseRecords(L: Layer): Promise<void> {
+  const ws = await L.tx.select().from(workers).where(eq(workers.companyId, CO));
+  for (const w of ws.filter((x) => x.createdAt === SEED_TIME)) {
+    await L.tx.update(workers).set({ createdAt: pt(addDays(w.startDate, -21), 10) }).where(eq(workers.id, w.id));
+  }
+  const start = new Map(ws.map((w) => [w.id, w.startDate]));
+  const window = new Map((await L.tx.select().from(trainingCourses).where(eq(trainingCourses.companyId, CO))).map((c) => [c.id, c.dueWithinDays]));
+  for (const a of await L.tx.select().from(trainingAssignments).where(eq(trainingAssignments.assignedAt, SEED_TIME))) {
+    const from = addDays(a.dueOn, -(window.get(a.courseId) ?? 0));
+    const first = start.get(a.workerId) ?? from;
+    await L.tx.update(trainingAssignments).set({ assignedAt: pt(from > first ? from : first, 9) }).where(eq(trainingAssignments.id, a.id));
   }
 }
 
@@ -552,14 +642,17 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
       L.bump("onboarding_tasks");
     }
   }
+  // Mira Delgado (started Mon Oct 19) still has her bank account and benefits open. Her I-9 was finished on her second
+  // day, inside the three business days Section 2 allows, and the signed receipt carries that date.
+  const miraI9 = pt("2026-10-20", 11);
   for (const w of ws) {
     if (w.type !== "employee") continue;
     const mira = w.id === "wrk_0022";
     for (const k of kinds) {
-      const done = !mira || ["sign_offer", "federal_w4", "state_withholding", "it_accounts"].includes(k);
+      const done = !mira || ["sign_offer", "federal_w4", "state_withholding", "i9_sim", "it_accounts"].includes(k);
       const blocked = mira && k === "direct_deposit";
       await tx.insert(onboardingTasks).values({ id: await newId(tx, "obt_"), workerId: w.id, kind: k, status: blocked ? "blocked" : done ? "done" : "pending", owner: owner(k),
-        dueOn: w.startDate, doneAt: done ? pt(addDays(w.startDate, -5), 11) : null, blockedReason: blocked ? "No bank account on file; paychecks are blocked until direct deposit is set up" : null });
+        dueOn: w.startDate, doneAt: done ? (mira && k === "i9_sim" ? miraI9 : pt(addDays(w.startDate, -5), 11)) : null, blockedReason: blocked ? "No bank account on file; paychecks are blocked until direct deposit is set up" : null });
       L.bump("onboarding_tasks");
     }
   }
@@ -573,9 +666,10 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
     ];
     if (w.workState && stateForm[w.workState]) docs.push(["state_withholding", stateForm[w.workState]!]);
     for (const [kind, title] of docs) {
-      const body = `${title}\nLarkspur Robotics\n${name(w)}\nSigned ${payroll.shortDay(signed.slice(0, 10), 0)}.`;
+      const at = w.id === "wrk_0022" && kind === "i9" ? miraI9 : signed;
+      const body = `${title}\nLarkspur Robotics\n${name(w)}\nSigned ${payroll.shortDay(at.slice(0, 10), 0)}.`;
       await tx.insert(documents).values({ id: await newId(tx, "doc_"), companyId: CO, workerId: w.id, offerId: null, kind, title, status: "signed", bodyText: body, sha256: sha256Hex(body),
-        createdAt: signed, sentAt: signed, signedAt: signed });
+        createdAt: at, sentAt: at, signedAt: at });
       L.bump("documents");
     }
   }
@@ -583,7 +677,7 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
   const leaverId = await newId(tx, "wrk_");
   const lastDay = "2026-07-17";
   await tx.insert(workers).values({ id: leaverId, companyId: CO, employeeNumber: "EMP-0099", type: "employee", workerType: "us_w2", status: "inactive", firstName: "Rafael", lastName: "Ostrander",
-    workEmail: "rafael.ostrander@larkspur.example", title: "Field Service Technician", departmentId: "dpt_operations", managerId: null, workplaceId: "wkp_oakland", workState: "CA",
+    personalEmail: "rafael.ostrander@mail.example", workEmail: "rafael.ostrander@larkspur.example", title: "Field Service Technician", departmentId: "dpt_operations", managerId: null, workplaceId: "wkp_oakland", workState: "CA",
     timezone: "America/Los_Angeles", startDate: "2024-02-12", endDate: lastDay, payScheduleId: "ps_us_semimonthly", createdAt: "2024-02-01T17:00:00.000Z", updatedAt: pt(lastDay, 17) });
   await tx.insert(payRates).values({ id: await newId(tx, "prt_"), workerId: leaverId, kind: "salary", amountCents: 7_800_000, effectiveFrom: "2024-02-12", effectiveTo: lastDay });
   await tx.insert(taxProfiles).values({ workerId: leaverId, w4Version: "2020", filingStatus: "mfj", source: "seed" });
@@ -601,17 +695,42 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
     await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId: done, kind, status: "done", detail, doneAt: pt(kind === "final_pay" ? "2026-07-31" : "2026-07-18", 10) });
   }
   L.action({ ts: pt("2026-07-01", 10), actorKind: "human", actorId: "usr_sam", command: "offboarding.start", args: { worker_id: leaverId, last_day: lastDay }, summary: `Started offboarding for Rafael Ostrander (${leaverId}), last day ${lastDay}`, reversible: "no" });
-  // An open resignation, about half done.
+  // His 2024 onboarding checklist and signed documents, as every employee who joined before him has them, and the final
+  // pay statement sent with his final pay, which says what the case's final pay step says.
+  const [rafael] = await tx.select().from(workers).where(eq(workers.id, leaverId));
+  if (rafael) {
+    for (const k of kinds) {
+      await tx.insert(onboardingTasks).values({ id: await newId(tx, "obt_"), workerId: rafael.id, kind: k, status: "done", owner: owner(k), dueOn: rafael.startDate, doneAt: pt(addDays(rafael.startDate, -5), 11) });
+      L.bump("onboarding_tasks");
+    }
+    const signed = pt(addDays(rafael.startDate, -7), 10);
+    for (const [kind, title] of [["offer_letter", `Offer letter: ${rafael.title}`], ["confidentiality_agreement", "Confidentiality and invention assignment agreement"],
+      ["w4", "Form W-4, employee's withholding certificate"], ["i9", "Form I-9 receipt (masked)"], ["state_withholding", stateForm.CA!]] as const) {
+      const body = `${title}\nLarkspur Robotics\n${name(rafael)}\nSigned ${payroll.shortDay(signed.slice(0, 10), 0)}.`;
+      await tx.insert(documents).values({ id: await newId(tx, "doc_"), companyId: CO, workerId: rafael.id, offerId: null, kind, title, status: "signed", bodyText: body, sha256: sha256Hex(body), createdAt: signed, sentAt: signed, signedAt: signed });
+      L.bump("documents");
+    }
+    const [fp] = await tx.select().from(offboardingSteps).where(and(eq(offboardingSteps.caseId, done), eq(offboardingSteps.kind, "final_pay")));
+    if (fp?.doneAt) {
+      const statement = `Final pay statement\nLarkspur Robotics\n${name(rafael)}\nLast day ${payroll.shortDay(lastDay, 0)}. ${fp.detail}.`;
+      await tx.insert(documents).values({ id: await newId(tx, "doc_"), companyId: CO, workerId: rafael.id, offerId: null, kind: "final_pay_statement", title: "Final pay statement", status: "sent", bodyText: statement, sha256: sha256Hex(statement), createdAt: fp.doneAt, sentAt: fp.doneAt, signedAt: null });
+      L.bump("documents");
+    }
+  }
+  // An open resignation, opened as offboarding.start opens one: nothing has run yet. Access, the laptop and final pay
+  // wait for the last day, the COBRA notice and the benefits end wait for final pay, and the SSO step starts skipped
+  // because no one at Larkspur has an SSO account. Jonah has no benefit enrollments, so the benefits step will find none.
   const jonah = ws.find((w) => w.id === "wrk_0016");
   if (jonah) {
     const open = await newId(tx, "ofb_");
-    await tx.insert(offboardingCases).values({ id: open, companyId: CO, workerId: jonah.id, kind: "voluntary", lastDay: "2026-11-13", reasonNote: "Resigned to start a graduate program", status: "open", createdAt: pt("2026-10-16", 15) });
+    const opened = pt("2026-10-16", 15);
+    await tx.insert(offboardingCases).values({ id: open, companyId: CO, workerId: jonah.id, kind: "voluntary", lastDay: "2026-11-13", reasonNote: "Resigned to start a graduate program", status: "open", createdAt: opened });
     const plan: [string, string, string][] = [
-      ["final_pay", "pending", "Final pay on the Nov 13 regular run"], ["directory_suspend", "pending", "Scheduled for the end of the last day"], ["sso_deactivate", "pending", ""],
-      ["group_removal", "done", "Removed from the release on-call group"], ["app_removal", "done", "Handed off test tooling ownership to Kofi Mensah"], ["device_lock", "pending", ""],
-      ["cobra_notice", "done", "COBRA notice prepared and sent ahead of the last day"], ["benefits_terminate", "pending", "Coverage ends Nov 30"],
+      ["final_pay", "pending", "Final pay on the Nov 13 regular run"], ["directory_suspend", "pending", "Scheduled for the end of the last day"], ["sso_deactivate", "skipped", "No SSO account on file"],
+      ["group_removal", "pending", "Remove every group membership"], ["app_removal", "pending", "Remove GitHub and team chat accounts"], ["device_lock", "pending", "Lock 1 device"],
+      ["cobra_notice", "pending", "Email the COBRA continuation notice"], ["benefits_terminate", "pending", "End enrollments at the end of the month"],
     ];
-    for (const [kind, status, detail] of plan) await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId: open, kind, status, detail, doneAt: status === "done" ? pt("2026-10-20", 11) : null });
+    for (const [kind, status, detail] of plan) await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId: open, kind, status, detail, doneAt: status === "skipped" ? opened : null });
     // What offboarding.start does to the person: they are offboarding from the day the case opens, with the last day as
     // their end date, so every screen and the agent's people reads agree with the open case.
     await tx.update(workers).set({ status: "offboarding", endDate: "2026-11-13", updatedAt: pt("2026-10-16", 15) }).where(eq(workers.id, jonah.id));
@@ -619,28 +738,38 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
   }
   // Owen Mercer: the base world gives him a last day of Oct 23 (the carrier reconciliation reads it) and pays him
   // through it on the Oct 30 draft, but never offboards him. Here he resigned on Oct 9 and the case ran as
-  // offboarding.start and its steps run it: he is offboarding, access and benefits ended with his last day, and the
-  // one step left is final pay, which rides the Oct 30 run. Every screen then agrees he no longer works here.
+  // offboarding.start and its steps run it: he is offboarding, and his access and laptop were closed out at the end of
+  // his last day, through the identity provider as the steps do it. Final pay rides the Oct 30 run, and the COBRA notice
+  // and the benefits end wait for it (offboarding AFTER_FINAL_PAY), so his coverage still runs and the notice will go
+  // to the personal address he left on file. Every screen then agrees he no longer works here.
   const owen = ws.find((w) => w.firstName === "Owen" && w.lastName === "Mercer");
   if (owen?.endDate) {
     const login = `${owen.firstName.toLowerCase()}.${owen.lastName.toLowerCase()}`;
     const caseId = await newId(tx, "ofb_");
     const last = owen.endDate;
     const closeOut = pt(last, 17, 30);
-    await tx.insert(offboardingCases).values({ id: caseId, companyId: CO, workerId: owen.id, kind: "voluntary", lastDay: last, reasonNote: "Resigned to join a customer's team", status: "open", createdAt: pt("2026-10-09", 15) });
-    const enrolled = (await tx.select().from(benefitEnrollments).where(eq(benefitEnrollments.workerId, owen.id))).filter((e) => e.status === "active");
-    const through = new Date(Date.UTC(Number(last.slice(0, 4)), Number(last.slice(5, 7)), 0, 12)).toISOString().slice(0, 10);
+    const opened = pt("2026-10-09", 15);
+    await tx.insert(offboardingCases).values({ id: caseId, companyId: CO, workerId: owen.id, kind: "voluntary", lastDay: last, reasonNote: "Resigned to join a customer's team", status: "open", createdAt: opened });
+    // His accounts as the identity provider holds them (Workspace and chat; GTM has no GitHub), labelled as the steps
+    // label them, and the group memberships the group removal step clears.
+    const accts = (await tx.select().from(itAccounts).where(eq(itAccounts.workerId, owen.id))).sort((a, b) => (a.id < b.id ? -1 : 1));
+    const label = (system: string) => offboarding.accountLabel(`${system} ${accts.find((a) => a.system === system)?.handle ?? login}`);
+    const grouped = accts.filter((a) => (JSON.parse(a.groupsJson) as string[]).length);
+    const memberships = grouped.reduce((n, a) => n + (JSON.parse(a.groupsJson) as string[]).length, 0);
     const steps: [string, string, string][] = [
       ["final_pay", "pending", `Final pay on the ${payroll.shortDay("2026-10-30", 2026)} regular run, through the last day, with unused PTO`],
-      ["directory_suspend", "done", `Suspended Workspace ${login}`], ["sso_deactivate", "done", `Suspended SSO ${login}`],
-      ["group_removal", "done", "Removed group memberships"], ["app_removal", "done", `Removed Chat ${login}`],
-      ["device_lock", "done", "Locked 1 device; a return label went to his home address"], ["cobra_notice", "done", `COBRA notice emailed to ${owen.personalEmail ?? `${login}@mail.example`}`],
-      ["benefits_terminate", "done", `Terminated ${enrolled.length} ${enrolled.length === 1 ? "enrollment" : "enrollments"}, effective through ${payroll.shortDay(through, 2026)}`],
+      ["directory_suspend", "done", `Suspended ${label("google_ws")}`], ["sso_deactivate", "skipped", "No SSO account on file"],
+      ["group_removal", "done", `Removed ${memberships} group memberships across ${grouped.map((a) => label(a.system)).join(", ")}`], ["app_removal", "done", `Removed ${label("chat")}`],
+      ["device_lock", "done", "Locked 1 device remotely"], ["cobra_notice", "pending", "Email the COBRA continuation notice"],
+      ["benefits_terminate", "pending", "End enrollments at the end of the month"],
     ];
-    for (const [kind, status, detail] of steps) await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId, kind, status, detail, doneAt: status === "done" ? closeOut : null });
-    await tx.update(workers).set({ status: "offboarding", updatedAt: closeOut }).where(eq(workers.id, owen.id));
-    await tx.update(itAccounts).set({ status: "suspended" }).where(eq(itAccounts.workerId, owen.id));
-    for (const e of enrolled) await tx.update(benefitEnrollments).set({ status: "terminated", effectiveTo: e.effectiveTo !== null && e.effectiveTo < through ? e.effectiveTo : through }).where(eq(benefitEnrollments.id, e.id));
+    for (const [kind, status, detail] of steps) await tx.insert(offboardingSteps).values({ id: await newId(tx, "ofs_"), caseId, kind, status, detail, doneAt: status === "done" ? closeOut : status === "skipped" ? opened : null });
+    await tx.update(workers).set({ status: "offboarding", personalEmail: `${login}@mail.example`, updatedAt: closeOut }).where(eq(workers.id, owen.id));
+    // Suspended and out of every group, in Weft and in the simulated identity provider alike.
+    for (const a of accts) {
+      await tx.update(itAccounts).set({ status: "suspended", groupsJson: "[]" }).where(eq(itAccounts.id, a.id));
+      if (a.simRef) await tx.update(simIdpAccounts).set({ status: "suspended", groupsJson: "[]" }).where(eq(simIdpAccounts.id, a.simRef));
+    }
     L.action({ ts: pt("2026-10-09", 15), actorKind: "human", actorId: "usr_sam", command: "offboarding.start", args: { worker_id: owen.id, last_day: last }, summary: `Started offboarding for ${name(owen)} (${owen.id}), last day ${last}`, reversible: "no" });
     for (const [kind, status, detail] of steps) {
       if (status !== "done") continue;
@@ -652,6 +781,17 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
   // Hires as actions.
   for (const w of ws.filter((x) => x.type === "employee" && x.startDate >= "2026-01-01")) {
     L.action({ ts: pt(addDays(w.startDate, -21), 10), actorKind: "human", actorId: "usr_sam", command: "people.create_worker", args: { worker_id: w.id }, summary: `Added ${name(w)} (${w.id}) as ${w.title}, starting ${w.startDate}`, reversible: "no" });
+  }
+}
+
+/** offboarding.start opens a step with nothing to act on as skipped, with the reason as its detail: no one at Larkspur
+ * has an SSO account, so every case's SSO step reads that way, from the day its case opened. */
+async function skipSsoSteps(L: Layer): Promise<void> {
+  const sso = new Set((await L.tx.select({ w: itAccounts.workerId }).from(itAccounts).where(eq(itAccounts.system, "sso"))).map((r) => r.w));
+  for (const c of await L.tx.select().from(offboardingCases).where(eq(offboardingCases.companyId, CO))) {
+    if (sso.has(c.workerId)) continue;
+    await L.tx.update(offboardingSteps).set({ status: "skipped", detail: "No SSO account on file", doneAt: c.createdAt })
+      .where(and(eq(offboardingSteps.caseId, c.id), eq(offboardingSteps.kind, "sso_deactivate")));
   }
 }
 
@@ -743,7 +883,7 @@ const MEMORY_DOCS: { path: string; day: string; id: string; type: string; links:
   { path: "workstreams/q4-open-enrollment.md", day: "2026-10-05", id: "ws-q4-open-enrollment", type: "workstream", links: ["entities/people/wrk_0025"], message: "workstream: Q4 open enrollment",
     body: "# Q4 open enrollment\n\nOwner [[entities/people/wrk_0025|Sam Okafor]]. The 2027 window is open; stragglers get a nudge once the carrier rates are final.\n" },
   { path: "workstreams/co-expansion.md", day: "2026-10-20", id: "ws-co-expansion", type: "workstream", links: ["entities/people/wrk_0004", "entities/people/wrk_0001"], message: "workstream: Colorado expansion",
-    body: "# Colorado expansion\n\nFirst Colorado hire starts Nov 2 under [[entities/people/wrk_0004|Imani Ferreira]]. Withholding and unemployment registrations are still to do. Sponsor [[entities/people/wrk_0001|Vic Akisole]].\n" },
+    body: "# Colorado expansion\n\nThe offer to the first Colorado hire, Noor Castellanos, is out and not accepted yet; she would start Nov 2 under [[entities/people/wrk_0004|Imani Ferreira]]. Withholding and unemployment registrations are still to do. Sponsor [[entities/people/wrk_0001|Vic Akisole]].\n" },
   // The guided tour opens the SUI rate notice procedure; this thread links it, so its Backlinks are not empty.
   { path: "workstreams/2026-agency-notices.md", day: "2026-09-25", id: "ws-2026-agency-notices", type: "workstream", links: ["knowledge/procedures/state-sui-rate-notice.md", "entities/agencies/ca_edd-combined.md"], message: "workstream: 2026 agency notices",
     body: "# 2026 agency notices\n\nIn February, New York's unemployment rate notice went through [[knowledge/procedures/state-sui-rate-notice|the state SUI rate notice procedure]]: the rate change waited for Vic's approval. The Texas rate notice confirmed an unchanged rate. The [[entities/agencies/ca_edd-combined|EDD]] statement of benefit charges is still in review.\n" },
@@ -802,8 +942,9 @@ async function knowledgeDocs(db: SeedContext["db"]): Promise<typeof MEMORY_DOCS>
   return out;
 }
 
-async function seedMemory(ctx: SeedContext, tail: { seq: number; hash: string; ts: string; command: string; summary: string }[]): Promise<number> {
-  const mem = ctx.executor.memory as unknown as { root?: () => string | null; write: (w: unknown) => Promise<unknown>; appendTimeline: (b: unknown) => Promise<unknown> };
+async function seedMemory(ctx: SeedContext, tail: FlushedAction[]): Promise<number> {
+  type Doc = { frontmatter: Record<string, unknown>; body: string };
+  const mem = ctx.executor.memory as unknown as { root?: () => string | null; read: (path: string) => Promise<Doc | null>; write: (w: unknown) => Promise<unknown>; appendTimeline: (b: unknown) => Promise<unknown> };
   if (typeof mem.root === "function" && !mem.root()) return 0;
   let commits = 0;
   const docs = [...await knowledgeDocs(ctx.db), ...MEMORY_DOCS].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
@@ -815,10 +956,51 @@ async function seedMemory(ctx: SeedContext, tail: { seq: number; hash: string; t
       commits += 1;
     } catch { /* a memory guard refused the file: skip it rather than fail the seed */ }
   }
-  // The raw timeline bullets for the most recent actions; the last one carries the chain head so git does not lag.
+  // A planted action the log now numbers in time order: its timeline bullet cites the new seq.
+  for (const a of tail.filter((x) => x.planted !== null && x.planted !== x.seq)) {
+    const path = `timeline/raw/${a.ts.slice(0, 10)}.md`;
+    const doc = await mem.read(path).catch(() => null);
+    const from = `(src: action:${a.planted})`;
+    if (!doc || !doc.body.includes(from)) continue;
+    await ctx.clock.set(a.ts, 0);
+    try {
+      await mem.write({ path, frontmatter: doc.frontmatter, body: doc.body.split(from).join(`(src: action:${a.seq})`), message: `timeline: action ${a.planted} is ${a.seq} in time order`,
+        author: { name: "svc_digest", email: "agent@weft.example" } });
+      commits += 1;
+    } catch { /* a memory guard refused the file: skip it rather than fail the seed */ }
+  }
+  commits += await seedPeopleDossiers(ctx, mem);
+  // The raw timeline bullets for the most recent actions; the last one carries the chain head so git does not lag. A
+  // planted action already has its bullet.
   for (const a of tail.slice(-25)) {
+    if (a.planted !== null && a !== tail.at(-1)) continue;
     await mem.appendTimeline({ at: a.ts, command: a.command, text: a.summary, importance: 1, source: `action:${a.seq}`, chainHead: { seq: a.seq, hash: a.hash } });
     commits += 1;
+  }
+  return commits;
+}
+
+/**
+ * The people dossiers (entities/people/<worker>.md) as the final rows read: the memory was initialised from the base
+ * rows, before this layer offboarded Owen Mercer and Jonah Pell and added its leavers and hires. Same facts and shape
+ * as the initial dossiers (executor memory seed-content), with the end date once there is one; unchanged ones stay.
+ */
+async function seedPeopleDossiers(ctx: SeedContext, mem: { read: (path: string) => Promise<{ body: string } | null>; write: (w: unknown) => Promise<unknown> }): Promise<number> {
+  const day = SEED_TIME.slice(0, 10);
+  await ctx.clock.set(SEED_TIME, 0);
+  let commits = 0;
+  for (const w of await ctx.db.select().from(workers).where(eq(workers.companyId, CO)).orderBy(asc(workers.id))) {
+    const fact = (text: string) => `- ${text} (${day}, src: seed)`;
+    const body = [`# ${w.firstName} ${w.lastName}`, "", fact(`Title ${w.title}`), fact(`Status ${w.status}`), fact(`Work state ${w.workState ?? "none"}`), fact(`Start date ${w.startDate}`),
+      ...(w.endDate ? [fact(`End date ${w.endDate}`)] : []), ""].join("\n");
+    const path = `entities/people/${w.id}.md`;
+    const have = await mem.read(path).catch(() => null);
+    if (have && have.body.trim() === body.trim()) continue;
+    try {
+      await mem.write({ path, frontmatter: { id: w.id, type: "person", aliases: [`${w.firstName} ${w.lastName}`], links: [], sources: ["seed"], status: null, updated: day, taintedBy: null },
+        body, message: `dossier: ${w.firstName} ${w.lastName}`, author: { name: "svc_digest", email: "agent@weft.example" } });
+      commits += 1;
+    } catch { /* a memory guard refused the file: skip it rather than fail the seed */ }
   }
   return commits;
 }
@@ -852,12 +1034,15 @@ export async function seedRichProfile(ctx: SeedContext, opts: RichOptions = {}):
     };
     await seedRichMotion(api, ws);
     await seedTurnover({ tx, bump: (t, n) => L.bump(t, n), action: (a) => L.action(a as unknown as PendingAction) });
+    await skipSsoSteps(L);
     await seedImportedPayHistory(tx, (t, n) => L.bump(t, n));
     await terminateLeaverEnrollments(tx);
     await seedReconciliation(api);
     await seedLifeEventHistory(L);
     await seedOpenEnrollmentHistory(L);
     await numberRichEmployees(L);
+    await dateBaseRecords(L);
+    await enableScheduledRoutines(L);
     tail = await L.flushActions();
     if (fixture) {
       for (const [t, n] of Object.entries(await applyShowcaseRows(tx, fixture))) L.bump(`showcase.${t}`, n);

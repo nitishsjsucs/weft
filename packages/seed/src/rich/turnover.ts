@@ -94,7 +94,7 @@ export async function seedTurnover(L: TurnoverApi): Promise<void> {
     const id = await newId(tx, "wrk_");
     const login = `${l.first.toLowerCase()}.${l.last.toLowerCase()}`;
     await tx.insert(workers).values({ id, companyId: CO, employeeNumber: l.empNo, type: "employee", workerType: "us_w2", status: "inactive", firstName: l.first, lastName: l.last,
-      workEmail: `${login}@larkspur.example`, title: l.title, departmentId: l.dept, managerId: null, workplaceId: l.wkp, workState: l.state, timezone: l.tz,
+      personalEmail: `${login}@mail.example`, workEmail: `${login}@larkspur.example`, title: l.title, departmentId: l.dept, managerId: null, workplaceId: l.wkp, workState: l.state, timezone: l.tz,
       startDate: l.start, endDate: l.end, payScheduleId: "ps_us_semimonthly", createdAt: pt(addDays(l.start, -21), 10), updatedAt: pt(l.end, 17) });
     await tx.insert(payRates).values({ id: await newId(tx, "prt_"), workerId: id, kind: l.kind, amountCents: l.rateCents, effectiveFrom: l.start, effectiveTo: l.end });
     await tx.insert(taxProfiles).values({ workerId: id, w4Version: "2020", filingStatus: "single", source: "seed" });

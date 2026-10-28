@@ -9,8 +9,9 @@ import {
   bankAccounts, benefitEnrollments, benefitPlans, devices, documents, expenses, itAccounts, offers, onboardingTasks, payRates, principals, screeningOrders, simEmailMessages, taxProfiles,
   trainingAssignments, trainingCourses, workers, type DbTx,
 } from "@weft/db";
-import { expenses as policy, newId, payroll, sha256Hex } from "@weft/core";
-import { offerDocuments, receiptUpload } from "./motion";
+import { defaultGroups, expenses as policy, newId, payroll, sha256Hex } from "@weft/core";
+import { DEPARTMENTS } from "../company";
+import { idpAccount, offerDocuments, receiptUpload } from "./motion";
 
 const CO = "cmp_larkspur";
 const pt = (date: string, hour: number, minute = 0) => payroll.ptToUtc(date, hour, minute);
@@ -29,7 +30,7 @@ type Hire = {
 };
 
 export const PORTAL_HIRES: readonly Hire[] = [
-  { first: "Odette", last: "Marsh", title: "Customer Success Manager", dept: "dpt_gtm", wkp: "wkp_brooklyn", state: "NY", tz: "America/New_York", base: 10_400_000, start: "2026-11-02", manager: null,
+  { first: "Odette", last: "Marsh", title: "Customer Success Manager", dept: "dpt_gtm", wkp: "wkp_brooklyn", state: "NY", tz: "America/New_York", base: 10_400_000, start: "2026-11-02", manager: "wrk_0024",
     created: pt("2026-10-01", 10), sent: pt("2026-10-01", 11), viewed: pt("2026-10-01", 17), accepted: pt("2026-10-02", 9), expires: "2026-10-08", done: KINDS, screening: "clear" },
   { first: "Tobias", last: "Wren", title: "Mechanical Technician", dept: "dpt_hardware", wkp: "wkp_oakland", state: "CA", tz: "America/Los_Angeles", base: 8_800_000, start: "2026-11-30", manager: "wrk_0004",
     created: pt("2026-10-19", 14), sent: pt("2026-10-19", 15), viewed: pt("2026-10-20", 8), accepted: pt("2026-10-21", 10), expires: "2026-10-26", done: ["sign_offer", "federal_w4"], screening: "pending" },
@@ -111,10 +112,8 @@ export async function seedPortalHires(L: PortalHiresApi): Promise<string[]> {
         L.bump("bank_accounts");
       }
       if (k === "it_accounts") {
-        for (const system of ["google_ws", "chat"] as const) {
-          await tx.insert(itAccounts).values({ id: await newId(tx, "ita_"), workerId, system, handle: login, groupsJson: JSON.stringify(system === "chat" ? ["#new-hires", "#gtm"] : []), status: "active" }).onConflictDoNothing();
-          L.bump("it_accounts");
-        }
+        const slug = DEPARTMENTS.find((d) => d.id === h.dept)?.slug ?? null;
+        for (const system of ["google_ws", "chat"] as const) await idpAccount(L, workerId, system, login, defaultGroups(system, slug), "active", at);
       }
     }
     // Hardware before day one: Odette's laptop has arrived, Tobias's workstation is on order.
