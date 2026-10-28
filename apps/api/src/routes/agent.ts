@@ -9,13 +9,14 @@ import { CHAT_TASK_READ_TOOLS, CHAT_TOOLS, Forbidden, idInMessage, NotFound, Rep
 import { agentRuns, execRuns, filings, notices, offboardingCases, payrollRuns, principals, proposals, routineRuns, routines, runArtifacts, taxAccounts, withWriteLock, workers, type Db } from "@weft/db";
 import { answerForThread, answerSources, assistUntrustedSource, closingShow, codeSpoken, createRunStore, handoffPageLine, resolveAssist, spokenOf, summarize, type ChatContextSource, type WeftAgentRuntime } from "@weft/agent";
 import { auditScopeFor, proposalVisible } from "@weft/core";
-import { approvalCardOf, assistScreenKey, executorInternals, fileRunFiles } from "@weft/executor";
+import { approvalCardOf, assistScreenKey, executorInternals, fileRunFiles, routedApprovers } from "@weft/executor";
 import {
   anchorOn, answerShape, ASK_SOURCES, ASSIST_ANCHORS, ASSIST_COPY, AssistInput, assistKnownRecords, assistPageName, assistRecordIds, assistToolsFor, checkRoute, cleanAssistInput, fillSelectors,
   isShowTier, readsChoice, readsMore, readsShowRequest, readsVoiceDecision, SCREEN_LIMITS, splitRoute,
   type AssistClosing, type AssistHandoffLink, type AssistPlace, type AssistRunAccepted, type AssistTraceExtras, type ShowTier,
 } from "../../../../packages/contracts/src/ext/assist";
 import { RUN_LONG_POLL_MAX_S } from "../../../../packages/contracts/src/ext/cf-agent";
+import { splitByDecider } from "../../../../packages/contracts/src/ext/fx-approvals";
 import type { RunAdmission } from "../../../../packages/contracts/src/ext/cf-platform";
 import { agentBrief, type AgentModeTraceExtras } from "../../../../packages/contracts/src/ext/agent-mode";
 import { turnWork, type ChatTurnTraceExtras } from "../../../../packages/contracts/src/ext/chat-turn";
@@ -85,6 +86,19 @@ export interface ChatContextDeps {
   admitRun?: RunAdmission;
 }
 
+/**
+ * The pack's lines about a domain the person cannot view: the open payroll drafts need payroll view and the open notices
+ * tax view, as their Home and notices.list do, so a person without it is told the line is not shared with their role.
+ * No person behind the run (null grants) keeps every line.
+ */
+const PACK_LINE_DOMAINS: readonly (readonly [prefix: string, domain: string])[] = [["open payroll drafts:", "payroll"], ["open notices:", "tax"]];
+function notSharedLine(grants: Record<string, string> | null) {
+  return (line: string): string => {
+    const gate = PACK_LINE_DOMAINS.find(([prefix]) => line.startsWith(prefix));
+    return gate && grants && (grants[gate[1]] ?? "none") === "none" ? `${gate[0]} not shared with your role` : line;
+  };
+}
+
 export function createChatContextSource(db: Db, deps: ChatContextDeps = {}): ChatContextSource {
   return {
     async chat({ companyId, runId }) {
@@ -99,15 +113,21 @@ export function createChatContextSource(db: Db, deps: ChatContextDeps = {}): Cha
       const open = (await db.select().from(proposals).where(and(eq(proposals.companyId, companyId), eq(proposals.status, "pending"))).orderBy(desc(proposals.createdAt)))
         .filter((p) => proposalVisible(viewerScope, p));
       const openNotices = await db.select({ id: notices.id, kind: notices.kind, respondBy: notices.respondBy }).from(notices).where(and(eq(notices.companyId, companyId), inArray(notices.status, ["new", "in_review", "proposed"])));
-      // The approvals waiting on this person: their Inbox's Pending tab, which proposals.list also gives them (no
-      // suggestions). Counting the suggestions too put 10 here beside a list of 8, and the live model answered "not ten".
-      const approvals = open.filter((p) => p.kind !== "suggestion");
+      // The approvals waiting on this person: the cards of their Inbox's Pending tab (no suggestions; counting those put
+      // 10 here beside a list of 8) that they can decide, an approve grant on the card's domain or the time-off request's
+      // routed approver (canDecideProposal, as Home counts them). The rest of the tab waits on someone else and is
+      // counted apart, so "for you" never counts a card the person cannot approve. With no person, every card counts.
+      const grants = who ? (JSON.parse(who.grantsJson) as Record<string, string>) : null;
+      const cards = open.filter((p) => p.kind !== "suggestion");
+      const routed = await routedApprovers(db, cards);
+      const { mine: approvals, others: waitingOnOthers } = who ? splitByDecider({ id: who.id, grants }, cards, (p) => routed.get(p.id) ?? null) : { mine: cards, others: [] };
       const summary = [
         `active headcount ${active.length} (${[...byState.entries()].sort().map(([k, v]) => `${k} ${v}`).join(", ")})`,
         `open payroll drafts: ${drafts.map((d) => `${d.id} payday ${d.payday} approval deadline ${d.approvalDeadline}`).join("; ") || "none"}`,
         `pending approvals for you: ${approvals.length}`,
+        ...(waitingOnOthers.length ? [`pending approvals waiting on others: ${waitingOnOthers.length}`] : []),
         `open notices: ${openNotices.map((n) => `${n.id} ${n.kind}${n.respondBy ? ` respond by ${n.respondBy}` : ""}`).join("; ") || "none"}`,
-      ].join("\n");
+      ].map(notSharedLine(grants)).join("\n");
       return {
         actingFor: who ? `${who.display} (${who.id}), role ${who.role ?? "none"}` : (run?.onBehalfOf ?? "the person in this chat"),
         grants: who ? (JSON.parse(who.grantsJson) as Record<string, string>) : {},
