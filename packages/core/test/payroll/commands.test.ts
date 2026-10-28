@@ -89,6 +89,18 @@ describe("reads", () => {
     expect(d.runs.every((r) => r.source === "weft")).toBe(true);
     expect(out.summary).toBe("2 pay runs (newest 2 of 4)");
   });
+  it("list_runs marks a run imported from the previous provider, which has no Weft approver", async () => {
+    const [run] = await db.select().from(payrollRuns).where(eq(payrollRuns.id, "pay_2026_09_15"));
+    await db.update(payrollRuns).set({ taxDataVersion: "imported", approvedBy: null, approvedAt: null }).where(eq(payrollRuns.id, run!.id));
+    try {
+      const d = (await exec("payroll.list_runs", {})).data as { imported_note?: string; runs: { run_id: string; source: string; approved_by: string | null }[] };
+      expect(d.runs.find((r) => r.run_id === run!.id)).toMatchObject({ source: "imported", approved_by: null });
+      expect(d.imported_note).toBe("1 imported runs were paid and approved on the previous provider before Weft; Weft has no approver for them");
+      expect(((await exec("payroll.get_run", { run_id: run!.id })).data as { source: string }).source).toBe("imported");
+    } finally {
+      await db.update(payrollRuns).set({ taxDataVersion: run!.taxDataVersion, approvedBy: run!.approvedBy, approvedAt: run!.approvedAt }).where(eq(payrollRuns.id, run!.id));
+    }
+  });
   it("get_paycheck reads one paycheck's lines, the company's benefit share and the worker's YTD through that payday", async () => {
     const run = "pay_2026_10_15";
     const [pc] = await db.select().from(paychecks).where(eq(paychecks.payrollRunId, run)).limit(1);
