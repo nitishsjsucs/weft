@@ -8,6 +8,18 @@ export const approxTokens = (s: string) => Math.ceil(s.length / 4);
 export interface RunLimits { steps: number; toolCallsPerStep: number; usd: number; minutes: number }
 export interface OpenLoop { id: string; title: string; owner: string; due: string | null }
 
+/** The company's clock (Pacific time, where payroll deadlines are set). */
+const COMPANY_TIME = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+
+/**
+ * The pack's now line: the instant in UTC and the same instant on the company's clock, so a question asked on a Friday
+ * evening in California is not read as Saturday from the UTC date.
+ */
+export function nowLine(now: string): string {
+  const d = new Date(now);
+  return Number.isNaN(d.getTime()) ? `now: ${now}` : `now: ${now} (${COMPANY_TIME.format(d)} PT, company time)`;
+}
+
 function limitsLine(l: RunLimits): string {
   return `limits: ${l.steps} model steps, ${l.toolCallsPerStep} tool calls per step, $${l.usd.toFixed(2)} per run, ${l.minutes} minutes`;
 }
@@ -29,7 +41,7 @@ export const ROUTINE_BUDGET_TOKENS = 1500;
 
 export function routinePack(p: RoutinePackInput): string {
   const head = [
-    `now: ${p.now}`,
+    nowLine(p.now),
     `acting_for: ${p.actingFor}`,
     limitsLine(p.limits),
     `routine: ${p.routine.id} (${escapeTagText(p.routine.name)})`,
@@ -62,7 +74,7 @@ export const CHAT_BUDGET_TOKENS = 4000;
 export function chatPack(p: ChatPackInput): string {
   const grants = Object.keys(p.grants).sort().map((k) => `${k}=${p.grants[k]}`).join(", ") || "none";
   const fixed = [
-    `now: ${p.now}`,
+    nowLine(p.now),
     `acting_for: ${p.actingFor}`,
     `grants: ${grants}`,
     p.pageContext ? `page: ${escapeTagText(p.pageContext)}` : null,
@@ -84,7 +96,7 @@ export interface DraftPackInput { nonce: string; now: string; actingFor: string;
 export function routineDraftPack(p: DraftPackInput): string {
   return [
     `<context n="${p.nonce}">`,
-    `now: ${p.now}`,
+    nowLine(p.now),
     `acting_for: ${p.actingFor}`,
     `channels: ${[...p.channels].sort().join(", ")}`,
     `tools: ${[...p.tools].sort().join(", ")}`,

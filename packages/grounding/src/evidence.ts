@@ -90,7 +90,7 @@ export function runEvidence(steps: Iterable<EvidenceStep>, o: RunEvidenceOptions
   // searched for there); any other pack has one escaped request block.
   const stored = (pack?.result as { request?: unknown } | undefined)?.request;
   const request = !trusted ? null : typeof stored === "string" ? stored : pack ? unescapeTagText(/<request>([\s\S]*?)<\/request>/.exec(text)?.[1] ?? "") : o.request ?? null;
-  const now = /^now: (\S+)$/m.exec(text)?.[1] ?? o.now ?? null;
+  const now = /^now: (\S+)(?: \(.*\))?$/m.exec(text)?.[1] ?? o.now ?? null;
 
   const results: unknown[] = [];
   const echoes = new Set<string>();

@@ -10,7 +10,7 @@ import {
   ASSIST_INTENTS, intentDef, screenTable, SCREEN_LIMITS, type AssistInput, type RecordSummary, type ShowTier, type TrailEvent,
 } from "../../../contracts/src/ext/assist";
 import { canonicalJson, escapeTagText } from "../canonical";
-import { approxTokens } from "../context";
+import { approxTokens, nowLine } from "../context";
 
 /** Untrusted text cannot close or forge a harness tag from inside (harness 6.3): every angle bracket is escaped. */
 function untrusted(text: string, nonce: string, source: string): string {
@@ -119,7 +119,7 @@ export function assistPack(p: AssistPackInput): string {
     selected: c.view.selected, intents: s.intents.filter((id) => !!intentDef(id)), show,
   };
   const head = [
-    `now: ${p.now}`,
+    nowLine(p.now),
     `acting_for: ${p.actingFor}`,
     `grants: ${grants}`,
     // One line: a title or tab the client sent can never start a head line of its own ("page:", "acting_for:").

@@ -6,6 +6,7 @@
 // asker's own record through the portal.* tools.
 // Frozen text rules (harness 7.1): no dates, names, ids or numbers that look like dates, so the cached prefix holds.
 import { escapeTagText } from "../canonical";
+import { nowLine } from "../context";
 
 /** The page context the portal route sets; the runtime keys the portal recipe on it. */
 export const PORTAL_PAGE_MARKER = "portal:self_service";
@@ -35,7 +36,7 @@ export interface PortalPackInput { nonce: string; now: string; actingFor: string
 export function portalPack(p: PortalPackInput): string {
   return [
     `<context n="${p.nonce}">`,
-    `now: ${p.now}`,
+    nowLine(p.now),
     `acting_for: ${escapeTagText(p.actingFor)}`,
     `page: employee portal (self-service; own record only)`,
     `<request>${escapeTagText(p.request)}</request>`,
