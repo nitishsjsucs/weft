@@ -26,8 +26,11 @@ const feedOf = (page: Page, runId: string): Locator => panel(page).locator(`[dat
 async function openPanelIfClosed(page: Page): Promise<void> {
   const toggle = page.getByTestId(W3_SHELL_TID.agentToggle);
   await expect(toggle).toBeVisible();
-  if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
-  await expect(page.getByTestId(TID.agentComposer)).toBeVisible();
+  // A click that lands before the page hydrates does nothing, so click until the panel is open.
+  await expect(async () => {
+    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+    await expect(page.getByTestId(TID.agentComposer)).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 30_000 });
 }
 
 type Accepted = { runId: string; threadId: string; lane?: string; show?: string };

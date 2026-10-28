@@ -59,8 +59,11 @@ async function quietSpot(page: Page): Promise<{ x: number; y: number }> {
 async function openPanel(page: Page): Promise<void> {
   const toggle = page.getByTestId(S.agentToggle);
   await expect(toggle).toBeVisible();
-  if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
-  await expect(page.getByTestId(TID.agentComposer)).toBeVisible();
+  // A click that lands before the page hydrates does nothing, so click until the panel is open.
+  await expect(async () => {
+    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+    await expect(page.getByTestId(TID.agentComposer)).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 30_000 });
 }
 
 /** Holds every trace read until `release()`, so the turn stays working in the browser (the run itself is not held). */
@@ -278,7 +281,7 @@ for (const size of SIZES) {
         const n = await buttons.count();
         expect(n).toBeGreaterThan(0);
         expect(n).toBeLessThanOrEqual(4);
-        await expect(row.getByRole("button", { name: "Show me the Sep 15 pay run" })).toBeVisible();
+        await expect(row.getByRole("button", { name: "Show me the Sep 30 pay run" }), "the last three runs, newest kept: Sep 30, Oct 15 and the Oct 30 draft").toBeVisible();
         for (const b of await buttons.all()) expect(await b.getAttribute("class"), "outline, never filled").not.toMatch(/\bbg-(?:blue|accent|primary)-9\b/);
         await onScreen(page, row);
         const copy = turn.getByTestId(CT.copy);

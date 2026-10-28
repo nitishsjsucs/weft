@@ -53,7 +53,10 @@ test("GP26: the Agent page lists, reads, titles, archives and threads conversati
   const seeded = page1.data.filter((r) => r.askedFrom === "agent");
   expect(seeded.length, "Vic has recorded chat runs on the rich world").toBeGreaterThan(0);
   expect(seeded.every((r) => r.threadId !== null && r.question), "every recorded run is a turn of a thread, with its question").toBe(true);
-  expect(seeded.every((r) => r.thread === null), "a seeded world stores no title").toBe(true);
+  expect(seeded.every((r) => !!r.thread?.title), "every recorded conversation carries the title the model gave it when it was recorded").toBe(true);
+  const seededTitle = (question: string) => seeded.find((r) => r.question === question)!.thread!.title!;
+  const costTitle = seededTitle("Show payroll cost by month for 2026");
+  const flaggedTitle = seededTitle("Which paychecks are flagged in the Oct 30 payroll draft?");
   const flagged = seeded.find((r) => r.question === "Which paychecks are flagged in the Oct 30 payroll draft?")!;
   expect(flagged, "the flagged-paychecks conversation").toBeTruthy();
   const flaggedTurns = seeded.filter((r) => r.threadId === flagged.threadId).length;
@@ -89,7 +92,7 @@ test("GP26: the Agent page lists, reads, titles, archives and threads conversati
     const needs = list.getByTestId(L.needsYou);
     await expect(needs.getByTestId(L.needsYouCount)).toHaveText(String(waitingThreads.size + waitingRuns));
     await expect(list.getByTestId(L.group).first()).toBeVisible();
-    await expect(items.filter({ hasText: "Show payroll cost by month for 2026" })).toHaveAttribute("title", /2 turns/);
+    await expect(items.filter({ hasText: costTitle })).toHaveAttribute("title", /2 turns/);
     await list.getByTestId(L.search).fill("flagged paychecks");
     await expect(list.getByTestId(L.group).getByTestId(T.thread)).toHaveCount(1);
     await list.getByTestId(L.search).fill("");
@@ -114,15 +117,15 @@ test("GP26: the Agent page lists, reads, titles, archives and threads conversati
   });
 
   await test.step("a recorded conversation opens with every turn and no model or cost badge", async () => {
-    await page.getByTestId(T.thread).filter({ hasText: "Which paychecks are flagged" }).first().click();
+    await page.getByTestId(T.thread).filter({ hasText: flaggedTitle }).first().click();
     await expect(page).toHaveURL(new RegExp(`\\?thread=${flagged.threadId}$`));
     await expect(page.getByTestId(T.turn)).toHaveCount(flaggedTurns);
     const lena = page.getByTestId(T.turn).filter({ has: page.getByTestId(T.question).filter({ hasText: "Why is Lena Brooks flagged?" }) });
     await expect(lena.getByTestId(TID.agentAnswer)).toContainText("18.0%");
     await expect(page.getByTestId(T.model)).toHaveCount(0);
     await expect(page.getByTestId(T.cost)).toHaveCount(0);
-    await expect(page.getByTestId(T.title)).toHaveText("Which paychecks are flagged in the Oct 30 payroll draft?");
-    await expect(crumb(page)).toContainText("Which paychecks are flagged");
+    await expect(page.getByTestId(T.title)).toHaveText(flaggedTitle);
+    await expect(crumb(page)).toContainText(flaggedTitle);
     await expect(page.getByTestId(T.composerNote)).toHaveAttribute("aria-label", /A follow-up sees the last five turns/);
     await expect(page.getByTestId(T.composer)).toHaveAttribute("placeholder", "Ask a follow-up...");
   });
@@ -215,14 +218,14 @@ test("GP26: the Agent page lists, reads, titles, archives and threads conversati
   });
 
   await test.step("Show me opens its page in the same tab, and Back returns to the conversation", async () => {
-    await page.getByTestId(T.thread).filter({ hasText: "Show payroll cost by month for 2026" }).click();
+    await page.getByTestId(T.thread).filter({ hasText: costTitle }).click();
     await expect(page.getByTestId(T.turn)).toHaveCount(2);
-    const show = page.getByRole("button", { name: "Show me the Jan 15 pay run" }).first();
+    const show = page.getByRole("button", { name: "Show me the Oct 15 pay run" }).first();
     await show.click();
-    await expect(page).toHaveURL(/\/app\/payroll\/pay_2026_01_15$/);
+    await expect(page).toHaveURL(/\/app\/payroll\/pay_2026_10_15$/);
     await page.goBack();
     await expect(page).toHaveURL(/\/app\/agent\?thread=thr_/);
-    await expect(page.getByTestId(T.title)).toHaveText("Show payroll cost by month for 2026");
+    await expect(page.getByTestId(T.title)).toHaveText(costTitle);
   });
 
   await test.step("the panel's expand opens the page with Back; Open in panel goes back with the panel open", async () => {
@@ -258,8 +261,11 @@ test("GP26: the Agent page lists, reads, titles, archives and threads conversati
     await page.getByTestId(L.back).click();
     await expect(page).toHaveURL(/\/app\/payroll$/);
     const toggle = page.getByTestId(W3_SHELL_TID.agentToggle);
-    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
-    await expect(page.getByTestId(TID.agentComposer)).toBeVisible();
+    // A click that lands before the page hydrates does nothing, so click until the panel is open.
+    await expect(async () => {
+      if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+      await expect(page.getByTestId(TID.agentComposer)).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
     await expect(page.getByTestId(CONVERSATION_TID.title).filter({ hasText: "Cost by month and the NY raise" })).toHaveCount(0);
     await expect(page.getByTestId(TID.agentComposer)).toHaveAttribute("placeholder", "Ask the agent...");
     const question = "Show payroll cost by month, after the archive";
@@ -287,8 +293,11 @@ test("GP26: the Agent page lists, reads, titles, archives and threads conversati
     expect((await put(true)).ok()).toBe(true);
     await page.reload();
     await expect(toggle).toBeVisible();
-    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
-    await expect(page.getByTestId(TID.agentComposer)).toBeVisible();
+    // A click that lands before the page hydrates does nothing, so click until the panel is open.
+    await expect(async () => {
+      if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+      await expect(page.getByTestId(TID.agentComposer)).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
     await expect(page.getByTestId(TID.agentComposer)).toHaveAttribute("placeholder", "Ask the agent...");
     await expect(page.getByTestId(CONVERSATION_TID.title).filter({ hasText: "Cost by month and the NY raise" })).toHaveCount(0);
     expect((await put(false)).ok()).toBe(true);
@@ -333,11 +342,11 @@ test("GP26: the Agent page lists, reads, titles, archives and threads conversati
     await expect(page.getByTestId(T.list)).toBeVisible();
     await expect(page.getByTestId(T.start)).toBeHidden();
     await fitsWidth(page, T.list);
-    await page.getByTestId(T.thread).filter({ hasText: "Show payroll cost by month for 2026" }).click();
+    await page.getByTestId(T.thread).filter({ hasText: costTitle }).click();
     await expect(page).toHaveURL(/\?thread=thr_[0-9a-f]{20}$/);
     await expect(page.getByTestId(T.list)).toBeHidden();
     await expect(page.getByTestId(T.turn)).toHaveCount(2);
-    await expect(page.getByTestId(T.title)).toHaveText("Show payroll cost by month for 2026");
+    await expect(page.getByTestId(T.title)).toHaveText(costTitle);
     await fitsWidth(page, T.page);
     await fitsWidth(page, T.composer);
     const composer = await page.getByTestId(T.composer).boundingBox();
