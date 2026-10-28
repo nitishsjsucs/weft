@@ -7,6 +7,7 @@ import type { WeftCommand } from "../shared/deps";
 import { canonicalJson } from "../shared/canonical-json";
 import { sha256Hex } from "../shared/hash";
 import { DomainRefusal, readCommand, responseFormatField, writeCommand } from "../demo/define";
+import { lookups } from "../people/queries";
 import { listFxRates, listPayouts, PAYOUT_CREDENTIAL_REF, planPayouts, toPayoutDto } from "../contractors/index";
 
 const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "date is YYYY-MM-DD");
@@ -17,20 +18,32 @@ type ListInput = z.infer<typeof ListInput>;
 const listPayoutsCmd = readCommand({
   name: "contractors.list_payouts", domain: "payroll",
   summary: "List contractor payouts with currency, fixed FX rate, USD cents and rail status.",
-  description: "List global contractor payouts, optionally for one scheduled month (YYYY-MM): contractor, amount in the contractor's currency (minor units), the fixed FX rate, USD cents with display, scheduled date and rail status (pending, sent, delivered, returned). total_usd sums the listed payouts (null when none). A payout exists only once scheduled and approved.",
+  description: "List contractor payouts, optionally for one scheduled month (YYYY-MM): contractor, amount in their currency (minor units), fixed FX rate, USD cents, scheduled date, status (scheduled, paid, failed) and rail status. total_usd sums all but returned ones (failed on the rail, paid nothing), totaled apart; in_flight is not yet delivered. A payout exists only once scheduled and approved.",
   input: ListInput,
   async run(i: ListInput, ctx, deps) {
     const rows = (await listPayouts(deps.tx, ctx.companyId, { workerId: i.worker_id, status: i.rail_status })).filter((r) => !i.month || r.scheduledFor.startsWith(`${i.month}-`));
-    const payouts = rows.map(toPayoutDto).map((p) => ({ ...p, usd_display: formatCents(p.usdCents) }));
-    const total = payouts.reduce((a, p) => a + p.usdCents, 0);
+    const L = await lookups(deps.tx, ctx.companyId);
+    const payouts = rows.map((r) => ({ ...toPayoutDto(r), worker: L.person(r.workerId), status: r.status, usd_display: formatCents(r.usdCents) }));
+    // A returned payout (failed on the rail, reissued as a new payout) paid nothing: it is totaled apart, so the total
+    // is what was paid or is on its way, and over delivered payouts it matches what Reports count.
+    const returned = rows.filter((r) => r.status === "failed" || r.railStatus === "returned");
+    const counted = rows.filter((r) => !returned.includes(r));
+    const inFlight = counted.filter((r) => r.status !== "paid");
+    const sum = (xs: typeof rows) => xs.reduce((a, p) => a + p.usdCents, 0);
+    const total = sum(counted);
     const [{ c: onFile } = { c: 0 }] = await deps.tx.select({ c: count() }).from(workers).where(and(eq(workers.companyId, ctx.companyId), eq(workers.type, "contractor")));
     // What an empty list covers (round 1 R5, R6): no row means nothing was scheduled, not that nothing is owed by contract.
     const scope = [i.month ? `scheduled in ${i.month}` : "", i.rail_status ? `with rail status ${i.rail_status}` : "", i.worker_id ? `for ${i.worker_id}` : ""].filter(Boolean).join(" ");
+    const back = returned.length ? `; ${returned.length} returned (${formatCents(sum(returned))}, not paid and not in the total)` : "";
     // An empty list is not a zero balance: with no payout rows there is no total, and the summary says what is missing.
     const summary = payouts.length === 0
       ? `No contractor payouts${scope ? ` ${scope}` : ""}; ${onFile} contractors on file. This list holds scheduled and sent payouts only, so it does not show what contract rates accrue before a payout is scheduled and approved`
-      : `Listed ${payouts.length} payouts${scope ? ` ${scope}` : ""}, total ${formatCents(total)}`;
-    const totals = payouts.length ? { total_usd_cents: total, total_usd_display: formatCents(total) } : { total_usd_cents: null, total_usd_display: null };
+      : `Listed ${payouts.length} payouts${scope ? ` ${scope}` : ""}, total ${formatCents(total)}${back}`;
+    const totals = payouts.length ? {
+      total_usd_cents: total, total_usd_display: formatCents(total),
+      ...(inFlight.length ? { in_flight_count: inFlight.length, in_flight_usd_cents: sum(inFlight), in_flight_usd_display: formatCents(sum(inFlight)) } : {}),
+      ...(returned.length ? { returned_count: returned.length, returned_usd_cents: sum(returned), returned_usd_display: formatCents(sum(returned)), returned_note: "Returned payouts failed on the rail and paid nothing; total_usd leaves them out" } : {}),
+    } : { total_usd_cents: null, total_usd_display: null };
     return { data: { count: payouts.length, payouts, ...totals, month: i.month ?? null, contractors_on_file: onFile }, summary };
   },
 });

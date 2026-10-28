@@ -257,14 +257,17 @@ type CalendarInput = z.infer<typeof CalendarInput>;
 const teamCalendar = readCommand({
   name: "time_off.team_calendar", domain: "people",
   summary: "A department's day-by-day time-off calendar: who is out, holidays and coverage percent.",
-  description: "For department_id between from and to (at most 93 days): per day, who is out (approved and pending requests), the company holiday if any, the share of the department out and whether it is over the coverage limit (more than the department's max out percent, or fewer than its minimum present).",
+  description: "For department_id between from and to (at most 93 days): per day, who is out (name, request and status, approved or pending), the company holiday if any, the share of the department out and whether it is over the coverage limit (more than the department's max out percent, or fewer than its minimum present).",
   input: CalendarInput,
   async run(i: CalendarInput, ctx, deps) {
     const d = (await deps.tx.select().from(departments).where(and(eq(departments.id, i.department_id), eq(departments.companyId, ctx.companyId))).limit(1))[0];
     if (!d) throw notFound("department", i.department_id);
     if (i.to < i.from) throw new DomainRefusal("DOMAIN_BAD_RANGE", "to is before from", "Pass from on or before to", { department_id: i.department_id, from: i.from, to: i.from });
     const cov = await teamCoverage(deps.tx, ctx.companyId, d.id, i.from, i.to);
-    const days = cov.days.map((x) => ({ date: x.date, out: x.out, holiday: x.holiday, outPct: x.outPct, overLimit: x.overLimit, headcount: x.headcount }));
+    // Who is out by name, as people.get and the other lists print a person ("Ruth Okoro (wrk_0010)").
+    const ids = [...new Set(cov.days.flatMap((x) => x.out.map((o) => o.workerId)))];
+    const names = new Map((ids.length ? await deps.tx.select().from(workers).where(inArray(workers.id, ids)) : []).map((w) => [w.id, workerRef(w)]));
+    const days = cov.days.map((x) => ({ date: x.date, out: x.out.map((o) => ({ ...o, worker: names.get(o.workerId) ?? o.workerId })), holiday: x.holiday, outPct: x.outPct, overLimit: x.overLimit, headcount: x.headcount }));
     const over = days.filter((x) => x.overLimit).map((x) => x.date);
     return {
       data: { departmentId: d.id, departmentName: d.name, from: i.from, to: i.to, headcount: cov.headcount, maxOutPct: d.coverageMaxOutPct, minPresent: d.coverageMinPresent, days },
