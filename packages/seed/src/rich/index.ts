@@ -55,6 +55,31 @@ interface PendingAction {
   reversible?: "yes" | "no" | "na"; reverse?: unknown; reverses?: string; key?: string;
 }
 
+/** One row of the action log as the layer wrote it; `planted` is the seq a row already on the log had before. */
+export interface FlushedAction { seq: number; hash: string; ts: string; command: string; summary: string; planted: number | null }
+
+/** The columns that hold the seq of the action that wrote their row. */
+const SEQ_COLUMNS: readonly [string, string][] = [
+  ["pay_rates", "created_action_seq"], ["employer_tax_rates", "created_action_seq"], ["employer_tax_rates", "superseded_action_seq"], ["payroll_runs", "submitted_action_seq"],
+  ["proposals", "executed_action_seq"], ["signatures", "action_seq"], ["onboarding_submissions", "action_seq"], ["offboarding_steps", "action_seq"], ["expenses", "action_seq"],
+  ["time_off_ledger", "action_seq"], ["time_off_requests", "action_seq"], ["screening_orders", "action_seq"],
+];
+
+/** Moves every reference to a planted action's seq to its new seq (one statement per column, so no two moves collide),
+ * and the seq a paycheck flag cites as the evidence for a pay rate change. */
+async function movePlantedSeqs(tx: DbTx, moved: Map<number, number>): Promise<void> {
+  const changes = [...moved].filter(([from, to]) => from !== to);
+  if (!changes.length) return;
+  const cases = changes.map(([from, to]) => `WHEN ${Number(from)} THEN ${Number(to)}`).join(" ");
+  const list = changes.map(([from]) => Number(from)).join(", ");
+  for (const [table, column] of SEQ_COLUMNS) await tx.run(sql.raw(`UPDATE "${table}" SET "${column}" = CASE "${column}" ${cases} END WHERE "${column}" IN (${list})`));
+  for (const p of await tx.select({ id: paychecks.id, flags: paychecks.flagsJson }).from(paychecks)) {
+    if (!p.flags.includes("\"created_action_seq\":")) continue;
+    const flags = p.flags.replace(/"created_action_seq":(\d+)/g, (m, n: string) => (moved.has(Number(n)) ? `"created_action_seq":${moved.get(Number(n))}` : m));
+    if (flags !== p.flags) await tx.update(paychecks).set({ flagsJson: flags }).where(eq(paychecks.id, p.id));
+  }
+}
+
 class Layer {
   readonly counts: RichSummary = {};
   readonly pending: PendingAction[] = [];
@@ -124,24 +149,53 @@ class Layer {
 
   action(a: PendingAction) { this.pending.push(a); }
 
-  /** Appends every pending action in time order after the current chain head, then links executed proposals. */
-  async flushActions(): Promise<{ seq: number; hash: string; ts: string; command: string; summary: string }[]> {
+  /**
+   * Writes the action log in time order: the rows already on it (the base world's) and every pending action, sorted by
+   * timestamp with a planted row first on a tie, numbered from #1 and hash-chained again, so the log reads forward in
+   * time and still verifies. A planted row keeps its action and result ids and its contents, and every reference to its
+   * seq (the columns that record the action that wrote a row, and a paycheck flag's evidence) moves with it. Then links
+   * executed proposals. Returns the rows in order; `planted` marks the ones that were on the log before.
+   */
+  async flushActions(): Promise<FlushedAction[]> {
     const { tx } = this;
-    const [head] = await tx.select({ seq: actions.seq, hash: actions.hash }).from(actions).orderBy(asc(actions.seq));
-    const all = await tx.select({ seq: actions.seq, hash: actions.hash }).from(actions).orderBy(asc(actions.seq));
-    let seq = all.at(-1)?.seq ?? 0;
-    let prev = all.at(-1)?.hash ?? head?.hash ?? GENESIS;
+    const planted = await tx.select().from(actions).orderBy(asc(actions.seq));
+    const order = [...planted.map((r) => ({ ts: r.ts, planted: r, pending: null })), ...this.pending.map((a) => ({ ts: a.ts, planted: null, pending: a }))]
+      .sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.planted && !b.planted ? -1 : !a.planted && b.planted ? 1 : 0));
+    // Where each planted row lands, moved before anything new can hold a seq.
+    const moved = new Map(order.flatMap((x, i) => (x.planted ? [[x.planted.seq, i + 1] as [number, number]] : [])));
+    await movePlantedSeqs(tx, moved);
+    if (planted.length) {
+      // actions is append-only (migration 0001_triggers). The rows the base world wrote moments ago move into time order
+      // under the trigger dance the snapshot restore uses: drop the delete guard, take them out, put the guard back,
+      // all in this transaction, then write them again below at their new seqs, chained like every other row.
+      const [guard] = await tx.all<{ sql: string }>(sql`SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'actions_no_delete'`);
+      if (guard) await tx.run(sql.raw(`DROP TRIGGER "actions_no_delete"`));
+      await tx.delete(actions);
+      if (guard) await tx.run(sql.raw(guard.sql));
+    }
+    let seq = 0;
+    let prev = GENESIS;
     const byKey = new Map<string, number>();
-    const out: { seq: number; hash: string; ts: string; command: string; summary: string }[] = [];
-    const sorted = [...this.pending].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
-    for (const a of sorted) {
+    const out: FlushedAction[] = [];
+    const hashOf = (r: { ts: string; actorKind: string; actorId: string; command: string; argsHash: string; proposalId: string | null; resultDigest: string | null }) =>
+      sha256Hex(canonicalJson({ seq, prev_hash: prev, ts: r.ts, actor: `${r.actorKind}:${r.actorId}`, command: r.command, args_hash: r.argsHash, proposal_id: r.proposalId, result_digest: r.resultDigest }));
+    for (const x of order) {
       seq += 1;
+      if (x.planted) {
+        const r = x.planted;
+        const hash = hashOf(r);
+        await tx.insert(actions).values({ ...r, seq, prevHash: prev, hash, reversesSeq: r.reversesSeq === null ? null : (moved.get(r.reversesSeq) ?? null) });
+        prev = hash;
+        out.push({ seq, hash, ts: r.ts, command: r.command, summary: r.summary, planted: r.seq });
+        continue;
+      }
+      const a = x.pending!;
       const actionId = await newId(tx, "act_");
       const resultId = await newId(tx, "res_");
       const argsHash = sha256Hex(canonicalJson(a.args));
       const resultDigest = sha256Hex(canonicalJson({ resultId, summary: a.summary }));
       const row = { seq, prevHash: prev, ts: a.ts, actorKind: a.actorKind, actorId: a.actorId, command: a.command, argsHash, proposalId: a.proposalId ?? null, resultDigest };
-      const hash = sha256Hex(canonicalJson({ seq, prev_hash: prev, ts: a.ts, actor: `${a.actorKind}:${a.actorId}`, command: a.command, args_hash: argsHash, proposal_id: row.proposalId, result_digest: resultDigest }));
+      const hash = hashOf(row);
       await tx.insert(actions).values({
         ...row, actionId, hash, onBehalfOf: a.onBehalfOf ?? null, agentRunId: a.agentRunId ?? null, routineRunId: a.routineRunId ?? null, argsJson: JSON.stringify(a.args),
         resultId, summary: a.summary, reversible: a.reversible ?? "no", reverseJson: a.reverse ? JSON.stringify(a.reverse) : null,
@@ -150,9 +204,9 @@ class Layer {
       if (a.key) byKey.set(a.key, seq);
       if (a.proposalId) await tx.update(proposals).set({ executedActionSeq: seq }).where(eq(proposals.id, a.proposalId));
       prev = hash;
-      out.push({ seq, hash, ts: a.ts, command: a.command, summary: a.summary });
+      out.push({ seq, hash, ts: a.ts, command: a.command, summary: a.summary, planted: null });
     }
-    this.bump("actions", out.length);
+    this.bump("actions", out.filter((x) => x.planted === null).length);
     // The approval audit chain, in decision order.
     const [ah] = (await tx.select({ seq: approvalAudit.seq, hash: approvalAudit.hash }).from(approvalAudit).orderBy(asc(approvalAudit.seq))).slice(-1);
     let aseq = ah?.seq ?? 0;
@@ -775,8 +829,9 @@ async function knowledgeDocs(db: SeedContext["db"]): Promise<typeof MEMORY_DOCS>
   return out;
 }
 
-async function seedMemory(ctx: SeedContext, tail: { seq: number; hash: string; ts: string; command: string; summary: string }[]): Promise<number> {
-  const mem = ctx.executor.memory as unknown as { root?: () => string | null; write: (w: unknown) => Promise<unknown>; appendTimeline: (b: unknown) => Promise<unknown> };
+async function seedMemory(ctx: SeedContext, tail: FlushedAction[]): Promise<number> {
+  type Doc = { frontmatter: Record<string, unknown>; body: string };
+  const mem = ctx.executor.memory as unknown as { root?: () => string | null; read: (path: string) => Promise<Doc | null>; write: (w: unknown) => Promise<unknown>; appendTimeline: (b: unknown) => Promise<unknown> };
   if (typeof mem.root === "function" && !mem.root()) return 0;
   let commits = 0;
   const docs = [...await knowledgeDocs(ctx.db), ...MEMORY_DOCS].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
@@ -788,10 +843,49 @@ async function seedMemory(ctx: SeedContext, tail: { seq: number; hash: string; t
       commits += 1;
     } catch { /* a memory guard refused the file: skip it rather than fail the seed */ }
   }
-  // The raw timeline bullets for the most recent actions; the last one carries the chain head so git does not lag.
+  // A planted action the log now numbers in time order: its timeline bullet cites the new seq.
+  for (const a of tail.filter((x) => x.planted !== null && x.planted !== x.seq)) {
+    const path = `timeline/raw/${a.ts.slice(0, 10)}.md`;
+    const doc = await mem.read(path).catch(() => null);
+    const from = `(src: action:${a.planted})`;
+    if (!doc || !doc.body.includes(from)) continue;
+    await ctx.clock.set(a.ts, 0);
+    await mem.write({ path, frontmatter: doc.frontmatter, body: doc.body.split(from).join(`(src: action:${a.seq})`), message: `timeline: action ${a.planted} is ${a.seq} in time order`,
+      author: { name: "svc_digest", email: "agent@weft.example" } });
+    commits += 1;
+  }
+  commits += await seedPeopleDossiers(ctx, mem);
+  // The raw timeline bullets for the most recent actions; the last one carries the chain head so git does not lag. A
+  // planted action already has its bullet.
   for (const a of tail.slice(-25)) {
+    if (a.planted !== null && a !== tail.at(-1)) continue;
     await mem.appendTimeline({ at: a.ts, command: a.command, text: a.summary, importance: 1, source: `action:${a.seq}`, chainHead: { seq: a.seq, hash: a.hash } });
     commits += 1;
+  }
+  return commits;
+}
+
+/**
+ * The people dossiers (entities/people/<worker>.md) as the final rows read: the memory was initialised from the base
+ * rows, before this layer offboarded Owen Mercer and Jonah Pell and added its leavers and hires. Same facts and shape
+ * as the initial dossiers (executor memory seed-content), with the end date once there is one; unchanged ones stay.
+ */
+async function seedPeopleDossiers(ctx: SeedContext, mem: { read: (path: string) => Promise<{ body: string } | null>; write: (w: unknown) => Promise<unknown> }): Promise<number> {
+  const day = SEED_TIME.slice(0, 10);
+  await ctx.clock.set(SEED_TIME, 0);
+  let commits = 0;
+  for (const w of await ctx.db.select().from(workers).where(eq(workers.companyId, CO)).orderBy(asc(workers.id))) {
+    const fact = (text: string) => `- ${text} (${day}, src: seed)`;
+    const body = [`# ${w.firstName} ${w.lastName}`, "", fact(`Title ${w.title}`), fact(`Status ${w.status}`), fact(`Work state ${w.workState ?? "none"}`), fact(`Start date ${w.startDate}`),
+      ...(w.endDate ? [fact(`End date ${w.endDate}`)] : []), ""].join("\n");
+    const path = `entities/people/${w.id}.md`;
+    const have = await mem.read(path).catch(() => null);
+    if (have && have.body.trim() === body.trim()) continue;
+    try {
+      await mem.write({ path, frontmatter: { id: w.id, type: "person", aliases: [`${w.firstName} ${w.lastName}`], links: [], sources: ["seed"], status: null, updated: day, taintedBy: null },
+        body, message: `dossier: ${w.firstName} ${w.lastName}`, author: { name: "svc_digest", email: "agent@weft.example" } });
+      commits += 1;
+    } catch { /* a memory guard refused the file: skip it rather than fail the seed */ }
   }
   return commits;
 }
