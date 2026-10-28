@@ -112,8 +112,11 @@ describe("GP16 routine parity", () => {
     const posts = (await chat("#leadership")).filter((m) => m.text.startsWith("Monthly exec report for October 2026"));
     expect(posts).toHaveLength(1);
     expect(posts[0]!.text).toContain(`${f.headcount} employees at month end`);
-    expect(posts[0]!.text).toContain(`Payroll cost ${f.cost.total_cost_display} across 1 processed run`);
-    expect(posts[0]!.text).toContain(`from September 2026 (${f.previous.total_cost_display})`);
+    expect(posts[0]!.text).toContain(`Payroll cost ${f.cost.total_cost_display} across 1 paid run`);
+    // October is over, but its Oct 30 payroll is still a draft in this world, so the month is not final and is not
+    // compared with September (fix group data-reports: a half-paid month read as a 48% drop).
+    expect(f).toMatchObject({ to_date: false, complete: false, cost_change_pct: null, unprocessed_runs: [{ run_id: "pay_2026_10_30", payday: "2026-10-30", status: "draft" }] });
+    expect(posts[0]!.text).toContain("the 2026-10-30 payroll is not processed yet, so it is not compared with September 2026");
     expect(posts[0]!.text).not.toMatch(/\u2014/);
     const list = await weft.db.select().from(simEmailMessages);
     expect(list.some((m) => m.toAddr === "leadership@larkspur.example" && m.subject === "Exec report for October 2026")).toBe(true);

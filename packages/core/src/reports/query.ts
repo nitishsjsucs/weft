@@ -4,11 +4,14 @@
 import { sql } from "drizzle-orm";
 import { formatCents, Refused, type ChartSpec, type ReportMetric, type ReportResult } from "@weft/contracts";
 import type { DbTx } from "@weft/db";
+import { companyHeadcount, employedOnSql } from "../people/headcount";
 
 export type ReportGroupBy = "month" | "quarter";
 export type ReportRow = Record<string, string | number>;
-export interface ReportQuery { companyId: string; metric: ReportMetric; from: string; to: string; groupBy: ReportGroupBy }
-export interface ReportOutput extends ReportResult { summary: string; groupBy: ReportGroupBy }
+/** today: the company's calendar day; time off after it is scheduled, not taken. Without it, `to` stands in. */
+export interface ReportQuery { companyId: string; metric: ReportMetric; from: string; to: string; groupBy: ReportGroupBy; today?: string }
+/** notCounted (headcount metrics): the contractors and the hires not started on `to`, which the headcount leaves out. */
+export interface ReportOutput extends ReportResult { summary: string; groupBy: ReportGroupBy; notCounted?: { contractors: number; hires_not_started: number } }
 
 /** The grant domain a person needs at view level to read each metric (checked on top of the command's own domain). */
 export const METRIC_DOMAIN: Record<ReportMetric, "payroll" | "people"> = {
@@ -90,11 +93,13 @@ async function payrollCost(tx: DbTx, q: ReportQuery): Promise<{ rows: ReportRow[
     FROM payroll_runs
     WHERE company_id = ${q.companyId} AND status IN ('processing', 'processed') AND payday BETWEEN ${q.from} AND ${q.to}
     GROUP BY m ORDER BY m`);
-  // Contractor payouts on the same cash basis as payday: the month the rail delivered them, not the month booked.
+  // Paid contractor payouts by their pay date (scheduled_for), as runs go by payday, so a payout dated Sep 30 that
+  // the rail delivered on Oct 2 is September's cost. reports.breakdown's contractor_vs_employee_cost_by_month and the
+  // exec figures use the same basis, so every surface puts a payout in the same month.
   const contractors = await tx.all<{ m: string; usd: number }>(sql`
-    SELECT substr(cp.delivered_at, 1, 7) AS m, sum(cp.usd_cents) AS usd
+    SELECT substr(cp.scheduled_for, 1, 7) AS m, sum(cp.usd_cents) AS usd
     FROM contractor_payments cp JOIN workers w ON w.id = cp.worker_id
-    WHERE w.company_id = ${q.companyId} AND cp.status = 'paid' AND cp.delivered_at IS NOT NULL AND substr(cp.delivered_at, 1, 10) BETWEEN ${q.from} AND ${q.to}
+    WHERE w.company_id = ${q.companyId} AND cp.status = 'paid' AND cp.scheduled_for BETWEEN ${q.from} AND ${q.to}
     GROUP BY m ORDER BY m`);
   // The drivers beside the cost (round 1 R4): who was paid and who joined or left in the same period, so a question
   // about a change in cost has its headcount evidence in the same result instead of a second metric call.
@@ -155,8 +160,8 @@ export async function importedHistory(tx: DbTx, q: Pick<ReportQuery, "companyId"
 /** "2026-01" as "Jan 2026". */
 export function monthLabel(key: string): string { return `${MONTHS[Number(key.slice(5, 7)) - 1] ?? key.slice(5, 7)} ${key.slice(0, 4)}`; }
 
-/** Employees counted on a date: started on or before it, not yet past their last day, not a draft record. */
-const onRoll = (d: string) => sql`w.type = 'employee' AND w.status NOT IN ('draft') AND w.start_date <= ${d} AND (w.end_date IS NULL OR w.end_date >= ${d})`;
+/** Employees counted on a date: the one headcount definition (people/headcount.ts), employed on that day. */
+const onRoll = employedOnSql;
 
 async function headcountOn(tx: DbTx, companyId: string, d: string): Promise<number> {
   const [r] = await tx.all<{ c: number }>(sql`SELECT count(*) AS c FROM workers w WHERE w.company_id = ${companyId} AND ${onRoll(d)}`);
@@ -170,7 +175,12 @@ async function headcountBy(tx: DbTx, q: ReportQuery, by: "state" | "department")
   const out: ReportRow[] = rows.map((r) => ({ [by]: r.k ?? (by === "state" ? "None" : "No department"), employees: n(r.c) }));
   const total = out.reduce((a, r) => a + n(r.employees), 0);
   const chart: ChartSpec = { kind: "bar", title: `${METRIC_TITLE[q.metric]} on ${q.to}`, x: { key: by, label: by === "state" ? "Work state" : "Department" }, series: [{ key: "employees", label: "Employees", unit: "count" }] };
-  return { rows: out, chart, summary: `${METRIC_TITLE[q.metric]} on ${q.to}: ${total} employees across ${out.length} ${by === "state" ? "states" : "departments"}` };
+  // The people the headcount leaves out, named beside it so a total that includes them is never read as headcount.
+  const h = await companyHeadcount(tx, q.companyId, q.to);
+  const notCounted = { contractors: h.contractors, hires_not_started: h.hires_not_started };
+  const left = [h.contractors ? `${h.contractors} ${h.contractors === 1 ? "contractor" : "contractors"}` : null,
+    h.hires_not_started ? `${h.hires_not_started} ${h.hires_not_started === 1 ? "hire who starts" : "hires who start"} after ${q.to}` : null].filter(Boolean).join(" and ");
+  return { rows: out, chart, notCounted, summary: `${METRIC_TITLE[q.metric]} on ${q.to}: ${total} employees across ${out.length} ${by === "state" ? "states" : "departments"}${left ? ` (not counted: ${left})` : ""}` };
 }
 
 /** Employee hires (start dates) and departures (end dates) per calendar month in the range. */
@@ -211,20 +221,26 @@ async function hiresDepartures(tx: DbTx, q: ReportQuery, turnover: boolean) {
 }
 
 async function timeOffMinutes(tx: DbTx, q: ReportQuery) {
-  // `use` rows are signed (balances are sums), so the minutes taken are their absolute values.
-  const used = await tx.all<{ m: string; minutes: number; people: number }>(sql`
-    SELECT substr(l.effective_date, 1, 7) AS m, sum(abs(l.minutes)) AS minutes, count(DISTINCT l.worker_id) AS people
+  // `use` rows are signed (balances are sums), so the minutes taken are their absolute values. Approval writes the use
+  // rows of every day of a request, so a day after today is approved time off still ahead: scheduled, not taken.
+  const today = q.today ?? q.to;
+  const used = await tx.all<{ m: string; taken: number; scheduled: number }>(sql`
+    SELECT substr(l.effective_date, 1, 7) AS m,
+      sum(CASE WHEN l.effective_date <= ${today} THEN abs(l.minutes) ELSE 0 END) AS taken,
+      sum(CASE WHEN l.effective_date > ${today} THEN abs(l.minutes) ELSE 0 END) AS scheduled
     FROM time_off_ledger l JOIN workers w ON w.id = l.worker_id
     WHERE w.company_id = ${q.companyId} AND l.kind = 'use' AND l.effective_date BETWEEN ${q.from} AND ${q.to} GROUP BY m`);
   const U = byMonth(used, "m");
-  let total = 0;
+  let total = 0, ahead = 0;
   const rows: ReportRow[] = periodsOf(q.from, q.to, q.groupBy).map((p) => {
-    const minutes = p.months.reduce((a, m) => a + n(U.get(m)?.minutes), 0);
-    total += minutes;
-    return { period: p.key, period_label: p.label, period_start: p.start, period_end: p.end, minutes_used: minutes, hours_display: hours(minutes) };
+    const minutes = p.months.reduce((a, m) => a + n(U.get(m)?.taken), 0);
+    const scheduled = p.months.reduce((a, m) => a + n(U.get(m)?.scheduled), 0);
+    total += minutes; ahead += scheduled;
+    return { period: p.key, period_label: p.label, period_start: p.start, period_end: p.end, minutes_used: minutes, hours_display: hours(minutes), minutes_scheduled: scheduled, scheduled_hours_display: hours(scheduled) };
   });
-  const chart = seriesChart(q.metric, "bar", q.groupBy, [{ key: "minutes_used", label: "Time off taken", unit: "minutes" }]);
-  return { rows, chart, summary: `Time off taken by ${q.groupBy}, ${q.from} to ${q.to}: ${total} minutes (${hours(total)})` };
+  const chart = seriesChart(q.metric, "stacked_bar", q.groupBy, [{ key: "minutes_used", label: "Time off taken", unit: "minutes" }, { key: "minutes_scheduled", label: "Approved, not taken yet", unit: "minutes" }]);
+  const later = ahead ? `; ${ahead} minutes (${hours(ahead)}) more approved after ${today}, not taken yet` : "";
+  return { rows, chart, summary: `Time off taken by ${q.groupBy}, ${q.from} to ${q.to}: ${total} minutes (${hours(total)})${today < q.to ? ` through ${today}` : ""}${later}` };
 }
 
 async function expensesByCategory(tx: DbTx, q: ReportQuery) {
@@ -247,7 +263,7 @@ async function expensesByCategory(tx: DbTx, q: ReportQuery) {
   return { rows: out, chart, summary: `Expenses by category, ${q.from} to ${q.to}: ${formatCents(approved)} approved across ${out.length} categories` };
 }
 
-/** Runs one report. Pure over the transaction: same rows in, same result out. */
+/** Runs one report. Pure over the transaction and q.today: same rows in, same result out. */
 export async function runReport(tx: DbTx, q: ReportQuery): Promise<ReportOutput> {
   validateRange(q.from, q.to);
   const r = q.metric === "payroll_cost_by_month" ? await payrollCost(tx, q)
@@ -258,5 +274,5 @@ export async function runReport(tx: DbTx, q: ReportQuery): Promise<ReportOutput>
     : q.metric === "time_off_minutes_by_month" ? await timeOffMinutes(tx, q)
     : await expensesByCategory(tx, q);
   const from = "from" in r && typeof r.from === "string" ? r.from : q.from;
-  return { metric: q.metric, from, to: q.to, groupBy: q.groupBy, rows: r.rows, chart: r.chart, artifactRef: null, summary: r.summary };
+  return { metric: q.metric, from, to: q.to, groupBy: q.groupBy, rows: r.rows, chart: r.chart, artifactRef: null, summary: r.summary, ...("notCounted" in r && r.notCounted ? { notCounted: r.notCounted as NonNullable<ReportOutput["notCounted"]> } : {}) };
 }

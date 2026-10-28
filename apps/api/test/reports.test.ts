@@ -100,22 +100,27 @@ describe("reports.query against the seed", () => {
     expect(body.chart.kind).toBe("line");
   });
 
-  it("time_off_minutes_by_month sums use rows only", async () => {
+  it("time_off_minutes_by_month sums use rows only, and approved days after today are scheduled, not taken", async () => {
     // The w3_timeoff seed already holds use rows; the check is on what these inserts add.
-    const base = new Map((await report("time_off_minutes_by_month", "?from=2026-09-01&to=2026-10-31")).body.rows.map((r) => [r.period, Number(r.minutes_used)]));
+    const before = (await report("time_off_minutes_by_month", "?from=2026-09-01&to=2026-10-31")).body.rows;
+    const base = new Map(before.map((r) => [r.period, Number(r.minutes_used)]));
+    const baseScheduled = new Map(before.map((r) => [r.period, Number(r.minutes_scheduled)]));
     await weft.db.run(sql`INSERT INTO time_off_ledger (id, assignment_id, worker_id, policy_id, kind, minutes, effective_date, created_at) VALUES
       ('tol_r001', 'tasn_r1', 'wrk_0001', 'top_r1', 'use', -480, '2026-09-14', '2026-09-14T00:00:00.000Z'),
       ('tol_r002', 'tasn_r1', 'wrk_0001', 'top_r1', 'use', -240, '2026-09-15', '2026-09-15T00:00:00.000Z'),
       ('tol_r003', 'tasn_r2', 'wrk_0002', 'top_r1', 'use', -480, '2026-10-02', '2026-10-02T00:00:00.000Z'),
       ('tol_r004', 'tasn_r2', 'wrk_0002', 'top_r1', 'accrual', 400, '2026-10-15', '2026-10-15T00:00:00.000Z'),
-      ('tol_r005', 'tasn_r2', 'wrk_0002', 'top_r1', 'hold', -480, '2026-10-20', '2026-10-20T00:00:00.000Z')`);
+      ('tol_r005', 'tasn_r2', 'wrk_0002', 'top_r1', 'hold', -480, '2026-10-20', '2026-10-20T00:00:00.000Z'),
+      ('tol_r006', 'tasn_r2', 'wrk_0002', 'top_r1', 'use', -480, '2026-10-29', '2026-10-26T00:00:00.000Z')`);
     const { body } = await report("time_off_minutes_by_month", "?from=2026-09-01&to=2026-10-31");
     expect(body.rows.map((r) => r.period)).toEqual(["2026-09", "2026-10"]);
     expect(body.rows.map((r) => Number(r.minutes_used) - (base.get(String(r.period)) ?? 0))).toEqual([720, 480]);
+    // Oct 29 is after the seed day (Oct 26): approved, still ahead, so it is scheduled and not counted as taken.
+    expect(body.rows.map((r) => Number(r.minutes_scheduled) - (baseScheduled.get(String(r.period)) ?? 0))).toEqual([0, 480]);
     if (base.size === 0 || [...base.values()].every((v) => v === 0)) {
       expect(body.rows.map((r) => r.hours_display)).toEqual(["12 h", "8 h"]);
     }
-    expect(body.chart.series).toEqual([{ key: "minutes_used", label: "Time off taken", unit: "minutes" }]);
+    expect(body.chart.series).toEqual([{ key: "minutes_used", label: "Time off taken", unit: "minutes" }, { key: "minutes_scheduled", label: "Approved, not taken yet", unit: "minutes" }]);
   });
 
   it("expenses_by_category splits approved from awaiting review and leaves declined out", async () => {

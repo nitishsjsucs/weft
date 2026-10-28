@@ -20,6 +20,7 @@ import { canonicalJson } from "../shared/canonical-json";
 import { sha256Hex } from "../shared/hash";
 import type { WeftCommand } from "../shared/deps";
 import { DomainRefusal, ptDateOf, readCommand, riskOf, writeCommand } from "../demo/define";
+import { employedOnSql } from "../people/headcount";
 import { defaultRange, METRIC_DOMAIN, METRIC_TITLE, periodsOf, runReport, SNAPSHOT_METRICS, validateRange, type ReportGroupBy, type ReportRow } from "../reports/query";
 
 // ------------------------------------------------------------------------------------------------ the catalog
@@ -106,8 +107,8 @@ async function payrollCostByState(tx: DbTx, q: ReportQueryW4) {
   return { rows, chart, summary };
 }
 
-/** Employees on the roll on a date (the wave 3 rule): started on or before it, not past their last day, not a draft. */
-const onRoll = (d: string) => sql`w.type = 'employee' AND w.status NOT IN ('draft') AND w.start_date <= ${d} AND (w.end_date IS NULL OR w.end_date >= ${d})`;
+/** Employees on the roll on a date: the one headcount definition (people/headcount.ts), as reports.query counts them. */
+const onRoll = employedOnSql;
 
 async function headcountAndCostByState(tx: DbTx, q: ReportQueryW4) {
   const heads = await tx.all<{ state: string | null; c: number }>(sql`SELECT w.work_state AS state, count(*) AS c FROM workers w WHERE w.company_id = ${q.companyId} AND ${onRoll(q.to)} GROUP BY w.work_state`);
@@ -260,7 +261,7 @@ export interface BuiltReport { metric: AnyMetric; from: string; to: string; grou
 
 /** Any catalog metric through its own engine: wave 3 metrics through the frozen runReport, wave 4 through runReportW4. */
 export async function buildReport(tx: DbTx, companyId: string, metric: AnyMetric, from: string, to: string, groupBy: ReportGroupBy, today: string): Promise<BuiltReport> {
-  const r = isW4Metric(metric) ? await runReportW4(tx, { companyId, metric, from, to, groupBy }, today) : await runReport(tx, { companyId, metric, from, to, groupBy });
+  const r = isW4Metric(metric) ? await runReportW4(tx, { companyId, metric, from, to, groupBy }, today) : await runReport(tx, { companyId, metric, from, to, groupBy, today });
   return { metric, from: r.from, to: r.to, groupBy: r.groupBy, rows: r.rows, chart: r.chart, summary: r.summary };
 }
 

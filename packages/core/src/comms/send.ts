@@ -10,6 +10,7 @@ import { canonicalJson } from "../shared/canonical-json";
 import { sha256Hex } from "../shared/hash";
 import type { WeftCommand } from "../shared/deps";
 import { DomainRefusal, ptDateOf, riskOf, writeCommand } from "../demo/define";
+import { companyHeadcount } from "../people/headcount";
 
 export const MAX_MESSAGE_CHARS = 1500;
 const MARKUP = /<\s*\/?\s*[a-z!][^>]*>|\[\[?\s*card|"card_json"|card_json\s*[:=]/i;
@@ -24,20 +25,26 @@ export const withoutRowIds = (t: string): string => t.replace(new RegExp(`\\s*\\
 const SendInput = z.object({ channel: ChatChannel.optional(), worker_id: z.string().optional(), text: z.string().min(1).max(MAX_MESSAGE_CHARS) });
 type SendInput = z.infer<typeof SendInput>;
 
-/** Deterministic company facts the message's numbers may cite (headcounts, pending approvals, onboarding dates). */
+/**
+ * Deterministic company facts the message's numbers may cite (headcounts, pending approvals, onboarding dates). The
+ * headcount is the one definition (people/headcount.ts): employees employed today, by work state, with contractors
+ * and hires who have not started counted apart, as the digest, the exec figures and Reports count them.
+ */
 export async function groundingFacts(tx: DbTx, companyId: string, now: string) {
   const one = async (q: ReturnType<typeof sql>) => Number((await tx.all<{ n: number }>(q))[0]?.n ?? 0);
-  const byState = await tx.all<{ s: string; n: number }>(sql`SELECT work_state AS s, COUNT(*) AS n FROM workers WHERE company_id = ${companyId} AND type = 'employee' GROUP BY work_state`);
+  const today = ptDateOf(now);
+  const h = await companyHeadcount(tx, companyId, today);
   const onboarding = await tx.all<{ id: string; start_date: string }>(sql`SELECT id, start_date FROM workers WHERE company_id = ${companyId} AND status = 'onboarding'`);
   return {
-    today: ptDateOf(now),
-    employees_count: await one(sql`SELECT COUNT(*) AS n FROM workers WHERE company_id = ${companyId} AND type = 'employee' AND status IN ('active', 'onboarding', 'offboarding')`),
-    contractors_count: await one(sql`SELECT COUNT(*) AS n FROM workers WHERE company_id = ${companyId} AND type = 'contractor'`),
+    today,
+    employees_count: h.employees,
+    contractors_count: h.contractors,
+    hires_not_started_count: h.hires_not_started,
     onboarding_count: onboarding.length, onboarding_start_dates: onboarding.map((o) => o.start_date),
     departures_count: await one(sql`SELECT COUNT(*) AS n FROM workers WHERE company_id = ${companyId} AND end_date IS NOT NULL`),
     pending_approvals_count: await one(sql`SELECT COUNT(*) AS n FROM proposals WHERE company_id = ${companyId} AND status = 'pending'`),
     open_notices_count: await one(sql`SELECT COUNT(*) AS n FROM notices WHERE company_id = ${companyId} AND status != 'resolved'`),
-    by_state: Object.fromEntries(byState.map((r) => [r.s ?? "none", r.n])),
+    by_state: h.by_state,
   };
 }
 

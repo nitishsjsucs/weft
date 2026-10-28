@@ -44,12 +44,14 @@ export function HomeView() {
   const todayPt = now ? new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(new Date(now)) : undefined;
   const timeOff = useGet("/v1/time-off/requests", { query: { limit: 100, ...(todayPt ? { from: todayPt } : {}) }, refreshMs: 10_000 });
   const approvals = (props.data?.data ?? []).filter((p) => p.kind !== "suggestion");
-  // Headcount (gate report item 5): active employees, with onboarding counted apart; together with offboarding they
-  // make GET /v1/stats `employees`. Contractors are not headcount.
+  // Headcount: the company's number from the one definition (contracts ext/fx-headcount.ts), employees employed today,
+  // read from GET /v1/stats as the landing page reads it, so every viewer sees the same number. It is never counted
+  // from /v1/workers: a manager gets full rows only for their own reports. Hires who have not started come from the
+  // headcount report, for a viewer who can read people reports. Contractors are named apart, never added in.
   const ws = (workers.data?.data ?? []).filter((w) => w.type === "employee");
-  const active = ws.filter((w) => w.status === "active");
-  const onboarding = ws.filter((w) => w.status === "onboarding").length;
-  const in30 = now ? active.filter((w) => new Date(`${w.startDate}T12:00:00Z`).getTime() >= new Date(now).getTime() - 30 * 86_400_000).length : 0;
+  const stats = useGet("/v1/stats");
+  const headcountReport = useGet("/v1/reports/:metric", { params: { metric: "headcount_by_state" }, query: todayPt ? { to: todayPt } : {}, enabled: can("people") && !!todayPt });
+  const notStarted = (headcountReport.data as { not_counted?: { hires_not_started?: number } } | null | undefined)?.not_counted?.hires_not_started ?? null;
   // Time Off: out today, pending decisions and approved time off starting in the next 30 days.
   const today = now ? new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(new Date(now)) : null;
   const in30Days = today ? new Date(Date.parse(`${today}T12:00:00Z`) + 30 * 86_400_000).toISOString().slice(0, 10) : null;
@@ -153,10 +155,11 @@ export function HomeView() {
           </Widget>
         ) : null}
         <Widget testid="home-widget-headcount" icon={<Users />} title="Headcount" href="/app/people">
-          <div className="flex items-baseline gap-2 px-4 pt-4"><span data-testid="home-headcount-active" className="text-7 font-semibold tabular">{workers.data ? active.length : "-"}</span>{in30 ? <span className="text-2 font-medium text-green-11">+{in30}</span> : null}<span className="text-1 text-gray-10">30d</span></div>
+          <div className="flex items-baseline gap-2 px-4 pt-4"><span data-testid="home-headcount-active" className="text-7 font-semibold tabular">{stats.data ? stats.data.employees : "-"}</span><span className="text-1 text-gray-10">employees today</span></div>
           <div className="flex flex-wrap items-baseline gap-x-3 px-4 pt-1 pb-4 text-1 text-gray-10">
-            <span>Active employees</span>
-            {workers.data ? <span data-testid="home-headcount-onboarding"><span className="font-medium text-gray-11 tabular">{onboarding}</span> onboarding</span> : null}
+            <span>Company-wide</span>
+            {notStarted !== null ? <span data-testid="home-headcount-onboarding"><span className="font-medium text-gray-11 tabular">{notStarted}</span> not started yet</span> : null}
+            {stats.data ? <span data-testid="home-headcount-contractors"><span className="font-medium text-gray-11 tabular">{stats.data.contractors}</span> {stats.data.contractors === 1 ? "contractor" : "contractors"}</span> : null}
           </div>
         </Widget>
       </div>

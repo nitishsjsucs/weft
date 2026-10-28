@@ -87,11 +87,12 @@ type FiguresInput = z.infer<typeof FiguresInput>;
 const execFiguresCommand = readCommand({
   name: "reports.exec_figures", domain: "payroll",
   summary: "Headcount, hires, departures, turnover and payroll cost for an exec report.",
-  description: "Computed figures for the monthly exec report (kind monthly; month defaults to the one that just ended in the first week) or the Monday briefing (kind weekly adds the next payday, hires starting in two weeks and registrations not active). Example: {\"kind\":\"monthly\",\"month\":null,\"as_of\":null}",
+  description: "Computed figures for the monthly exec report (kind monthly; month defaults to the last complete month) or the Monday briefing (kind weekly: the current month to date after the 7th, plus the next payday, hires starting in two weeks, registrations not active). A month not over, or with an unprocessed run, is to date and not compared. Example: {\"kind\":\"monthly\",\"month\":null,\"as_of\":null}",
   input: FiguresInput,
   async run(i: FiguresInput, ctx, deps) {
     const f = await execFigures(deps.tx, ctx.companyId, { kind: i.kind ?? "monthly", asOf: i.as_of ?? ptDateOf(ctx.now), month: i.month });
-    return { data: f, summary: `Exec figures for ${f.month_label}: ${f.headcount} employees, payroll cost ${f.cost.total_cost_display}` };
+    const period = f.to_date ? `${f.month_label} to date (through ${f.through})` : f.complete ? f.month_label : `${f.month_label} (a pay run not processed yet)`;
+    return { data: f, summary: `Exec figures for ${period}: ${f.headcount} employees, payroll cost ${f.cost.total_cost_display}` };
   },
 });
 
@@ -119,7 +120,7 @@ const sendExecReport = writeCommand<SendReportInput>({
   async run(i, ctx, deps) {
     const { f, text } = await reportOf(i, ctx, deps);
     const { id } = await deps.sims.chat.post({ channel: EXEC_REPORT_CHANNEL, author: "Weft agent", text });
-    const subject = f.kind === "monthly" ? `Exec report for ${f.month_label}` : `Monday exec briefing (${f.as_of})`;
+    const subject = f.kind === "monthly" ? `Exec report for ${f.month_label}${f.to_date ? " to date" : ""}` : `Monday exec briefing (${f.as_of})`;
     const mail = await deps.sims.email.send({ to: EXEC_REPORT_EMAIL, from: "agent@larkspur.example", subject, body: text, kind: "generic", relatedRef: f.month });
     return { data: { message_id: id, email_id: mail.id, channel: EXEC_REPORT_CHANNEL, month: f.month, kind: f.kind }, summary: `Posted the ${subject.toLowerCase()} to ${EXEC_REPORT_CHANNEL} and emailed ${EXEC_REPORT_EMAIL}` };
   },

@@ -53,6 +53,12 @@ export function notFound(kind: string, id: string): DomainRefusal {
 const ptFmt = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" });
 /** The sim date in America/Los_Angeles (YYYY-MM-DD) for an ISO instant. */
 export function ptDateOf(iso: string): string { return ptFmt.format(new Date(Date.parse(iso))); }
+const ptDateTimeFmt = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+/**
+ * An instant as people read it, in company time with the day and the time: "Wed, Oct 28, 5:00 PM PT" for
+ * 2026-10-29T00:00:00.000Z (the app's fmtDateTime style), so a deadline at 5 pm PT never reads as the next UTC day.
+ */
+export function ptDateTimeOf(iso: string): string { return `${ptDateTimeFmt.format(new Date(Date.parse(iso))).replace(/[\u202f\u00a0]/g, " ")} PT`; }
 
 /** Cursor paging over rows sorted by id (SPEC 10): afterId, beforeId, limit; returns limit + 1 rows for hasMore. */
 export function pageById<T extends { id: string }>(rows: readonly T[], p: { limit: number; afterId: string | null; beforeId: string | null }): T[] {

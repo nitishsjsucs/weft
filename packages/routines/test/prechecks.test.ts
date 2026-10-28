@@ -100,24 +100,37 @@ describe("prechecks on the t1 and t2 read shapes", () => {
     } });
   });
 
+  // Fix group data-reports: the digest reads the headcount from reports.query headcount_by_state on today's date (the
+  // one headcount definition: employees employed today), so it gives the exec briefing's number, not a sum of statuses.
+  const headcount = (rows: { state: string; employees: number }[], notCounted = { contractors: 0, hires_not_started: 0 }) => ({ metric: "headcount_by_state", to: "2026-10-26", rows, not_counted: notCounted });
+
   it("people_digest posts counts from the precheck to #people-ops", async () => {
-    const r = await PRECHECKS.people_digest!(ctx({ slot: "cron:2026-10-26T16:00:00.000Z" }), exec({ "people.search": (a: Record<string, unknown>) => (a.status === "active" ? { total: 48 } : { total: 0 }) }));
-    expect(r).toMatchObject({ action: "run", severity: "digest", derivedArgs: { slot: "cron:2026-10-26T16:00:00.000Z", "comms.send_message": { channel: "#people-ops", text: expect.stringContaining("48 active people") } } });
+    const ex = exec({ "reports.query": headcount([{ state: "CA", employees: 22 }, { state: "NY", employees: 14 }, { state: "TX", employees: 12 }]) });
+    const r = await PRECHECKS.people_digest!(ctx({ slot: "cron:2026-10-26T16:00:00.000Z" }), ex);
+    expect(r).toMatchObject({ action: "run", severity: "digest", derivedArgs: { slot: "cron:2026-10-26T16:00:00.000Z", "comms.send_message": { channel: "#people-ops", text: expect.stringContaining("48 employees on 2026-10-26") } } });
+    expect(ex.seen.find((s) => s.command === "reports.query")?.args).toMatchObject({ metric: "headcount_by_state", to: "2026-10-26" });
+    expect(ex.seen.some((s) => s.command === "people.search")).toBe(false);
   });
 
   it("people_digest cites the per-state employee counts that comms grounding knows (contractors carry no state)", async () => {
-    const r = await PRECHECKS.people_digest!(ctx({ slot: "cron:2026-10-26T16:00:00.000Z" }), exec({ "people.search": (a: Record<string, unknown>) => (a.status === "active" ? { total: 51, by_state: { TX: 12, CA: 22, NY: 14 } } : { total: 0, by_state: {} }) }));
-    expect(r).toMatchObject({ action: "run", findings: { headcount: 48, by_state: { CA: 22, NY: 14, TX: 12 } } });
+    const r = await PRECHECKS.people_digest!(ctx({ slot: "cron:2026-10-26T16:00:00.000Z" }), exec({ "reports.query": headcount([{ state: "TX", employees: 12 }, { state: "CA", employees: 22 }, { state: "NY", employees: 14 }]) }));
+    expect(r).toMatchObject({ action: "run", findings: { as_of: "2026-10-26", headcount: 48, by_state: { CA: 22, NY: 14, TX: 12 } } });
     const text = (r as { derivedArgs: Record<string, { text: string }> }).derivedArgs["comms.send_message"]!.text;
-    expect(text).toBe("Weekly people digest: 48 employees by work state (CA 22, NY 14, TX 12). Open items are in the Weft inbox.");
+    expect(text).toBe("Weekly people digest: 48 employees on 2026-10-26 by work state (CA 22, NY 14, TX 12). Open items are in the Weft inbox.");
+  });
+
+  it("people_digest counts employees employed today and names contractors and hires who have not started apart", async () => {
+    // Oct 26 in the rich world: Owen left on Oct 23 and three hires start in November, so the report has 47, not 51.
+    const ex = exec({ "reports.query": headcount([{ state: "CA", employees: 22 }, { state: "NY", employees: 13 }, { state: "TX", employees: 12 }], { contractors: 3, hires_not_started: 3 }) });
+    const r = await PRECHECKS.people_digest!(ctx({ slot: "cron:2026-10-26T16:00:00.000Z" }), ex);
+    expect(r).toMatchObject({ action: "run", findings: { headcount: 47, by_state: { CA: 22, NY: 13, TX: 12 }, contractors: 3, hires_not_started: 3 } });
+    const text = (r as { derivedArgs: Record<string, { text: string }> }).derivedArgs["comms.send_message"]!.text;
+    expect(text).toContain("47 employees on 2026-10-26 by work state (CA 22, NY 13, TX 12). Not counted: 3 contractors and 3 hires who have not started yet.");
     expect(text).not.toContain("51");
   });
 
-  it("people_digest counts current employees with a status filter: onboarding and offboarding count, others do not (FM10)", async () => {
-    const ex = exec({ "people.search": (a: Record<string, unknown>) => ({ active: { total: 48, by_state: { CA: 22, NY: 14, TX: 12 } }, onboarding: { total: 1, by_state: { CO: 1 } }, offboarding: { total: 1, by_state: { CA: 1 } } } as Record<string, unknown>)[String(a.status)] ?? { total: 99, by_state: { CA: 99 } } });
-    const r = await PRECHECKS.people_digest!(ctx({ slot: "cron:2026-10-26T16:00:00.000Z" }), ex);
-    expect(ex.seen.filter((s) => s.command === "people.search").map((s) => (s.args as { status: string }).status)).toEqual(["active", "onboarding", "offboarding"]);
-    expect(r).toMatchObject({ action: "run", findings: { headcount: 50, by_state: { CA: 23, CO: 1, NY: 14, TX: 12 } } });
-    expect((r as { derivedArgs: Record<string, { text: string }> }).derivedArgs["comms.send_message"]!.text).toContain("50 employees by work state (CA 23, CO 1, NY 14, TX 12)");
+  it("people_digest skips when the headcount cannot be read, instead of posting a zero", async () => {
+    const failing: ReadOnlyExecutor = { async exec() { return { ok: false, refusal: { code: "NOT_PERMITTED", message: "no", hint: null, example: null } } as unknown as ToolOutcome; } };
+    expect(await PRECHECKS.people_digest!(ctx({ slot: "cron:2026-10-26T16:00:00.000Z" }), failing)).toMatchObject({ action: "skip" });
   });
 });

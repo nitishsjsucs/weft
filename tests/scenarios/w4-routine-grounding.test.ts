@@ -1,10 +1,11 @@
 // Scenario (after the wave 4 model comparison): a prebuilt routine's message quotes figures its precheck computed.
-// Imani (wrk_0004, CA) has left, so the weekly people digest counts 47 employees with CA 21. The company facts the
-// message guard always had count CA 22 (every employee ever placed there), so before the fix the digest was refused
-// UNGROUNDED on every retry until the step cap. Now comms.send_message also indexes the structured figures of the
-// routine run's own precheck: the derived text posts, a figure the routine did not compute is still refused, and a
-// tainted routine's precheck adds nothing. Scripted provider, with an inline rt_people_digest script that first sends
-// a made-up count, then the derived text.
+// Imani (wrk_0004, CA) has left, and Owen (wrk_0027, NY) was past his last day (Oct 23), so the weekly people digest
+// counts 46 employees employed on Oct 26 with CA 21 and NY 13. The company facts the message guard first had counted
+// CA 22 (every employee ever placed there), so before the fix the digest was refused UNGROUNDED on every retry until
+// the step cap. Now comms.send_message also indexes the structured figures of the routine run's own precheck, and
+// (fix group data-reports) the company facts count the same people the precheck does: the derived text posts, a
+// figure the routine did not compute is still refused, and a tainted routine's precheck adds nothing. Scripted
+// provider, with an inline rt_people_digest script that first sends a made-up count, then the derived text.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import type { AgentRunRow, RoutineRun } from "@weft/contracts";
@@ -13,7 +14,7 @@ import { defaultScriptsDir, scriptedProvider } from "../../packages/agent/src/in
 import { routineFigures } from "../../packages/core/src/comms/send";
 import { createTestWeft, type TestWeft } from "./helpers";
 
-const MADE_UP = "Weekly people digest: 47 employees by work state (CA 25, NY 14, TX 12). Open items are in the Weft inbox.";
+const MADE_UP = "Weekly people digest: 46 employees on 2026-10-26 by work state (CA 29, NY 13, TX 12). Open items are in the Weft inbox.";
 const DIGEST_SCRIPT = {
   agents: {
     main: [
@@ -61,12 +62,12 @@ describe("a prebuilt routine's message grounds the figures its precheck computed
     const run = await trigger("rt_people_digest");
     expect(run.status).toBe("done");
     const [made, derived] = await outcomes(run.agentRunId!);
-    expect(made).toMatchObject({ ok: false, refusal: { code: "UNGROUNDED", message: "Ungrounded numbers in the message: 25" } });
+    expect(made).toMatchObject({ ok: false, refusal: { code: "UNGROUNDED", message: "Ungrounded numbers in the message: 29" } });
     expect(made!.refusal!.hint).toMatch(/findings and derived arguments/);
     expect(derived).toMatchObject({ ok: true, status: "done" });
     const chat = (await call("GET", `/v1/sim/chat?channel=${encodeURIComponent("#people-ops")}`)).json as { text: string }[];
     const posts = chat.filter((m) => m.text.startsWith("Weekly people digest"));
-    expect(posts.map((m) => m.text)).toEqual(["Weekly people digest: 47 employees by work state (CA 21, NY 14, TX 12). Open items are in the Weft inbox. Out this week: nobody."]);
+    expect(posts.map((m) => m.text)).toEqual(["Weekly people digest: 46 employees on 2026-10-26 by work state (CA 21, NY 13, TX 12). Not counted: 3 contractors. Open items are in the Weft inbox. Out this week: nobody."]);
     const sent = await weft.db.select().from(actions).where(eq(actions.command, "comms.send_message"));
     expect(sent).toHaveLength(1);
     const [agent] = await weft.db.all<{ status: string; steps_used: number }>(sql`SELECT status, steps_used FROM agent_runs WHERE id = ${run.agentRunId}`);
@@ -76,7 +77,7 @@ describe("a prebuilt routine's message grounds the figures its precheck computed
   it("routineFigures: only this company's untainted routine run that ran, and only its structured figures", async () => {
     const [digest] = await weft.db.select().from(routineRuns).where(eq(routineRuns.routineId, "rt_people_digest"));
     const figures = await routineFigures(weft.db as never, "cmp_larkspur", digest!.id);
-    expect(figures).toEqual({ routine_precheck: { findings: { headcount: 47, by_state: { CA: 21, NY: 14, TX: 12 }, statuses: [null, null, null], status_reads: 3 } } });
+    expect(figures).toEqual({ routine_precheck: { findings: { as_of: "2026-10-26", headcount: 46, by_state: { CA: 21, NY: 13, TX: 12 }, contractors: 3, hires_not_started: 0 } } });
     expect(await routineFigures(weft.db as never, "cmp_other", digest!.id)).toBeNull();
     expect(await routineFigures(weft.db as never, "cmp_larkspur", null)).toBeNull();
     expect(await routineFigures(weft.db as never, "cmp_larkspur", "rtr_nosuchrun")).toBeNull();
