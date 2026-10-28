@@ -45,7 +45,7 @@ export { Redactor, encodings } from "./vault/redact";
 export { writeLocked, isBusy } from "./write";
 export { escapeUntrusted, wrapUntrusted, nonceFromToken, LT_ESCAPE } from "./untrusted";
 export { actionHash, GENESIS_HASH } from "./chain";
-export { toProposal, approvalCardOf } from "./proposals";
+export { toProposal, approvalCardOf, mayDecide, routedApprovers } from "./proposals";
 export { assistCommands, assistScreenKey, checkSceneRoute } from "./assist";
 export { taskCommands, type ProposalReadRow } from "./tasks";
 export { toCsv } from "./workspace";

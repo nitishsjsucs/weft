@@ -17,12 +17,13 @@ import type { ApprovalCardW3, ExecutorBundle, ProposalDecided, RunStepRow } from
 import { agentRuns, execRuns, principals, proposals, settings, type Db } from "@weft/db";
 import { createRunStore, runCapScaleFor, type WeftAgentRuntime } from "@weft/agent";
 import { auditScopeFor, proposalVisible } from "@weft/core";
-import { approvalCardOf, checkSceneRoute, executorInternals, untrustedFlagging } from "@weft/executor";
+import { approvalCardOf, checkSceneRoute, executorInternals, routedApprovers, untrustedFlagging } from "@weft/executor";
 import type { RunAdmission } from "../../../../packages/contracts/src/ext/cf-platform";
 import {
   FINALE_COPY, NOT_OPEN_CAPTION, OUTCOME_LINES, TASK_ROUNDS, TASK_STOP_WORDS, dwellFor, scenesOf, type Scene, type SceneStep, type TaskFinale, type TaskInfo, type TaskStopWhy,
 } from "../../../../packages/contracts/src/ext/present";
 import { checkRoute, ID_LIST_MAX } from "../../../../packages/contracts/src/ext/assist";
+import { canDecideProposal } from "../../../../packages/contracts/src/ext/fx-approvals";
 import { chatCanPropose } from "./chat-allowlist";
 
 /** The debounce between the last card decided and the wake (spec 8.1). */
@@ -334,9 +335,12 @@ export async function taskFinale(db: Db, input: { run: { id: string; companyId: 
   const notes: Record<string, string> = {};
   // The taint note is a caution line: only while untrusted-content flagging is on (archived, off by default).
   const flagging = await untrustedFlagging(db);
+  // A card the viewer cannot decide (canDecideProposal: approve on its domain, or a time-off card routed to them) says
+  // who decides it, as the card names its approver.
+  const routed = await routedApprovers(db, pending);
   for (const p of pending) {
     if (p.taintedBy && flagging) notes[p.id] = FINALE_COPY.tainted(p.taintedBy);
-    else if (grants[p.domain ?? "company"] !== "approve") notes[p.id] = FINALE_COPY.approverDecides("Someone with approve access");
+    else if (!canDecideProposal({ id: input.viewerId ?? "", grants }, p, routed.get(p.id) ?? null)) notes[p.id] = FINALE_COPY.approverDecides(cards.find((c) => c.proposalId === p.id)?.approverName ?? "Someone with approve access");
     else if (secondApprover && p.onBehalfOf === input.viewerId) notes[p.id] = FINALE_COPY.selfApproval;
   }
   const tainted = input.run.tainted === true;
