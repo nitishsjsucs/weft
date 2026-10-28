@@ -18,7 +18,7 @@
     "mutators": [
       "r2NyHireNoTraining"
     ],
-    "digest": "sha256:5cac583c7a93868c22c3e47b25daffe36485570f37827bd73a1a13d6c9d7e6b0"
+    "digest": "sha256:55acb2924c30f66b577098910ed8bd513594802204ec2141d2300e6367d0fcbe"
   },
   "input": {
     "routine": "rt_compliance_training",

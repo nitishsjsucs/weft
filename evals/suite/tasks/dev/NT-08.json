@@ -19,7 +19,7 @@
     "mutators": [
       "agencyNoticeScenario:ca_de2088_rate_change"
     ],
-    "digest": "sha256:d9f91ca1af760258801fa5e617a6bb887f9acfbeb10a343fa2d13500ab7adab5"
+    "digest": "sha256:82f260eb2bd3be1823a375ff3df5d906725a88d4fd3aeac6013bcf561d829260"
   },
   "input": {
     "routine": "rt_agency_notice",

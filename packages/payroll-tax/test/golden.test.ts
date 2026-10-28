@@ -1,7 +1,7 @@
 // Golden tests (SPEC 7.3, research/domain.md 7): every line to the cent.
 import { describe, expect, it } from "vitest";
 import {
-  calculatePaycheck, nyDblPeriodCapCents, nyPeriodTable, nyTableA, TAX_2026,
+  calculatePaycheck, federalIncomeTax, nyDblPeriodCapCents, nyPeriodTable, nyTableA, TAX_2026,
   type PaycheckCalc, type PaycheckInput, type W4Input,
 } from "../src/index";
 
@@ -100,6 +100,49 @@ describe("extra federal edge cases (domain.md 7)", () => {
   it("an exempt W-4 withholds no FIT", () => {
     const c = calculatePaycheck(input({ gross: 300000, w4: { ...W4, exempt: true } }));
     expect(line(c, "fit")).toBe(0);
+  });
+});
+
+describe("state withholding on supplemental wages", () => {
+  const caRates = { sui: { rate: "0.034", wageBaseCents: 700000 }, ett: { rate: "0.001", wageBaseCents: 700000 } };
+  it("CA: a bonus paid on its own takes the flat 10.23% bonus rate with no allowances (EDD DE 231PS)", () => {
+    const bonus = input({ gross: 150000, jurisdiction: "CA", payPeriodsPerYear: 24, earnings: [{ type: "supplemental", amount_cents: 150000, hours_x100: null }], supplementalCents: 150000, state: { filingStatus: "single", allowances: 1 }, ytd: { "sui_wages:CA": 700000, futa_wages: 700000 }, employerRates: caRates });
+    const c = calculatePaycheck(bonus);
+    // 150,000 x 0.22 = 33,000; x 0.1023 = 15,345; SDI 150,000 x 0.013 = 1,950.
+    expect(employeeLines(c)).toEqual({ "US:fit": 33000, "US:ss": 9300, "US:medicare": 2175, "CA:pit": 15345, "CA:sdi": 1950 });
+    expect(c.net_cents).toBe(88230);
+    expect(c.trace.some((l) => l.startsWith("CA PIT supplemental"))).toBe(true);
+    expect(line(calculatePaycheck({ ...bonus, supplementalCents: undefined, supplemental: true }), "pit", "employee", "CA")).toBe(15345);
+  });
+  it("CA: a bonus paid with regular wages is withheld on the total as one regular payment, while FIT splits", () => {
+    // $8,000.00 salary plus a $1,500.00 bonus: FIT is the regular method on the salary plus 22% of the bonus.
+    const mixed = input({ gross: 950000, jurisdiction: "CA", payPeriodsPerYear: 24, earnings: [{ type: "salary", amount_cents: 800000, hours_x100: null }, { type: "supplemental", amount_cents: 150000, hours_x100: null }], supplementalCents: 150000, state: { filingStatus: "single", allowances: 1 }, employerRates: caRates });
+    const aggregate = calculatePaycheck({ ...mixed, supplementalCents: undefined });
+    const c = calculatePaycheck(mixed);
+    expect(line(c, "pit", "employee", "CA")).toBe(line(aggregate, "pit", "employee", "CA"));
+    expect(line(c, "fit")).toBe(federalIncomeTax({ fitWagesCents: 800000, periods: 24, w4: W4, supplemental: false, ytdSupplementalCents: 0 }, TAX_2026).amountCents + 33000);
+    expect(line(c, "fit")).toBeLessThan(line(aggregate, "fit"));
+  });
+  it("NY: a bonus named on a check with regular wages takes 11.70%, the regular wages Method II (NYS-50-T-NYS 1/26)", () => {
+    const st = { filingStatus: "single", allowances: 1 };
+    const mixed = input({ gross: 500000, jurisdiction: "NY", payPeriodsPerYear: 24, earnings: [{ type: "salary", amount_cents: 350000, hours_x100: null }, { type: "supplemental", amount_cents: 150000, hours_x100: null }], supplementalCents: 150000, state: st });
+    const regular = line(calculatePaycheck(input({ gross: 350000, jurisdiction: "NY", payPeriodsPerYear: 24, state: st })), "pit", "employee", "NY");
+    // 150,000 x 0.117 = 17,550 on top of the regular wages' Method II amount.
+    expect(line(calculatePaycheck(mixed), "pit", "employee", "NY")).toBe(regular + 17550);
+    const alone = input({ gross: 150000, jurisdiction: "NY", payPeriodsPerYear: 24, earnings: [{ type: "supplemental", amount_cents: 150000, hours_x100: null }], supplementalCents: 150000, state: st });
+    expect(line(calculatePaycheck(alone), "pit", "employee", "NY")).toBe(17550);
+  });
+  it("pre-tax deductions reduce the regular part first, and CO and TX are unchanged by a named bonus", () => {
+    const st = { filingStatus: "single", allowances: 0 };
+    const pretax = [{ code: "section125_medical", amount_cents: 400000 }];
+    const mixed = input({ gross: 500000, jurisdiction: "NY", payPeriodsPerYear: 24, earnings: [{ type: "salary", amount_cents: 350000, hours_x100: null }, { type: "supplemental", amount_cents: 150000, hours_x100: null }], pretax, supplementalCents: 150000, state: st });
+    // State PIT wages are 100,000, all of them the supplemental part: 100,000 x 0.117 = 11,700 plus Method II on $0.
+    expect(line(calculatePaycheck(mixed), "pit", "employee", "NY")).toBe(11700);
+    for (const jurisdiction of ["CO", "TX"]) {
+      const named = input({ gross: 500000, jurisdiction, payPeriodsPerYear: 24, earnings: [{ type: "salary", amount_cents: 350000, hours_x100: null }, { type: "supplemental", amount_cents: 150000, hours_x100: null }], supplementalCents: 150000 });
+      const plain = calculatePaycheck({ ...named, supplementalCents: undefined });
+      expect(calculatePaycheck(named).taxes.filter((x) => x.jurisdiction === jurisdiction)).toEqual(plain.taxes.filter((x) => x.jurisdiction === jurisdiction));
+    }
   });
 });
 

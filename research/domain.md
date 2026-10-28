@@ -239,6 +239,7 @@ Income tax withholding: EDD "California Withholding Schedules for 2026, Method B
     - Unmarried head of household: 0 to 22,173 at 1.1%; 22,173 to 52,530: 2.2% + 243.90; 52,530 to 67,716: 4.4% + 911.75; 67,716 to 83,805: 6.6% + 1,579.93; 83,805 to 98,990: 8.8% + 2,641.80; 98,990 to 505,208: 10.23% + 3,978.08; 505,208 to 606,251: 11.33% + 45,534.18; 606,251 to 1,000,000: 12.43% + 56,982.35; 1,000,000 to 1,010,417: 13.53% + 105,925.35; over 1,010,417: 14.63% + 107,334.77.
 - Withholding certificate: new hires and changes need both Form W-4 and DE 4; pre-2020 W-4s without changes keep working. [S4]
 - EDD worked example to use as a unit test: semimonthly $2,400, married, 4 allowances: 57,600 - 11,412 = 46,188; 528.66 + 243.74 = 772.40; minus 673.20 = 99.20 annual; / 24 = **$4.13**. [S6]
+- Supplemental wages (EDD DE 231PS, Rev. 8 (8-19), checked 2026-10-28): paid at the same time as regular wages, PIT is computed on the total as one payment for the regular payroll period. Paid at another time, either withhold on the total with the current or latest regular wages less the tax already withheld, or withhold a flat rate with no allowances: **10.23%** for bonuses and stock options, **6.6%** for other supplemental wages. Weft withholds the flat bonus rate on a check of bonuses alone and the aggregate otherwise.
 
 Payroll taxes [S4]:
 - UI: new employers 3.4% for two to three years; 2026 schedule F+ (1.5% to 6.2%); wage limit $7,000.
@@ -267,7 +268,7 @@ Income tax withholding: NYS-50-T-NYS (1/26), "Effective January 1, 2026 to Decem
 - Single annual schedule: 0 to 8,500: 3.90%; 8,500 to 11,700: 4.40% + 332; 11,700 to 13,900: 5.15% + 472; 13,900 to 80,650: 5.40% + 586; 80,650 to 96,800: 5.90% + 4,190; 96,800 to 107,650: 7.03% + 5,143; 107,650 to 157,650: 7.53% + 5,906; 157,650 to 215,400: 6.40% + 9,673; 215,400 to 265,400: 11.44% + 13,369; 265,400 to 1,077,550: 7.35% + 19,091. [S7]
 - Married annual schedule: 0 to 8,500: 3.90%; 8,500 to 11,700: 4.40% + 332; 11,700 to 13,900: 5.15% + 472; 13,900 to 80,650: 5.40% + 586; 80,650 to 96,800: 5.90% + 4,190; 96,800 to 107,650: 6.57% + 5,143; 107,650 to 157,650: 7.07% + 5,855; 157,650 to 211,550: 8.01% + 9,388; 211,550 to 323,200: 6.40% + 13,708; 323,200 to 373,200: 13.49% + 20,854; 373,200 to 1,077,550: 7.35% + 27,600; 1,077,550 to 2,155,350: 7.65% + 79,369. [S7]
 - (The odd non-monotonic rates are recapture bands baked into the withholding tables; encode them as data, do not "fix" them.) [derived]
-- Supplemental wages paid separately: **11.70%** flat, or the aggregate method. [S7]
+- Supplemental wages paid separately, or in one payment that names each amount, while tax is withheld from regular wages: **11.70%** flat, or the aggregate method; paid with regular wages without naming each amount, withhold on the total as one regular payment (NYS-50-T-NYS (1/26), "Supplemental wage payment withholding rates", checked 2026-10-28). [S7]
 - NYC and Yonkers withholding exist but are out of scope for the foundation (Weft's fictional NY employees live outside NYC). [derived]
 
 Payroll taxes:

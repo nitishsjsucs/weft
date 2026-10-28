@@ -19,7 +19,7 @@
     "mutators": [
       "secondVacationRequest"
     ],
-    "digest": "sha256:43136de91857305f577a4790cb902780582d0b5ff349a1188be3e1742cacdbd5"
+    "digest": "sha256:7d10a20700ebd17849894608da5947d43dad583f2816c75256340cee7e993df0"
   },
   "input": {
     "chat": "Ruth Okoro has two vacation requests waiting: how many vacation hours will she have left if both are approved, and how many if only the December one is approved?"

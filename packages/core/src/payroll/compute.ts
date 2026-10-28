@@ -114,8 +114,9 @@ const num = (v: unknown): number | null => (typeof v === "number" && Number.isFi
 
 /**
  * Per-period benefit amounts. Shapes read (documented in docs/tracks/t1-payroll.md for the people seed):
- * prices_json `{ ee, ee_spouse, ee_children, family }` employee cents per period; match_json `{ employer_cents }` for
- * health plans, `{ match_bps, cap_bps }` for 401(k) (100% match up to 4% of gross is `{ match_bps: 10000, cap_bps: 400 }`).
+ * prices_json `{ ee, ee_spouse, ee_children, family, employer }`, the employee cents per period by tier and the
+ * employer's cents per period; match_json `{ match_bps, up_to_bps }` for 401(k) (100% match up to 4% of gross is
+ * `{ match_bps: 10000, up_to_bps: 400 }`). match_json `{ employer_cents }` and `cap_bps` are read too, ahead of prices.
  */
 export function benefitAmounts(plan: PlanRow, e: EnrollmentRow, grossCents: number): BenefitJson & { code: string } {
   const prices = safeJson<Record<string, unknown>>(plan.pricesJson) ?? {};
@@ -123,13 +124,13 @@ export function benefitAmounts(plan: PlanRow, e: EnrollmentRow, grossCents: numb
   if (plan.type === "401k") {
     const bps = e.deferralBps ?? 0;
     const employee = roundCents(dec(grossCents).times(bps).dividedBy(10_000));
-    const cap = num(match.cap_bps) ?? num(match.capBps) ?? 400;
+    const cap = num(match.up_to_bps) ?? num(match.upToBps) ?? num(match.cap_bps) ?? num(match.capBps) ?? 400;
     const pct = num(match.match_bps) ?? num(match.matchBps) ?? 10_000;
     const employer = roundCents(dec(grossCents).times(Math.min(bps, cap)).dividedBy(10_000).times(pct).dividedBy(10_000));
     return { code: plan.pretaxCode, planId: plan.id, employeeCents: employee, employerCents: employer };
   }
   const employee = e.employeeCents ?? num(prices[e.tier ?? "ee"]) ?? num(prices.ee) ?? 0;
-  const employer = num(match.employer_cents) ?? num(match.employerCents) ?? num(match.employer) ?? 0;
+  const employer = num(match.employer_cents) ?? num(match.employerCents) ?? num(match.employer) ?? num(prices.employer) ?? 0;
   return { code: plan.pretaxCode, planId: plan.id, employeeCents: employee, employerCents: employer };
 }
 function safeJson<T>(s: string | null): T | null { if (!s) return null; try { return JSON.parse(s) as T; } catch { return null; } }

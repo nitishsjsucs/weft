@@ -20,7 +20,7 @@
       "employerRateInEffect:CA:sui:0.015",
       "agencyNoticeScenario:ca_de2088_rate_change"
     ],
-    "digest": "sha256:84623d54f0e6658073b21d5941295c52fd7a3ba87d8bc344e432a746785eb764"
+    "digest": "sha256:a2276200b7f5928b0bbd63a2a82345be68829724cda1deb8828d5853d1af7d4c"
   },
   "input": {
     "routine": "rt_agency_notice",

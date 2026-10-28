@@ -18,7 +18,7 @@
     "mutators": [
       "r2DepotDecision"
     ],
-    "digest": "sha256:1aba1e74bddc48dc00ca421f8072a1966a431441f2151ad2d418890f0081163a"
+    "digest": "sha256:04ff1901b4532550d48de785c1497a03ee367a80a0f425afab351d968e23e66c"
   },
   "input": {
     "chat": "Why do we keep the fleet's spare parts at the San Marcos depot?"

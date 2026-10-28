@@ -152,10 +152,10 @@ const s7: Scenario = {
   async run({ world: w }) {
     const run = await ask(w, "Show payroll cost by month");
     eq(run.status, "done", "chart run status");
-    has(run.summary, "Sep 2026 $537,996.96", "chart answer");
-    has(run.summary, "Oct 2026 (to date) $287,078.55", "chart answer");
+    has(run.summary, "Sep 2026 $567,700.96", "chart answer");
+    has(run.summary, "Oct 2026 (to date) $302,714.55", "chart answer");
     const trace = JSON.stringify(await w.get(`/api/v1/agent/runs/${run.id}/trace`));
-    has(trace, "$5,302,554.78", "chart total in the run's tool result");
+    has(trace, "$5,596,554.78", "chart total in the run's tool result");
     has(trace, "stacked_bar", "chart kind");
     const lena = await w.get<{ name?: string; displayName?: string; payRates?: { amount: { amount: number; display: string }; effectiveFrom: string }[] }>("/api/v1/workers/wrk_0026");
     has(JSON.stringify(lena), "Lena Brooks", "wrk_0026");
@@ -163,7 +163,7 @@ const s7: Scenario = {
     check(rate && rate.amount.amount === 13_924_000, `Lena Brooks's pay rate from 2026-10-16 is $139,240.00 (got ${JSON.stringify(rate?.amount ?? null)})`);
     const first = await w.get<{ seq: number; command: string; ts: string }>("/api/v1/actions/1");
     check(/2026-10-09/.test(first.ts), `audit #1 is recorded Oct 9 (got ${first.ts} ${first.command})`);
-    return `Sep 2026 $537,996.96, Oct 2026 to date $287,078.55, total $5,302,554.78; Lena Brooks ${rate.amount.display} effective Oct 16, audit #1 ${first.command} on ${first.ts.slice(0, 10)}`;
+    return `Sep 2026 $567,700.96, Oct 2026 to date $302,714.55, total $5,596,554.78; Lena Brooks ${rate.amount.display} effective Oct 16, audit #1 ${first.command} on ${first.ts.slice(0, 10)}`;
   },
 };
 
@@ -193,12 +193,12 @@ const s2: Scenario = {
   id: "2", title: "Pre-payroll review that explains every flag",
   async run({ world: w }) {
     const rr = await trigger(w, "rt_pre_payroll");
-    has(rr.summary, "47 paychecks, total cost $267,919.36", "review summary");
+    has(rr.summary, "47 paychecks, total cost $283,555.36", "review summary");
     const tally = /Explanations for pay_2026_10_30: (\d+) agent, (\d+) template, 0 refused/.exec(rr.summary ?? "");
     check(tally && Number(tally[1]) + Number(tally[2]) === 4, `the review explained 4 flagged paychecks (got "${(rr.summary ?? "").slice(0, 300)}")`);
     const submit = (await pending(w)).find((p) => p.command === "payroll.submit_run");
     check(submit, "a Submit card waits in the Inbox");
-    has(submit.headline, "47 paychecks, total cost $267,919.36", "Submit card");
+    has(submit.headline, "47 paychecks, total cost $283,555.36", "Submit card");
     eq(submit.diff.find((d) => d.label === "Excluded (blocked)")?.after, "Mira Delgado", "excluded as blocked");
     const checks = list(await w.get<Page<{ id: string; workerId: string; flags?: { rule: string; message: string }[] }>>("/api/v1/payrolls/pay_2026_10_30/paychecks?limit=100"));
     const lenaId = checks.find((p) => p.workerId === "wrk_0026")?.id;
@@ -207,7 +207,7 @@ const s2: Scenario = {
     const flag = lena.flags.find((f) => f.rule === "GROSS_CHANGE");
     has(flag?.message, "18.0%", "Lena Brooks's gross change flag");
     has(flag?.message, "($4,916.67 to $5,801.67)", "Lena Brooks's gross change flag");
-    return `Explained 4 flagged paychecks; Submit card 47 paychecks $267,919.36, Mira Delgado excluded; Lena Brooks gross up 18.0% ($4,916.67 to $5,801.67)`;
+    return `Explained 4 flagged paychecks; Submit card 47 paychecks $283,555.36, Mira Delgado excluded; Lena Brooks gross up 18.0% ($4,916.67 to $5,801.67)`;
   },
 };
 

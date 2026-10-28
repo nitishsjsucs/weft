@@ -85,9 +85,10 @@ counts and the 4 planted anomalies. The route and command tests use small stand-
 - `tax_profiles.state_filing_status`: CA `single | married | hoh`, NY `single | married`; `state_allowances` is the
   DE 4 or IT-2104 count. CO uses the W-4 filing status.
 - `benefit_plans.prices_json` is `{ ee, ee_spouse, ee_children, family }` employee cents per period (or
-  `benefit_enrollments.employee_cents` overrides it); `match_json` is `{ employer_cents }` for health plans and
-  `{ match_bps, cap_bps }` for the 401(k) (100% up to 4% is `{ match_bps: 10000, cap_bps: 400 }`). `deferral_bps` on the
-  enrollment is the employee 401(k) percentage. Camel-case keys are also read.
+  `benefit_enrollments.employee_cents` overrides it) plus `employer`, the employer's cents per period for the plan;
+  `match_json` is `{ match_bps, up_to_bps }` for the 401(k) (100% up to 4% is `{ match_bps: 10000, up_to_bps: 400 }`).
+  An `employer_cents` in `match_json` wins over `prices_json.employer`, and `cap_bps` is read as `up_to_bps`.
+  `deferral_bps` on the enrollment is the employee 401(k) percentage. Camel-case keys are also read.
 - Bank accounts: the active row (`status = "active"`, highest id) is the deposit account; the CA Oct 19 hire has none.
   A direct-deposit change can either add a new active row and deactivate the old one or edit last4 or
   `credential_ref` in place: all change the subject hash. With two active rows, payroll uses the highest id;

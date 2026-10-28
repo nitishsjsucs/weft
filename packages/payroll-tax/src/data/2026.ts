@@ -49,6 +49,11 @@ export interface TaxTables {
         allowanceCreditCents: number;
         /** rows: taxable income over `atLeastCents`: baseCents + (income - over) x rate */
         tables: Record<"single" | "married" | "hoh", Bracket[]>;
+        /**
+         * Flat rate on bonuses (and stock options) paid apart from regular wages, no allowances (EDD DE 231PS). Other
+         * supplemental wages take 6.6%; the supplemental wages Weft pays are bonuses.
+         */
+        supplementalBonusRate: string;
       };
       sdi: { employeeRate: string; wageBaseCents: null };
       sui: { wageBaseCents: number; newEmployerRate: string };
@@ -64,6 +69,7 @@ export interface TaxTables {
         tableAPublishedCents: Record<number, { single: number; married: number }>;
         /** Single biweekly table II-B as published, used to check the per-period derivation. */
         publishedSingleBiweekly: { atLeastCents: number; addCents: number; rate: string }[];
+        /** Supplemental wages paid separately, or in one payment that names each amount (NYS-50-T-NYS 1/26). */
         supplementalRate: string;
         methodIIIThresholdCents: number;
         /** Annual schedules (at least, base, rate). Recapture rows are data; do not "fix" them. */
@@ -143,6 +149,7 @@ export const TAX_2026: TaxTables = {
           married: rows([[0, 0, 0.011], [22158, 243.74, 0.022], [52528, 911.88, 0.044], [82904, 2248.42, 0.066], [115084, 4372.30, 0.088], [145448, 7044.33, 0.1023], [742958, 68169.60, 0.1133], [891542, 85004.17, 0.1243], [1000000, 98485.50, 0.1353], [1485906, 164228.58, 0.1463]]),
           hoh: rows([[0, 0, 0.011], [22173, 243.90, 0.022], [52530, 911.75, 0.044], [67716, 1579.93, 0.066], [83805, 2641.80, 0.088], [98990, 3978.08, 0.1023], [505208, 45534.18, 0.1133], [606251, 56982.35, 0.1243], [1000000, 105925.35, 0.1353], [1010417, 107334.77, 0.1463]]),
         },
+        supplementalBonusRate: "0.1023",
       },
       sdi: { employeeRate: "0.013", wageBaseCents: null },
       sui: { wageBaseCents: $(7000), newEmployerRate: "0.034" },

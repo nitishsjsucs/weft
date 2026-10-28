@@ -12,6 +12,11 @@ export interface StateInput {
   ytd: Record<string, number>; w4: W4Input; withholding: StateWithholdingInput;
   employerRates: { sui: EmployerRateInput | null; ett: EmployerRateInput | null };
   supplemental: boolean; collectNyDbl: boolean;
+  /**
+   * Cents of the check's gross that are supplemental wages (0 when none; their part of `wages.state_pit` is at most
+   * `wages.state_pit`), and whether the check carries supplemental wages alone. Ignored when `supplemental` is true.
+   */
+  supplementalCents?: number; supplementalOnly?: boolean;
 }
 export interface StateResult { lines: TaxCalcLine[]; trace: string[] }
 
@@ -26,14 +31,26 @@ function employerRateLine(state: string, code: "sui" | "ett", wages: number, ytd
   return { code, jurisdiction: state, payer: "employer", taxable_wages_cents: taxable, rate: r.rate, amount_cents: amt };
 }
 
+/** Regular method on the regular part and the flat rate on the supplemental part, summed into one PIT amount. */
+function splitPit(state: string, wages: number, supp: number, pit: (wagesCents: number, supplemental: boolean) => { amountCents: number; trace: string[] }) {
+  const regular = pit(wages - supp, false);
+  const flat = pit(supp, true);
+  const total = regular.amountCents + flat.amountCents;
+  return { amountCents: total, trace: [...regular.trace, ...flat.trace, `${state} PIT: regular ${fmt(regular.amountCents)} + supplemental ${fmt(flat.amountCents)} = ${fmt(total)}`] };
+}
+
 export function stateTaxes(s: StateInput, t: TaxTables): StateResult {
   const trace: string[] = [];
   const lines: TaxCalcLine[] = [];
   const ytdSui = s.ytd[`sui_wages:${s.state}`] ?? 0;
   const push = (l: TaxCalcLine | null) => { if (l) lines.push(l); };
+  const supp = s.supplemental ? 0 : Math.max(0, Math.min(s.wages.state_pit, s.supplementalCents ?? 0));
+  const alone = s.supplemental || (supp > 0 && (s.supplementalOnly ?? false));
   switch (s.state) {
     case "CA": {
-      const pit = californiaPit({ wagesCents: s.wages.state_pit, periods: s.periods, withholding: s.withholding, supplemental: s.supplemental }, t);
+      // EDD DE 231PS: a bonus paid with regular wages is withheld on the total as one regular payment; a check of
+      // supplemental wages alone takes the flat bonus rate.
+      const pit = californiaPit({ wagesCents: s.wages.state_pit, periods: s.periods, withholding: s.withholding, supplemental: alone }, t);
       trace.push(...pit.trace);
       lines.push({ code: "pit", jurisdiction: "CA", payer: "employee", taxable_wages_cents: s.wages.state_pit, rate: null, amount_cents: pit.amountCents });
       const sdi = t.states.CA.sdi;
@@ -45,7 +62,10 @@ export function stateTaxes(s: StateInput, t: TaxTables): StateResult {
       break;
     }
     case "NY": {
-      const pit = newYorkPit({ wagesCents: s.wages.state_pit, periods: s.periods, withholding: s.withholding, supplemental: s.supplemental }, t);
+      // NYS-50-T-NYS (1/26): supplemental wages paid separately, or in one payment that names each amount, take the
+      // 11.70% rate while the regular wages are withheld by the regular method.
+      const ny = (wagesCents: number, supplemental: boolean) => newYorkPit({ wagesCents, periods: s.periods, withholding: s.withholding, supplemental }, t);
+      const pit = alone ? ny(s.wages.state_pit, true) : supp ? splitPit("NY", s.wages.state_pit, supp, ny) : ny(s.wages.state_pit, false);
       trace.push(...pit.trace);
       lines.push({ code: "pit", jurisdiction: "NY", payer: "employee", taxable_wages_cents: s.wages.state_pit, rate: null, amount_cents: pit.amountCents });
       const pfl = newYorkPfl({ wagesCents: s.wages.pfl, ytdPflCents: s.ytd["tax:NY:pfl:employee"] ?? 0 }, t);

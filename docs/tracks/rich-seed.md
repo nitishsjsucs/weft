@@ -13,7 +13,8 @@ is empty, I want data everywhere", without moving a test, an e2e run, an eval wo
 - A rich world carries a `seed.profile` settings row (base worlds carry none, so the base digest is unchanged).
   `POST /v1/sim/reset` rebuilds the world with the profile it was seeded with, or the one in `{ profile }`.
 - Base digest: unchanged by the rich layer (`950933e7ed6a...10d9` when this track landed; re-pinned on 2026-10-23 to
-  `dca6930b3d5e...c6c4` by the clean-workspace copy change), checked by `packages/seed/test/digest-hosted.test.ts` and the
+  `dca6930b3d5e...c6c4` by the clean-workspace copy change, and on 2026-10-28 to `2be8bebc761c...466a` when the payroll
+  engine began counting each health plan's employer share), checked by `packages/seed/test/digest-hosted.test.ts` and the
   eval suite's pinned digests. The rich digest is the same on every seed; it is not pinned, so the layer can grow.
 
 ## Rules the layer keeps
