@@ -313,7 +313,8 @@ const EXTRAS: Check[] = [
       for (;;) {
         const res = await fetch(`${e.o.url}${path}`, { headers: await headers(), signal: AbortSignal.timeout(30_000) });
         if (res.status === 200) { first = res; break; }
-        ensure(res.status === 202, `the PDF route answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
+        // The message reads the body only when it is an error: a 202 (render queued) body is drained below.
+        if (res.status !== 202) throw new Error(`the PDF route answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
         await res.arrayBuffer();
         if (Date.now() - t0 > 120_000) throw new Error("the offer letter PDF was not rendered within 120 s");
         await sleep(5000);
