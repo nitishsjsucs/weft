@@ -2,11 +2,14 @@
 // has data (WEFT_SEED_PROFILE=rich, the default for `pnpm dev`). Tests, `pnpm e2e`, `pnpm demo` and the eval worlds
 // keep the base profile, so their digests and golden numbers never see this layer.
 //
-// Rules: it only adds rows, never edits a planted row (the four pay runs, Ruth's coverage conflict, the 8 expenses in
-// review, the DE 2088 flow, Noor's offer, the open October reconciliation). Ids come from the same id counters the app
-// uses, timestamps are fixed sim-clock instants before the seed time, every domain is *.example, and nothing here
-// calls a model. The agent's runs are real: the showcase runs (./showcase.ts), recorded once on the live model by
-// `pnpm seed:record-showcase`, are replayed as the last step, on exactly the world this layer builds before them.
+// Rules: it adds rows and never changes what a planted row says (the four pay runs, Ruth's coverage conflict, the 8
+// expenses in review, the DE 2088 flow, Noor's offer, the open October reconciliation). It only completes the records
+// its own story implies: Noor's offer gets its send records, base rows get dates before the history around them, and
+// the base world's one action takes its place in the time-ordered log, its references moving with it. Ids come from
+// the same id counters the app uses, timestamps are fixed sim-clock instants before the seed time, every domain is
+// *.example, and nothing here calls a model. The agent's runs are real: the showcase runs (./showcase.ts), recorded
+// once on the live model by `pnpm seed:record-showcase`, are replayed as the last step, on exactly the world this layer
+// builds before them.
 import { and, asc, eq, sql } from "drizzle-orm";
 import { PREBUILT } from "@weft/routines";
 import {
