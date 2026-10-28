@@ -34,10 +34,12 @@ async function seeded<T>(profile: SeedProfile | "world", read: (db: Db, verify: 
 /** The planted rows the rich layer must leave alone: the four Weft pay runs and their paychecks, YTD, the base
  * expenses, time-off requests and ledger, offers, notices, filings, compliance items and the first action. The one
  * thing the rich layer adds to a planted paycheck is the recorded pre-payroll review's flag explanation (asserted
- * apart). */
+ * apart). The rich layer writes the action log in time order, so the base world's one action (the NY raise) keeps its
+ * ids and contents at a new seq, and the raise's paycheck flag cites that seq (both asserted apart). */
 async function planted(db: Db): Promise<string> {
   const q = (s: string) => db.all<Record<string, unknown>>(sql.raw(s));
-  const own = (rows: Record<string, unknown>[]) => rows.map(({ explanation: _e, explanation_source: _s, explanation_run_id: _r, ...rest }) => rest);
+  const own = (rows: Record<string, unknown>[]) => rows.map(({ explanation: _e, explanation_source: _s, explanation_run_id: _r, ...rest }) =>
+    ({ ...rest, flags_json: String(rest.flags_json).replace(/"created_action_seq":\d+/g, '"created_action_seq":"the raise"') }));
   return JSON.stringify({
     runs: await q(`SELECT * FROM payroll_runs WHERE tax_data_version != 'imported' ORDER BY id`),
     checks: own(await q(`SELECT p.* FROM paychecks p JOIN payroll_runs r ON r.id = p.payroll_run_id WHERE r.tax_data_version != 'imported' ORDER BY p.id`)),
@@ -45,14 +47,16 @@ async function planted(db: Db): Promise<string> {
     expenses: await q(`SELECT * FROM expenses WHERE id <= 'exp_0014' ORDER BY id`),
     requests: await q(`SELECT * FROM time_off_requests WHERE id <= 'tor_0006' ORDER BY id`),
     ledger: await q(`SELECT * FROM time_off_ledger WHERE id <= 'tol_0138' ORDER BY id`),
-    offers: await q(`SELECT * FROM offers WHERE id = 'offr_0001'`),
+    // Noor's offer, less the send records the rich layer completes (created, sent, expiry and letter; asserted apart).
+    offers: (await q(`SELECT * FROM offers WHERE id = 'offr_0001'`)).map(({ created_at: _c, sent_at: _s, expires_on: _e, document_id: _d, ...rest }) => rest),
     notices: await q(`SELECT * FROM notices WHERE id = 'ntc_0001'`),
     filings: await q(`SELECT * FROM filings WHERE id <= 'fil_0013' ORDER BY id`),
     items: await q(`SELECT * FROM compliance_items WHERE id <= 'cal_0052' ORDER BY id`),
-    action1: await q(`SELECT * FROM actions WHERE seq = 1`),
-    // The two planted workers the rich layer offboards, as offboarding.start does: Owen Mercer (status and updated_at)
-    // and Jonah Pell, whose open resignation also sets his end date to his last day.
-    workers: (await q(`SELECT * FROM workers WHERE id <= 'wrk_0051' ORDER BY id`)).map((w) => (w.first_name === "Owen" && w.last_name === "Mercer" ? { ...w, status: null, updated_at: null }
+    raise: (await q(`SELECT * FROM actions WHERE action_id = 'act_0001'`)).map(({ seq: _s, prev_hash: _p, hash: _h, ...rest }) => rest),
+    // The two planted workers the rich layer offboards, as offboarding.start does: Owen Mercer (status and updated_at,
+    // and the personal address his COBRA notice goes to) and Jonah Pell, whose open resignation also sets his end date
+    // to his last day. Every base worker is dated before their start date (created_at), not at the seed instant.
+    workers: (await q(`SELECT * FROM workers WHERE id <= 'wrk_0051' ORDER BY id`)).map((w): Record<string, unknown> => ({ ...w, created_at: null })).map((w) => (w.first_name === "Owen" && w.last_name === "Mercer" ? { ...w, status: null, personal_email: null, updated_at: null }
       : w.id === "wrk_0016" ? { ...w, status: null, end_date: null, updated_at: null } : w)),
     recon: await q(`SELECT * FROM benefit_recon_findings WHERE month = '2026-10'`),
   });
@@ -260,10 +264,48 @@ describe("seed profiles", () => {
       // No claim predates its worker's start date unless it is the pre-start equipment stipend.
       const early2 = await db.all<{ id: string; p: string }>(sql`SELECT e.id, e.business_purpose AS p FROM expenses e JOIN workers w ON w.id = e.worker_id WHERE e.transaction_date < w.start_date`);
       for (const e of early2) expect(e.p, e.id).toMatch(/^Pre-start equipment stipend/);
-      // Owen Mercer's last day has passed: he is offboarding with an open case whose one open step is final pay.
-      const owen = await db.all<{ st: string; c: string; open: number }>(sql`SELECT w.status AS st, c.status AS c, (SELECT COUNT(*) FROM offboarding_steps s WHERE s.case_id = c.id AND s.status != 'done') AS open
+      // Owen Mercer's last day has passed: he is offboarding with an open case. His access and laptop were closed out on
+      // the last day; final pay is open, and the COBRA notice and the benefits end wait for it (offboarding AFTER_FINAL_PAY).
+      const owen = await db.all<{ st: string; c: string; open: string }>(sql`SELECT w.status AS st, c.status AS c,
+        (SELECT group_concat(kind, ',') FROM (SELECT kind FROM offboarding_steps s WHERE s.case_id = c.id AND s.status = 'pending' ORDER BY kind)) AS open
         FROM workers w JOIN offboarding_cases c ON c.worker_id = w.id WHERE w.first_name = 'Owen' AND w.last_name = 'Mercer'`);
-      expect(owen).toEqual([{ st: "offboarding", c: "open", open: 1 }]);
+      expect(owen).toEqual([{ st: "offboarding", c: "open", open: "benefits_terminate,cobra_notice,final_pay" }]);
+      // No case runs a COBRA or benefits step before its final pay, and no one has an SSO account to deactivate.
+      const early3 = await db.all<{ id: string }>(sql`SELECT s.id FROM offboarding_steps s JOIN offboarding_steps f ON f.case_id = s.case_id AND f.kind = 'final_pay'
+        WHERE s.kind IN ('cobra_notice', 'benefits_terminate') AND s.status = 'done' AND f.status NOT IN ('done', 'skipped')`);
+      expect(early3).toEqual([]);
+      expect((await db.all<{ s: string }>(sql`SELECT DISTINCT status AS s FROM offboarding_steps WHERE kind = 'sso_deactivate'`)).map((x) => x.s)).toEqual(["skipped"]);
+      // Weft's IT accounts mirror the simulated identity provider: same handle, groups and status.
+      const unmirrored = await db.all<{ id: string }>(sql`SELECT a.id FROM it_accounts a LEFT JOIN sim_idp_accounts s ON s.id = a.sim_ref
+        WHERE s.id IS NULL OR s.status != a.status OR s.groups_json != a.groups_json OR s.handle != a.handle`);
+      expect(unmirrored).toEqual([]);
+      // The action log reads forward in time, and the raise's paycheck flag cites the raise where it now sits.
+      expect((await db.all<{ n: number }>(sql`SELECT COUNT(*) AS n FROM actions a JOIN actions b ON b.seq = a.seq + 1 WHERE b.ts < a.ts`))[0]!.n).toBe(0);
+      const raise = (await db.all<{ seq: number }>(sql`SELECT seq FROM actions WHERE action_id = 'act_0001'`))[0]!.seq;
+      expect((await db.all<{ s: number }>(sql`SELECT json_extract(j.value, '$.evidence.created_action_seq') AS s FROM paychecks p, json_each(p.flags_json) j
+        WHERE json_extract(j.value, '$.evidence.created_action_seq') IS NOT NULL`)).map((x) => x.s)).toEqual([raise]);
+      expect((await db.all<{ s: number }>(sql`SELECT created_action_seq AS s FROM pay_rates WHERE created_action_seq IS NOT NULL`)).map((x) => x.s)).toEqual([raise]);
+      // Noor's offer was sent as an offer is sent: dated, with an expiry, its letter and the email.
+      const [noor] = await db.all<{ sent: string | null; exp: string | null; doc: string | null; mail: number }>(sql`SELECT o.sent_at AS sent, o.expires_on AS exp,
+        (SELECT d.kind FROM documents d WHERE d.id = o.document_id AND d.offer_id = o.id) AS doc,
+        (SELECT COUNT(*) FROM sim_email_messages m WHERE m.related_ref = o.id AND m.kind = 'offer_sent') AS mail FROM offers o WHERE o.id = 'offr_0001'`);
+      expect(noor).toMatchObject({ doc: "offer_letter", mail: 1 });
+      expect(noor!.sent! < SEED_CLOCK && noor!.exp! > SEED_CLOCK.slice(0, 10)).toBe(true);
+      // Every Greenhouse application a link or sync item names is one the simulator holds, so ats.get_hire reads it.
+      const missing = await db.all<{ r: string }>(sql`SELECT l.ext_id AS r FROM ext_links l WHERE l.vendor = 'greenhouse' AND NOT EXISTS
+        (SELECT 1 FROM sim_vendor_records v WHERE v.vendor = 'greenhouse' AND v.kind = 'application' AND v.ext_id = l.ext_id)`);
+      expect(missing).toEqual([]);
+      const resolvedEarly = await db.all<{ id: string }>(sql`SELECT id FROM sync_items WHERE resolved_at IS NOT NULL AND resolved_at < created_at`);
+      expect(resolvedEarly).toEqual([]);
+      // A switched-off routine has no scheduled run.
+      const offButRan = await db.all<{ r: string }>(sql`SELECT DISTINCT r.routine_id AS r FROM routine_runs r JOIN routines t ON t.id = r.routine_id WHERE t.enabled = 0 AND r.trigger_ref LIKE 'cron:%'`);
+      expect(offButRan).toEqual([]);
+      // Every worker's memory dossier states the status and end date the row holds.
+      for (const w of await db.all<{ id: string; st: string; end: string | null }>(sql`SELECT id, status AS st, end_date AS end FROM workers`)) {
+        const note = readFileSync(join(dir, "companies", "cmp_larkspur", "memory", "entities", "people", `${w.id}.md`), "utf8");
+        expect(note, w.id).toContain(`- Status ${w.st} (`);
+        if (w.end) expect(note, w.id).toContain(`- End date ${w.end} (`);
+      }
       // Jonah Pell's open resignation reads the same way everywhere: he is offboarding, with his last day as his end date.
       const jonah = await db.all<{ st: string; end: string | null; c: string }>(sql`SELECT w.status AS st, w.end_date AS end, c.status AS c FROM workers w JOIN offboarding_cases c ON c.worker_id = w.id WHERE w.id = 'wrk_0016'`);
       expect(jonah).toEqual([{ st: "offboarding", end: "2026-11-13", c: "open" }]);
