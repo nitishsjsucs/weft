@@ -205,7 +205,7 @@ describe("the rich world's memory on SqlRepo", () => {
     // rewrites or adds, and the timeline bullets of its last 25 actions (24: the raise already has one), then the 9
     // bullets the recorded showcase runs' actions appended (packages/seed/src/rich/showcase.json), after the two initial
     // commits.
-    expect(commits).toHaveLength(59);
+    expect(commits).toHaveLength(60);
     expect(await sqlRepo.head()).toBe(commits.at(-1));
     expect(await sqlRepo.list()).toEqual(git(gitRoot, ["ls-files"]).trim().split("\n"));
     expect((await sqlRepo.list())).toHaveLength(105);

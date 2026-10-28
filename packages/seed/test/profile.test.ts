@@ -154,8 +154,8 @@ describe("seed profiles", () => {
         expect(rr?.r, n.w).toBe("rt_pre_payroll");
       }
       const submit = await db.all<{ h: string; d: string; m: number | null }>(sql`SELECT headline AS h, diff_json AS d, money_cents AS m FROM proposals WHERE command = 'payroll.submit_run' AND status = 'pending'`);
-      expect(submit.map((x) => x.h)).toEqual(["Submit the Oct 16 to Oct 31 payroll (payday Oct 30): 47 paychecks, total cost $267,919.36"]);
-      expect(submit[0]!.m).toBe(26_791_936);
+      expect(submit.map((x) => x.h)).toEqual(["Submit the Oct 16 to Oct 31 payroll (payday Oct 30): 46 paychecks, total cost $281,089.19"]);
+      expect(submit[0]!.m).toBe(28_108_919);
       expect(submit[0]!.d).not.toMatch(/wrk_\d{4}/);
       // Every planted proposal carries its command's own risk class, and every submit moves the run's own total.
       const props = await db.all<{ id: string; command: string; args: string; risk: string; m: number | null; h: string; status: string; run: string | null }>(sql`SELECT id, command, args_json AS args, risk, money_cents AS m, headline AS h, status,

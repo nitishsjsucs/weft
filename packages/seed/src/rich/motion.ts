@@ -460,12 +460,13 @@ async function seedItAndContractors(L: MotionApi, ws: W[], hireId: string | null
       sha256: sha256Hex(body), createdAt: pt(w.startDate, 9), sentAt: pt(w.startDate, 9), signedAt: pt(w.startDate, 15) });
     L.bump("documents"); L.bump("devices");
   }
-  // The accepted hire's accounts are being provisioned ahead of the start date.
+  // The accepted hire's accounts were provisioned ahead of the start date. None is left provisioning: the identity
+  // provider finishes one on its next tick and Weft's copy would not follow it (no sync from the provider yet).
   if (hireId) {
     const hire = (await tx.select().from(workers).where(eq(workers.id, hireId)))[0];
     if (hire) {
       // The groups every employee's accounts start in (it step defaultGroups), at the checklist's IT accounts step.
-      for (const [system, status] of [["google_ws", "active"], ["chat", "active"], ["github", "provisioning"]] as const) {
+      for (const [system, status] of [["google_ws", "active"], ["chat", "active"], ["github", "active"]] as const) {
         await idpAccount(L, hireId, system, handleFor(system, hire.firstName, hire.lastName), defaultGroups(system, "hardware"), status, pt("2026-10-12", 11));
       }
     }
