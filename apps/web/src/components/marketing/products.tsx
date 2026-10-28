@@ -57,7 +57,7 @@ function BenefitsUI() {
     <Panel>
       <div className="flex items-center justify-between"><span className="font-medium text-gray-12">Juniper PPO 1500</span></div>
       <div className="mt-3 grid grid-cols-2 gap-2">
-        {[["Employee only", "$95.00"], ["Family", "$310.00"], ["Employer", "$380.00"], ["Enrolled", "30 of 48"]].map(([k, v]) => (
+        {[["Employee only", "$95.00"], ["Family", "$310.00"], ["Employer", "$380.00"], ["Enrolled", "29 of 47"]].map(([k, v]) => (
           <div key={k} className="rounded-md bg-gray-2 px-2 py-1.5"><div className="text-0 text-gray-10">{k}</div><div className="font-medium text-gray-12 tabular-nums">{v}</div></div>
         ))}
       </div>
