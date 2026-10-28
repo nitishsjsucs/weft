@@ -68,10 +68,12 @@ export function calculatePaycheck(input: PaycheckInput, tables: TaxTables = TAX_
   const fu = futa({ futaWagesCents: w.futa, ytdFutaWagesCents: ytd("futa_wages") }, t);
   taxes.push(fu.line);
   trace.push(fu.trace);
+  // State income tax splits like FIT: pre-tax deductions reduce the regular part first, so the supplemental part is
+  // min(state PIT wages, supplemental cents); each state decides how the two parts are withheld.
   const st = stateTaxes({
     state, periods, ytd: input.ytd, w4: input.w4, withholding: input.state, employerRates: input.employerRates, supplemental,
     wages: { state_pit: w.state_pit, sui: w.sui, sdi: w.sdi, pfl: w.pfl, dbl: w.dbl, famli: w.famli },
-    collectNyDbl: input.collectNyDbl ?? true,
+    collectNyDbl: input.collectNyDbl ?? true, supplementalCents: suppCents, supplementalOnly: suppCents > 0 && suppCents >= gross,
   }, t);
   taxes.push(...st.lines);
   trace.push(...st.trace);

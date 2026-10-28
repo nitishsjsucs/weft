@@ -28,7 +28,9 @@ export interface PaycheckInput {
   /**
    * Wave 2 (w2-offboarding, additive): cents of this paycheck's gross that are supplemental wages paid with regular
    * wages (for example a bonus on an off-cycle run). Federal income tax withholds the regular method on the rest and
-   * the optional flat rate on these (Pub 15 section 7, separately identified). Ignored when `supplemental` is true.
+   * the optional flat rate on these (Pub 15 section 7, separately identified). NY withholds its 11.70% rate on these
+   * (NYS-50-T-NYS); CA withholds the total as one regular payment unless the check has no regular wages, when its flat
+   * bonus rate applies (EDD DE 231PS). Ignored when `supplemental` is true.
    */
   supplementalCents?: number;
   /** NY DBL: the employer collects the employee share (default true). */

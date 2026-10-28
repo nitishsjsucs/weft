@@ -1,12 +1,17 @@
 // California PIT: EDD Method B (exact calculation), computed on an annual basis and prorated back to the period,
 // which EDD permits (research/domain.md 2.1). Steps: low income exemption, estimated deduction, standard deduction,
-// tax rate table, exemption allowance credit.
+// tax rate table, exemption allowance credit. A bonus paid apart from regular wages takes the flat bonus rate instead
+// (EDD DE 231PS); a bonus paid with regular wages is withheld on the total, as one regular payment.
 import type { TaxTables } from "../data/2026";
 import { bracketTax, D, dec, fmt, pct, roundCents } from "../math";
 import type { StateWithholdingInput } from "../types";
 
 export function californiaPit(input: { wagesCents: number; periods: number; withholding: StateWithholdingInput; supplemental: boolean }, t: TaxTables): { amountCents: number; trace: string[] } {
   const ca = t.states.CA.incomeTax;
+  if (input.supplemental) {
+    const amt = roundCents(dec(input.wagesCents).times(ca.supplementalBonusRate));
+    return { amountCents: amt, trace: [`CA PIT supplemental (bonus paid apart from regular wages): ${fmt(input.wagesCents)} x ${pct(ca.supplementalBonusRate)} = ${fmt(amt)}`] };
+  }
   const status = normalizeCaStatus(input.withholding.filingStatus);
   const allowances = input.withholding.allowances;
   const extra = input.withholding.extraCents ?? 0;
