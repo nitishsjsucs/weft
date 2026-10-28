@@ -29,7 +29,11 @@ async function stragglers(exec: ReadOnlyExecutor, companyId: string): Promise<{ 
 }
 
 /** The nudge text names the hire and the open tasks, with no numbers (comms.send_message grounds numbers). */
-export const nudgeText = (s: Straggler) => `Friendly reminder for ${s.name}: please finish ${s.open_titles.join(", ")} in your new-hire portal so payroll can pay you on time. Reply here if anything is unclear.`;
+export const nudgeText = (s: Straggler) => {
+  const t = s.open_titles.map((x) => `"${x}"`);
+  const list = t.length <= 1 ? (t[0] ?? "") : `${t.slice(0, -1).join(", ")} and ${t[t.length - 1]}`;
+  return `Friendly reminder for ${s.name}: please finish ${list} in your new-hire portal so payroll can pay you on time. Reply here if anything is unclear.`;
+};
 
 export const onboardingNudge: Precheck = async (ctx, exec) => {
   const data = await stragglers(exec, ctx.companyId);
