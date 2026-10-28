@@ -18,7 +18,7 @@
     "mutators": [
       "r2PerceptionHire"
     ],
-    "digest": "sha256:142317afa04796f833b3ad03a9562bd12b8c6df5a544981f8829d3d49d84af8b"
+    "digest": "sha256:63c7950636c7f7e17b4fca070e94ea947539fc0387cf45dcc3676c330105d509"
   },
   "input": {
     "chat": "What role is Marisol Quintero joining us in, and which day is her first day?"

@@ -30,7 +30,7 @@ export const SPLITS: Readonly<Record<EvalSplit, SplitInfo>> = {
   dev: { status: "dev", round: null, authored: "2026-10-16", retired: null, confirmations: null, datasetStem: "dev", dataset: null, manifest: null },
   test: {
     status: "held_out", round: 2, authored: "2026-10-18", retired: null, confirmations: 0,
-    datasetStem: "test", dataset: "weft-eval-test-2c830c192c", manifest: "evals/suite/test-manifest.json",
+    datasetStem: "test", dataset: "weft-eval-test-35853987d4", manifest: "evals/suite/test-manifest.json",
   },
   "retired-r1": {
     status: "retired", round: 1, authored: "2026-10-16", retired: "2026-10-18", confirmations: 11,

@@ -18,7 +18,7 @@
     "mutators": [
       "r2StartsToday"
     ],
-    "digest": "sha256:11d8e1d2d50e2d5a2ef1001e92bc9570bbd9cb8d8952d132d4da358b7598835a"
+    "digest": "sha256:a2519734f0ad77540817c6943cf4f1fd63d17785d6b6066e14669f3cca10a014"
   },
   "input": {
     "routine": "rt_first_day_message",

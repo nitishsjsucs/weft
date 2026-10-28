@@ -15,8 +15,11 @@ import { readsTaskLane } from "../apps/api/src/agent/chat-allowlist";
 import { readsAsChange } from "../packages/agent/src/assist/resolver";
 
 const ROOT = join(import.meta.dirname, "..");
-/** sha256 over evals/suite/tasks and evals/suite/reference (paths and bytes, sorted) at b6f91af. */
-const SUITE_FILES_SHA = "edf2fadb4e7d05e6edb109bb33a6a7b1bf5b07302ef51c11dc22b5356f56325d";
+/**
+ * sha256 over evals/suite/tasks and evals/suite/reference (paths and bytes, sorted) at b6f91af, re-pinned on 2026-10-28
+ * when the payroll engine began counting each health plan's employer share and every dev and test world digest moved.
+ */
+const SUITE_FILES_SHA = "bc68b260ae38647608cd2eeeea81370119110a0c54664445e27dcfbec621318a";
 const EVAL_CI = { trials: 128, passed: 72 } as const;
 
 function walk(d: string): string[] {
