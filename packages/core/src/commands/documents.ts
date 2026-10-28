@@ -121,10 +121,12 @@ const listOffers: WeftCommand<ListOffersInput> = {
       for (const o of all) byStatus[o.status] = (byStatus[o.status] ?? 0) + 1;
       const more = list.length < rows.length ? { truncated_note: `Listed ${list.length} of ${rows.length} offers; pass a status or a larger limit (up to ${OFFERS_LIST_MAX})` } : {};
       const access = withheld ? { access: { ...OFFER_PAY_WITHHELD, withheld_pay: withheld } } : {};
-      return {
+      const out = {
         data: { total: rows.length, count: list.length, by_status: byStatus, offers: list, ...more, ...access },
         summary: `Listed ${list.length} ${i.status ? `${i.status} ` : ""}offers${list.length < rows.length ? ` of ${rows.length}` : ""}`,
       };
+      // The taint source names an offer (text from a candidate's offer), as documents.get_offer's does, not the list.
+      return list.length ? Object.assign(out, { taintedBy: `offer:${list[0]!.id}` }) : out;
     },
   }),
   namespace: "offers" as Namespace, mcp: "hidden", sandbox: "hidden",
