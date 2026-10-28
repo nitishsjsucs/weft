@@ -6,7 +6,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { HandoffKind, HandoffStatus, NotFound, Unauthorized } from "@weft/contracts";
-import { getHandoff, listHandoffs, scopeHandoffs, toHandoffDto } from "../../../../packages/core/src/compliance/handoffs";
+import { assigneeNames, getHandoff, listHandoffs, scopeHandoffs, toHandoffDto } from "../../../../packages/core/src/compliance/handoffs";
 import type { Weft, WeftEnv } from "../http/context";
 import { viewerScope } from "../http/scope";
 import { stubRoutes } from "../http/stub";
@@ -23,13 +23,14 @@ export function handoffsRoutes(weft: Weft): Hono<WeftEnv> {
     const companyId = c.var.session?.companyId ?? "cmp_larkspur";
     let rows = (await scopeHandoffs(weft.db, companyId, await viewerScope(weft, c), await listHandoffs(weft.db, companyId, q))).shown;
     if (page.afterId) rows = rows.filter((x) => x.id > page.afterId!);
-    return c.json(toPage(rows.slice(0, page.limit + 1).map(toHandoffDto), page.limit));
+    const names = await assigneeNames(weft.db, companyId, rows);
+    return c.json(toPage(rows.slice(0, page.limit + 1).map((h) => toHandoffDto(h, names)), page.limit));
   });
   r.get("/v1/handoffs/:id", async (c) => {
     const companyId = c.var.session?.companyId ?? "cmp_larkspur";
     const h = await getHandoff(weft.db, companyId, c.req.param("id"));
     if (!h || !(await scopeHandoffs(weft.db, companyId, await viewerScope(weft, c), [h])).shown.length) throw new NotFound(`No hand-off ${c.req.param("id")}`);
-    return c.json(toHandoffDto(h));
+    return c.json(toHandoffDto(h, await assigneeNames(weft.db, companyId, [h])));
   });
   r.post("/v1/handoffs/:id/resolve", async (c) => {
     const s = c.var.session;

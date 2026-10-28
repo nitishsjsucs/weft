@@ -19,7 +19,7 @@ import { AGENCY_LABELS } from "../tax/queries";
 import { ratesAlreadyInEffect } from "../tax/writes";
 import { parseExtract } from "../notices/queries";
 import { listCalendar, refreshCalendar, scopeCalendar } from "../compliance/calendar";
-import { evidenceFor, getHandoff, HANDOFF_ASSIGNEE, handoffEmail, listHandoffs, openCaseFor, scopeHandoffs, toHandoffDto } from "../compliance/handoffs";
+import { assigneeNames, evidenceFor, getHandoff, HANDOFF_ASSIGNEE, handoffEmail, listHandoffs, openCaseFor, scopeHandoffs, toHandoffDto } from "../compliance/handoffs";
 import { isPreparable, prepareFiling, type PreparedFiling } from "../compliance/prepare";
 import { periodBounds, RULE_BY_FORM } from "../compliance/rules";
 import { addDays, ensureCourses, getAssignment, listAssignments, missingAssignments, RULE_BY_CODE } from "../compliance/training";
@@ -234,7 +234,8 @@ const listHandoffsCmd = readCommand({
   async run(i: ListHandoffsInput, ctx, deps) {
     const scope = await readScopeOf(deps.tx, ctx);
     const { shown, withheld } = await scopeHandoffs(deps.tx, ctx.companyId, scope, await listHandoffs(deps.tx, ctx.companyId, { kind: i.kind, status: i.status }));
-    const rows = shown.map(toHandoffDto);
+    const names = await assigneeNames(deps.tx, ctx.companyId, shown);
+    const rows = shown.map((h) => toHandoffDto(h, names));
     const cases = rows.map((c) => ({ id: c.id, kind: c.kind, reason: c.reason, subject_ref: c.subjectRef, status: c.status, assignee: c.assigneeName, created_at: c.createdAt,
       ...(isDetailed(i) ? { summary: c.summary, evidence: c.evidence, run_id: c.runId, resolved_at: c.resolvedAt } : {}) }));
     return { data: { count: cases.length, cases, ...(scope && withheld ? { access: reportsAccess(scope, "hand-offs about a person", withheld) } : {}) }, summary: `Listed ${cases.length} hand-offs` };
