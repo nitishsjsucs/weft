@@ -22,6 +22,16 @@ export function balanceForms(b: { availableMinutes: number; usedMinutes: number;
   return { ...timeForms("available", b.availableMinutes), ...timeForms("used", b.usedMinutes), ...timeForms("holds", b.holdsMinutes) };
 }
 
+/**
+ * Available as a person reads it: never below the policy's floor (0 unless the policy allows a negative balance).
+ * What pending and approved requests hold beyond it is `overHeld`, stated apart: a request the balance cannot cover
+ * (one filed inside the waiting period, say) holds its minutes, but the balance does not go below the floor.
+ */
+export function shownAvailable(availableMinutes: number, allowNegativeMinutes: number): { available: number; overHeld: number } {
+  const floor = allowNegativeMinutes > 0 ? -allowNegativeMinutes : 0;
+  return availableMinutes < floor ? { available: floor, overHeld: floor - availableMinutes } : { available: availableMinutes, overHeld: 0 };
+}
+
 /** A balance in minutes, hours and days. */
 const balanceOfMinutes = (minutes: number) => ({ minutes, hours: hoursOf(minutes), days: daysOf(minutes) });
 
@@ -47,23 +57,40 @@ export const minuteTotal = (minutes: number) => ({ requested_minutes: minutes, .
 export const REQUEST_TOTALS_BY = ["worker", "policy"] as const;
 export type RequestTotalsBy = (typeof REQUEST_TOTALS_BY)[number];
 
+/** Statuses whose minutes are time off (asked for, approved or taken); denied and cancelled requests are not. */
+export const COUNTED_STATUSES: ReadonlySet<string> = new Set(["pending", "approved", "taken"]);
+const STATUS_ORDER = ["pending", "approved", "taken", "denied", "cancelled"];
+
 /**
- * Totals of time-off requests: `totals` over every row, then `by_worker` and `by_policy` when asked for, so "how many
- * days has each person asked for" is a field and never a sum the model adds up. Entries sort by minutes, largest
- * first, then by key.
+ * Totals of time-off requests: `totals`, then `by_worker` and `by_policy` when asked for, so "how many days has each
+ * person asked for" is a field and never a sum the model adds up. Each total counts the pending, approved and taken
+ * requests (denied and cancelled ones are not time off), unless the read was filtered to one status, and splits every
+ * listed request by status. Entries sort by minutes, largest first, then by key.
  */
 export function requestTotals(
-  rows: readonly { workerId: string; policyId: string; requestedMinutes: number }[], by: readonly RequestTotalsBy[],
-  names: (workerId: string) => string, policyName: (policyId: string) => string,
+  rows: readonly { workerId: string; policyId: string; requestedMinutes: number; status: string }[], by: readonly RequestTotalsBy[],
+  names: (workerId: string) => string, policyName: (policyId: string) => string, opts: { oneStatus?: boolean } = {},
 ): Record<string, unknown> {
-  const group = (key: (r: (typeof rows)[number]) => string) => {
+  const counts = (r: (typeof rows)[number]) => opts.oneStatus || COUNTED_STATUSES.has(r.status);
+  const split = (xs: readonly (typeof rows)[number][]) => {
     const m = new Map<string, { count: number; minutes: number }>();
-    for (const r of rows) { const g = m.get(key(r)) ?? { count: 0, minutes: 0 }; g.count++; g.minutes += r.requestedMinutes; m.set(key(r), g); }
-    return [...m.entries()].sort(([a, x], [b, y]) => y.minutes - x.minutes || (a < b ? -1 : a > b ? 1 : 0));
+    for (const r of xs) { const g = m.get(r.status) ?? { count: 0, minutes: 0 }; g.count++; g.minutes += r.requestedMinutes; m.set(r.status, g); }
+    const rank = (s: string) => (STATUS_ORDER.includes(s) ? STATUS_ORDER.indexOf(s) : STATUS_ORDER.length);
+    return Object.fromEntries([...m].sort(([a], [b]) => rank(a) - rank(b) || (a < b ? -1 : 1)).map(([k, g]) => [k, { count: g.count, ...minuteTotal(g.minutes) }]));
   };
-  const out: Record<string, unknown> = { totals: { count: rows.length, ...minuteTotal(rows.reduce((s, r) => s + r.requestedMinutes, 0)) } };
-  if (by.includes("worker")) out.by_worker = group((r) => r.workerId).map(([id, g]) => ({ worker: names(id), count: g.count, ...minuteTotal(g.minutes) }));
-  if (by.includes("policy")) out.by_policy = group((r) => r.policyId).map(([id, g]) => ({ policy: policyName(id), count: g.count, ...minuteTotal(g.minutes) }));
+  const total = (xs: readonly (typeof rows)[number][]) => {
+    const c = xs.filter(counts);
+    return { count: c.length, ...minuteTotal(c.reduce((s, r) => s + r.requestedMinutes, 0)), by_status: split(xs) };
+  };
+  const group = (key: (r: (typeof rows)[number]) => string) => {
+    const m = new Map<string, (typeof rows)[number][]>();
+    for (const r of rows) m.set(key(r), [...(m.get(key(r)) ?? []), r]);
+    return [...m.entries()].map(([k, xs]) => [k, total(xs)] as const).sort(([a, x], [b, y]) => y.requested_minutes - x.requested_minutes || (a < b ? -1 : a > b ? 1 : 0));
+  };
+  const left = opts.oneStatus ? 0 : rows.filter((r) => !counts(r)).length;
+  const out: Record<string, unknown> = { totals: { ...total(rows), ...(left ? { note: `count and hours leave out ${left} denied or cancelled requests; by_status lists every status` } : {}) } };
+  if (by.includes("worker")) out.by_worker = group((r) => r.workerId).map(([id, g]) => ({ worker: names(id), ...g }));
+  if (by.includes("policy")) out.by_policy = group((r) => r.policyId).map(([id, g]) => ({ policy: policyName(id), ...g }));
   return out;
 }
 

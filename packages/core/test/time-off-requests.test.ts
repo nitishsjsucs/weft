@@ -45,13 +45,16 @@ async function referenceListRequests(i: Input, ctx: ExecContext, tx: DbTx) {
   for (const r of rows) {
     const w = ws.get(r.workerId);
     const dto = requestDto(r);
+    // The read shape after fix group data-tools: balance_without_this_request only on open (pending, approved) rows.
+    const { balance_now, balance_without_this_request } = await balanceAround(r);
     requests.push({
       ...dto, workerName: w ? displayName(w) : r.workerId, departmentId: w?.departmentId ?? null, policyName: pols.get(r.policyId)?.name ?? r.policyId, typeKind: pols.get(r.policyId)?.typeKind ?? null, source: r.source, extRef: r.extRef,
-      ...timeForms("requested", r.requestedMinutes), submitted_date: ptDateOf(r.createdAt), decided_date: r.decidedAt ? ptDateOf(r.decidedAt) : null, ...(await balanceAround(r)),
+      ...timeForms("requested", r.requestedMinutes), submitted_date: ptDateOf(r.createdAt), decided_date: r.decidedAt ? ptDateOf(r.decidedAt) : null,
+      balance_now, ...(r.status === "pending" || r.status === "approved" ? { balance_without_this_request } : {}),
       ...(holidaysNote(dto.days) ? { holidays_note: holidaysNote(dto.days) } : {}),
     });
   }
-  const totals = requestTotals(rows, i.totals_by ?? [], (id) => (ws.get(id) ? workerRef(ws.get(id)!) : id), (id) => pols.get(id)?.name ?? id);
+  const totals = requestTotals(rows, i.totals_by ?? [], (id) => (ws.get(id) ? workerRef(ws.get(id)!) : id), (id) => pols.get(id)?.name ?? id, { oneStatus: !!(i.status || i.request_id) });
   if (scope && i.request_id && withheld) throw outsideReports(scope, "time-off requests");
   const access = scope && withheld ? { access: reportsAccess(scope, "time-off requests", withheld) } : {};
   const withHolidays = requests.flatMap((r) => ("holidays_note" in r && r.holidays_note ? [`${r.workerName}: ${r.holidays_note}`] : [])).slice(0, 3);

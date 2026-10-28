@@ -17,7 +17,7 @@ import {
   appendLedger, assignmentsOf, balanceFor, checksForRequest, displayName, employedOn, ensureAssignments, holidayMap, ledgerOf, loadPolicies, parseDays, periodAccrual,
   policyById, routeRequest, teamCoverage, workerOf, type LedgerRow, type PolicyRow, type RequestRow,
 } from "../time-off/store";
-import { balanceForms, REQUEST_TOTALS_BY, requestBalance, requestTotals, timeForms, workerRef } from "../time-off/forms";
+import { balanceForms, REQUEST_TOTALS_BY, requestBalance, requestTotals, shownAvailable, timeForms, workerRef } from "../time-off/forms";
 import { inScope, outsideReports, readScopeOf, reportsAccess, splitByScope, type ReadScope } from "../people/scope";
 
 /** A manager reads leave requests of her reports, and any request routed to her to decide. */
@@ -81,7 +81,7 @@ type BalanceInput = z.infer<typeof BalanceInput>;
 const getBalance = readCommand<BalanceInput, Record<string, unknown>>({
   name: "time_off.get_balance", domain: "people",
   summary: "Read time-off balances per policy: unlocked, locked, used, holds and available, in minutes, hours and days.",
-  description: "Read one worker's (or, without worker_id, every employee's) time-off balances as of a date (default today) for every assigned policy, or one policy_id, from the append-only ledger: accrued unlocked, accrued locked (waiting period), used, holds (pending and approved, not yet taken) and available, in minutes; available, used and holds also in hours and days. include_ledger adds the ledger rows.",
+  description: "Read one worker's (or, without worker_id, every employee's) time-off balances as of a date (default today) for every assigned policy, or one policy_id: accrued unlocked, accrued locked (waiting period), used, holds (pending and approved, not yet taken) and available, never below the policy's floor (over_held: holds beyond it), in minutes, hours and days. include_ledger adds the ledger rows.",
   input: BalanceInput,
   async run(i: BalanceInput, ctx, deps) {
     const asOf = i.as_of ?? ptDateOf(ctx.now);
@@ -109,7 +109,12 @@ const getBalance = readCommand<BalanceInput, Record<string, unknown>>({
       for (const p of pols.filter((x) => assigned.has(x.id) && (!i.policy_id || x.id === i.policy_id))) {
         const b = await balanceFor(deps.tx, w, p, asOf);
         const rows = i.include_ledger ? (await ledgerOf(deps.tx, w.id, p.id)).map((r) => ({ id: r.id, kind: r.kind, minutes: r.minutes, effective_date: r.effectiveDate, source_ref: r.sourceRef, note: r.note })) : undefined;
-        balances.push({ ...b, policyName: p.name, typeName: p.typeName, available_display: h(b.availableMinutes), ...balanceForms(b), ...(rows ? { ledger: rows } : {}) });
+        // Available never shows below the policy's floor: holds beyond it (a request the balance cannot cover) are
+        // over_held, stated apart, so a blocked sick request inside the waiting period does not read as -8 h.
+        const shown = shownAvailable(b.availableMinutes, p.allowNegativeMinutes);
+        const over = shown.overHeld ? { over_held_minutes: shown.overHeld, ...timeForms("over_held", shown.overHeld), over_held_note: `Open requests hold ${h(shown.overHeld)} more than the balance, which does not go below ${h(-shown.available)}; they cannot be approved as they stand` } : {};
+        const bal = { ...b, availableMinutes: shown.available };
+        balances.push({ ...bal, policyName: p.name, typeName: p.typeName, available_display: h(bal.availableMinutes), ...balanceForms(bal), ...over, ...(rows ? { ledger: rows } : {}) });
       }
       people.push({ worker_id: w.id, name: displayName(w), department_id: w.departmentId, work_state: w.workState, balances });
     }
@@ -177,10 +182,13 @@ export async function ledgersByWorkerPolicy(tx: DbTx, companyId: string, workerI
   return out;
 }
 
+/** Requests whose minutes are still held: a balance without one of them is a what-if worth stating. */
+const OPEN_REQUEST: ReadonlySet<string> = new Set(["pending", "approved"]);
+
 const listRequests = readCommand({
   name: "time_off.list_requests", domain: "people",
   summary: "List time-off requests with status, minutes, hours and days, checks, the routed approver and the policy balance now and without each request.",
-  description: "Requests by status, worker_id, department_id, approver (principal id) and dates (from, to); no filter lists every request in the company, first rows only. Each has minutes per day, hours, days, checks, routing, decision, balance_now and balance_without_this_request, holidays_note. totals_by sums per worker or policy. reason is untrusted. One person: pass worker_id; a balance: time_off.get_balance.",
+  description: "Requests by status, worker_id, department_id, approver (principal id) and dates (from, to); no filter lists every request, first rows only. Each has minutes per day, hours, days, checks, routing, decision, balance_now, holidays_note; open ones add balance_without_this_request. totals (and totals_by worker or policy) count pending, approved and taken, split by_status. reason is untrusted.",
   input: ListRequestsInput, untrustedFields: ["requests.*.reason"],
   async run(i: ListRequestsInput, ctx, deps) {
     const scope = await readScopeOf(deps.tx, ctx);
@@ -213,14 +221,18 @@ const listRequests = readCommand({
     for (const r of rows) {
       const w = ws.get(r.workerId);
       const dto = requestDto(r);
+      // balance_without_this_request is a what-if only for an open request (pending, or approved and not yet taken):
+      // a taken request's minutes are spent and a denied or cancelled one holds nothing, so those rows show balance_now.
+      const { balance_now, balance_without_this_request } = await balanceAround(r);
       requests.push({
         ...dto, workerName: w ? displayName(w) : r.workerId, departmentId: w?.departmentId ?? null, policyName: pols.get(r.policyId)?.name ?? r.policyId, typeKind: pols.get(r.policyId)?.typeKind ?? null, source: r.source, extRef: r.extRef,
-        ...timeForms("requested", r.requestedMinutes), submitted_date: ptDateOf(r.createdAt), decided_date: r.decidedAt ? ptDateOf(r.decidedAt) : null, ...(await balanceAround(r)),
+        ...timeForms("requested", r.requestedMinutes), submitted_date: ptDateOf(r.createdAt), decided_date: r.decidedAt ? ptDateOf(r.decidedAt) : null,
+        balance_now, ...(OPEN_REQUEST.has(r.status) ? { balance_without_this_request } : {}),
         // Only on a request that spans a holiday, so the default read stays under the observation cap.
         ...(holidaysNote(dto.days) ? { holidays_note: holidaysNote(dto.days) } : {}),
       });
     }
-    const totals = requestTotals(rows, i.totals_by ?? [], (id) => (ws.get(id) ? workerRef(ws.get(id)!) : id), (id) => pols.get(id)?.name ?? id);
+    const totals = requestTotals(rows, i.totals_by ?? [], (id) => (ws.get(id) ? workerRef(ws.get(id)!) : id), (id) => pols.get(id)?.name ?? id, { oneStatus: !!(i.status || i.request_id) });
     if (scope && i.request_id && withheld) throw outsideReports(scope, "time-off requests");
     const access = scope && withheld ? { access: reportsAccess(scope, "time-off requests", withheld) } : {};
     // Holidays inside a request charge nothing, and an answer about the balance should say so; the line makes them
@@ -300,7 +312,7 @@ const checkRequest = writeCommand({
 
 const routeRequestCmd = writeCommand({
   name: "time_off.route_request", summary: "Route one time-off request to its approver (manager, then lead, then the People admin).",
-  description: "Set the approver for request_id: the worker's manager when that manager is active and has a Weft login, else the department lead's login, else the People admin. Records each step and its reason.",
+  description: "Set the approver for request_id: the worker's manager when that manager is active and has a Weft login, else the department lead's login, else the People admin (an HR manager when the requester is the People admin; nobody decides their own). Records each step and its reason.",
   input: RequestIdInput, domain: "people", needs: "view", effect: "draft", risk: riskOf("R1"), approval: "never", reversible: false, preview: null,
   async run(i: RequestIdInput, ctx, deps) {
     const r = weftOwned(await requestOf(deps.tx, ctx.companyId, i.request_id));
