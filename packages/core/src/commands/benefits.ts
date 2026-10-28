@@ -89,7 +89,7 @@ const reconcileCmd = writeCommand({
     const findings = res.rows.map((r) => findingView(toFindingDto(r), names, plans));
     return {
       data: { month: i.month, carrier: invoice.carrier, invoice_lines: invoice.lines.length, invoice_total_cents: invoice.totalCents, invoice_total_display: formatCents(invoice.totalCents), count: findings.length, created: res.created, unchanged: res.unchanged, resolved: res.resolved, findings },
-      summary: `Reconciled ${invoice.carrier} ${i.month}: ${findings.length} findings (${res.created} new)`,
+      summary: `Reconciled ${invoice.carrier} ${i.month}: ${findings.length} ${findings.length === 1 ? "finding" : "findings"} (${res.created} new)`,
     };
   },
 });
