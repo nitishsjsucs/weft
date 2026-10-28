@@ -156,6 +156,20 @@ export async function fakeVoiceOut(page: Page, opts: { holdMs?: number; noVoice?
   }, { holdMs: opts.holdMs ?? 6_000, noVoice: !!opts.noVoice });
 }
 
+/**
+ * Switches the archived answer actions on (lib/answer-actions.ts, off by default since Nitish's 2026-10-27 decision):
+ * the tests of the code behind it (Show me, Take me there, the choices, Show me what happened, "show me that").
+ */
+export async function answerActionsOn(page: Page): Promise<void> {
+  await page.addInitScript(() => { try { window.localStorage.setItem("weft.flags.answerActions", "on"); } catch { /* storage blocked */ } });
+}
+
+/** One flight of the status pill into the panel (flight.tsx), as Element.animate was asked for it. */
+export interface PillFlightLog {
+  runId: string | null; duration: number | null; easing: string | null;
+  from: { left: number; top: number; width: number; height: number } | null; to: { left: number; top: number; width: number; height: number } | null;
+}
+
 /** What the cursor's surface showed and how it moved, as `watchCursorSurface` records it in the page. */
 export interface CursorSurfaceLog {
   /** Every summary the answer card showed at the cursor, in order (each once while it stays). */
@@ -166,21 +180,23 @@ export interface CursorSurfaceLog {
   morphs: { form: string; duration: number | null; easing: string | null; fromWidth: string | null; toWidth: string | null }[];
   /**
    * Each time the agent panel opened (it was not on the page, then it was): what the cursor showed at that moment, the
-   * pill's state ("working", "ready", ...), "card" or "none". A panel that opens as soon as a hand-off is known reads
-   * "working"; one that opened only once the turn settled reads its end state.
+   * pill's state ("working", "stopped"), "flight" while the pill flies into the panel, "card" or "none" (the pill went
+   * with no flight, under reduced motion). A panel that opens only as the pill flies in reads "flight".
    */
   opened: string[];
+  /** Each flight of the pill into the panel: its timing and its two ends in viewport pixels. */
+  flights: PillFlightLog[];
 }
 
 /**
  * Records what the cursor's answer surface shows (each card summary and each pill state, so a test can say an answer
- * was never shown in the card first), what it showed each time the agent panel opened, and every animation it runs
- * through Element.animate (the morph between the card and the status pill), into `window.__cursorSurface`. Read it
- * back with `cursorSurface(page)`.
+ * was never shown in the card first), what it showed each time the agent panel opened, every animation it runs
+ * through Element.animate (the morph between the card and the status pill), and each flight of the pill into the
+ * panel, into `window.__cursorSurface`. Read it back with `cursorSurface(page)`.
  */
 export async function watchCursorSurface(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const log = { cards: [] as string[], pills: [] as string[], morphs: [] as unknown[], opened: [] as string[] };
+    const log = { cards: [] as string[], pills: [] as string[], morphs: [] as unknown[], opened: [] as string[], flights: [] as unknown[] };
     (window as unknown as { __cursorSurface: unknown }).__cursorSurface = log;
     const animate = Element.prototype.animate;
     Element.prototype.animate = function (this: Element, frames: Keyframe[] | PropertyIndexedKeyframes | null, opts?: number | KeyframeAnimationOptions) {
@@ -191,6 +207,13 @@ export async function watchCursorSurface(page: Page): Promise<void> {
           form: this.getAttribute("data-form") ?? "card", duration: typeof o.duration === "number" ? o.duration : null, easing: o.easing ?? null,
           fromWidth: (k[0]?.width as string | undefined) ?? null, toWidth: (k.at(-1)?.width as string | undefined) ?? null,
         });
+      }
+      // The flight's own box (its words fade on an inner element): from the pill's rect to the turn's.
+      if (this.getAttribute("data-testid") === "agent-pill-flight") {
+        const k = Array.isArray(frames) ? frames : [];
+        const o = typeof opts === "object" ? opts : { duration: opts };
+        const box = (f: Keyframe | undefined) => (f && typeof f.width === "string" ? { left: parseFloat(String(f.left)), top: parseFloat(String(f.top)), width: parseFloat(String(f.width)), height: parseFloat(String(f.height)) } : null);
+        log.flights.push({ runId: this.getAttribute("data-run-id"), duration: typeof o.duration === "number" ? o.duration : null, easing: o.easing ?? null, from: box(k[0]), to: box(k.at(-1)) });
       }
       return animate.call(this, frames, opts);
     };
@@ -206,7 +229,8 @@ export async function watchCursorSurface(page: Page): Promise<void> {
       if (state && state !== pill) log.pills.push(state);
       pill = state;
       const open = !!document.querySelector("[data-agent-panel]");
-      if (open && !panel) log.opened.push(state ?? (summary ? "card" : "none"));
+      const flying = !!document.querySelector('[data-testid="agent-pill-flight"]');
+      if (open && !panel) log.opened.push(flying ? "flight" : state ?? (summary ? "card" : "none"));
       panel = open;
     };
     new MutationObserver(look).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });

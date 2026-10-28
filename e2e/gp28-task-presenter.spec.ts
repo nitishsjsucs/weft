@@ -3,7 +3,8 @@
 // run in mode task) and the docked Weft agent panel holds it from the start: its reads as quiet caption lines with the
 // agent's grounded why lines, the cards it filed with Approve and Deny, the round and Continue now, Stop task, and a
 // dot on the panel toggle. Nothing moves the page on its own: the scenes that used to play, the Inbox finale and the
-// spoken captions now play only when the person presses "Show me what happened" (or "Show me in the Inbox"). The
+// spoken captions now play only when the person presses "Show me what happened" (or "Show me in the Inbox"), buttons
+// archived behind a switch that is off by default (Nitish 2026-10-27), which the tests of them switch on. The
 // person approves one card and denies the other in the panel, and the task continues and ends done. Also: the replay
 // with take-over and Resume, proposing turned off, a phone at 375 px, reduced motion, a tainted task, and "Explain
 // this to me" on a decided card answered in words. Scripted provider (scenarios/task_*.json,
@@ -14,6 +15,7 @@ import { eventually, expect, openApp, openWorkLine, setUntrustedFlagging, test, 
 import { ASSIST_TID as A, CONVERSATION_TID as CT } from "../packages/contracts/src/ext/assist";
 import { AGENT_MODE_TID as AM } from "../packages/contracts/src/ext/agent-mode";
 import { W3_CHAT_TID } from "../packages/contracts/src/index";
+import { answerActionsOn } from "./assist-stubs";
 
 const PAYDAY = "Get Lena Brooks's expense and Hollis Grey's bonus ready for payday";
 const LOOK = "Get Lena Brooks's expense ready for payday";
@@ -60,6 +62,8 @@ const traceOf = (weft: WeftApi, runId: string) => weft.get<Trace>(`/v1/agent/run
 
 test.describe("GP28 a task held in the panel", () => {
   test("holds its reads and cards in the panel with the page still, and continues once the person decides there", async ({ page, weft }) => {
+    // The archived answer actions on: the panel's Show me in the Inbox is checked here.
+    await answerActionsOn(page);
     await setCanPropose(page, true);
     try {
       await openApp(page, "/app");
@@ -130,6 +134,8 @@ test.describe("GP28 a task held in the panel", () => {
   });
 
   test("Show me what happened replays it one page each, and the person's own input has the screen until Resume", async ({ page, weft }) => {
+    // The archived answer actions on: Show me what happened is theirs.
+    await answerActionsOn(page);
     await setCanPropose(page, true);
     try {
       await openApp(page, "/app");
@@ -231,6 +237,8 @@ test.describe("GP28 a task held in the panel", () => {
   });
 
   test("under reduced motion nothing plays on its own, and the replay still offers Pause, Skip and Stop", async ({ page }) => {
+    // The archived answer actions on: Show me what happened is theirs.
+    await answerActionsOn(page);
     await page.emulateMedia({ reducedMotion: "reduce" });
     await openApp(page, "/app");
     const seen = urlsOf(page);

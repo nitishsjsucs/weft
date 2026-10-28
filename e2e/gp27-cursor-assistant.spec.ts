@@ -4,9 +4,11 @@
 // one sends (speech recognition is replaced here by a fake that hears a fixed transcript; gp30 covers agent mode
 // itself); Ctrl or Cmd J opens the composer. Each question is an assist run on the scripted provider, or the instant
 // resolver with no model at all. A short answer is a card at the pointer (option B): the conversation's title with
-// Open in panel, the question, its summary, one action row (at most one Show me or Take me there, Copy, Read aloud) and
-// a follow-up field; the full answer and every other button are the panel's. A long answer, a hand-off or a task opens
-// the panel on its own while the pointer's status pill says it is ready there (hand-off variant 1, Nitish 2026-10-27). Nothing moves the page unless the
+// Open in panel, the question, its summary, one action row (Copy and Read aloud) and a follow-up field; the full
+// answer and every other button are the panel's. The action buttons under an answer (Show me, Take me there, the
+// choices) are archived behind a switch that is off by default (Nitish 2026-10-27): the tests of their code switch it
+// on (answerActionsOn). A long answer, a hand-off or a task keeps the pointer's status pill working and then flies
+// it into the panel, which opens on the answer. Nothing moves the page unless the
 // request asked to be shown ("show me", "open", "walk me through") or the person presses a button:
 // "where" rings what is on this page and otherwise answers in words with "Take me there". The spec checks pointing in place, show through typed
 // intents and through a row, the refusal to approve, the deep link a show lands on, a handoff and a change held in
@@ -24,6 +26,7 @@ import { AGENT_PAGE_TID } from "../packages/contracts/src/ext/agent-page";
 import { W3_TOPBAR_SHELL_DOM as DOM } from "../packages/contracts/src/ext/w3-topbar-shell";
 import { W3_SHELL_TID as S } from "../packages/contracts/src/w3/testids-shell";
 import { W2_BENEFITS_TID, W2_OFFBOARDING_TID, W2_ONBOARDING_TID, W3_CHAT_TID, W3_SETTINGS, W3_SHELL_TID, W3_TIMEOFF_TID } from "../packages/contracts/src/index";
+import { answerActionsOn } from "./assist-stubs";
 
 /**
  * A stand-in for the browser's speech recognition: it hears `window.__assistHeard` (partial words, then the whole) and
@@ -129,20 +132,15 @@ async function dialogue(page: Page): Promise<Locator> {
 }
 
 /**
- * An answer that cannot live in the card (a long one, a tainted one, a hand-off's) is the panel's (hand-off variant 1,
- * Nitish 2026-10-27): the panel opens on it by itself, the pointer shows only the pill that says it is ready there
- * (`state`: or that a decision waits there), never the card, and pressing the pill closes it on the turn.
+ * An answer that cannot live in the card (a long one, a tainted one, a hand-off's) is the panel's (Nitish 2026-10-27):
+ * the pointer's pill works until it is in, then flies into the panel, which opens on it; it is never shown in the card.
  */
-async function answerInPanel(page: Page, state: "ready" | "decision" = "ready"): Promise<Locator> {
-  const card = page.getByTestId(A.popover);
-  const pill = card.getByTestId(AM.pill);
-  await expect(pill).toHaveAttribute("data-state", state, { timeout: 20_000 });
-  await expect(card.getByTestId(AM.summary), "the answer is not in the card").toHaveCount(0);
-  await expect(card.getByTestId(A.reply), "the pill has no follow-up field").toHaveCount(0);
+async function answerInPanel(page: Page): Promise<Locator> {
+  const answer = lastTurn(page).getByTestId(TID.agentAnswer);
+  await expect(answer).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId(A.popover), "the pill flew into the panel: nothing is left at the pointer").toHaveCount(0);
   await expect(panel(page)).toBeVisible();
-  await pill.click();
-  await expect(page.getByTestId(A.popover)).toHaveCount(0);
-  return lastTurn(page).getByTestId(TID.agentAnswer);
+  return answer;
 }
 
 /** The next POST /v1/agent/runs this page makes, with its accepted body. */
@@ -217,7 +215,7 @@ test.describe("GP27 the cursor assistant", () => {
       const run = await accepted;
       // "Where" is the locate tier: a ring on this page, never a move to another one.
       expect(run.show).toBe("locate");
-      await expect(page.getByTestId(A.bubble)).toHaveText("Approve it here");
+      await expect(page.getByTestId(A.ring)).toHaveAttribute("data-label", "Approve it here");
       await ringed(page, card.getByTestId("inbox-approve"));
       await expect(page).toHaveURL(/\/app\/inbox$/);
       // The answer runs past what a card holds: the panel opens on it by itself, and the turn says how and where it
@@ -225,7 +223,7 @@ test.describe("GP27 the cursor assistant", () => {
       const answer = await answerInPanel(page);
       await expect(answer).toContainText("Time-off decisions wait in the Inbox");
       const turn = lastTurn(page);
-      // The pill took focus to the turn's heading.
+      // Focus on the pill went to the turn's heading as it flew in.
       await expect(turn.getByRole("heading")).toBeFocused();
       await expect(turn.getByRole("heading")).toContainText("Where do I approve Ruth's time off?");
       await expect(turn.getByRole("img", { name: "Spoken question" })).toBeVisible();
@@ -248,8 +246,7 @@ test.describe("GP27 the cursor assistant", () => {
       // The answer is the panel's: the note the pointing left is on its turn there.
       await answerInPanel(page);
       await expect(lastTurn(page).getByTestId(A.note)).toHaveText("Nothing on this page names Zed, so I did not point at anyone else's.");
-      await expect(page.getByTestId(A.bubble)).toHaveCount(0);
-      await expect(page.getByTestId(A.pointer)).toHaveCount(0);
+      await expect(page.getByTestId(A.ring)).toHaveCount(0);
       await dismiss(page);
     });
 
@@ -314,6 +311,8 @@ test.describe("GP27 the cursor assistant", () => {
   });
 
   test("goes there when asked, answers in a card at the pointer, or in the panel when it is long, and the deep link reopens the view", async ({ page, weft }) => {
+    // The archived answer actions on: Take me there is checked here, on the card and in the panel.
+    await answerActionsOn(page);
     await openApp(page, "/app/inbox");
 
     await test.step("go there: asked to be shown, the Oct 30 draft opens with its Needs review section ringed", async () => {
@@ -321,7 +320,7 @@ test.describe("GP27 the cursor assistant", () => {
       await ask(page, "Show me the Oct 30 payroll flags");
       expect((await accepted).show).toBe("show");
       await expect(page).toHaveURL(new RegExp(`/app/payroll/${SEED.draftRun}`));
-      await expect(page.getByTestId(A.bubble)).toHaveText("Needs review");
+      await expect(page.getByTestId(A.ring)).toHaveAttribute("data-label", "Needs review");
       await ringed(page, page.locator('[data-tour~="payroll-needs-review"]').first());
       // The panel's turn has one quiet line for what played, inside its work line (the dialogue may sit over the panel).
       await dismiss(page);
@@ -342,7 +341,7 @@ test.describe("GP27 the cursor assistant", () => {
       // The audit log is on another page: words, and a button that goes there only when pressed, on the card and in
       // the panel.
       await expect(page).toHaveURL(new RegExp(`/app/payroll/${SEED.draftRun}$`));
-      await expect(page.getByTestId(A.bubble)).toHaveCount(0);
+      await expect(page.getByTestId(A.ring)).toHaveCount(0);
       await expect(popover.getByTestId(AM.actions).getByTestId(A.place)).toHaveAttribute("data-route", "/app/audit");
       // The card has no voice switches: Speak answers lives in the Viewing as menu (gp30 covers it).
       await expect(popover.getByTestId(A.voiceOut)).toHaveCount(0);
@@ -373,10 +372,11 @@ test.describe("GP27 the cursor assistant", () => {
       await expect(lastTurn(page).getByRole("heading")).toBeFocused();
       const answer = lastTurn(page).getByTestId(TID.agentAnswer);
       await expect(answer).toContainText(`${SEED.needsReview} paychecks need review on this draft`);
+      // Its chip names the source and goes to it (answer sources, Nitish 2026-10-27): the draft itself, not the run page.
       const cite = answer.getByTestId("agent-answer-cite");
       await expect(cite).toHaveCount(1);
       await expect(cite).toHaveAttribute("data-cite", /^res_/);
-      await expect(cite).toHaveAttribute("href", /^\/app\/runs\/run_\d+#res_/);
+      await expect(cite).toHaveAttribute("href", `/app/payroll/${SEED.draftRun}`);
       // The panel's header opens the conversation on the Agent page, which offers Back to this page (?from=).
       const open = panel(page).getByTestId(CT.openPage);
       await expect(open).toHaveAttribute("href", /\/app\/agent\?thread=thr_[0-9a-f]{20}&from=%2Fapp%2Fpayroll%2F/);
@@ -433,7 +433,7 @@ test.describe("GP27 the cursor assistant", () => {
       await ask(page, "Show me Lena's pay tab");
       await expect(page).toHaveURL(/\/app\/people\/wrk_0026\?tab=pay$/);
       await expect(page.getByRole("tab", { name: "Pay and tax" })).toHaveAttribute("aria-selected", "true");
-      await expect(page.getByTestId(A.bubble)).toHaveText("Pay and tax");
+      await expect(page.getByTestId(A.ring)).toHaveAttribute("data-label", "Pay and tax");
       await dismiss(page);
     });
 
@@ -454,13 +454,15 @@ test.describe("GP27 the cursor assistant", () => {
   });
 
   test("hands complicated requests to the full agent, holds a change's card in the panel, and asks which one", async ({ page, weft }) => {
+    // The archived answer actions on: the Show me chips and the choice buttons in the panel are checked here.
+    await answerActionsOn(page);
     await openApp(page, "/app");
     let filed = "";
 
-    await test.step("analysis: handed off, the panel holds it with its Show me buttons and the pointer's pill says it is ready there; the page moves only on a press", async () => {
+    await test.step("analysis: handed off, the panel holds it with its Show me buttons once the pointer's pill flew in; the page moves only on a press", async () => {
       await ask(page, "Compare the last three pay runs and show me the outliers");
-      // The handoff is the panel's from the moment it is known; the pointer's pill says where it is once the full agent
-      // answers (the scripted one answers at once; the Stop task step below sees the working line).
+      // The handoff is the panel's from the moment it is known; the pointer's pill flies into the panel once the full
+      // agent answers (the scripted one answers at once; the Stop task step below sees the working line).
       await expect(await answerInPanel(page)).toContainText("the open draft stands out");
       const feed = panel(page).locator('[data-tour="agent-run"]').last();
       await expect(feed).toHaveAttribute("data-status", "done");
@@ -484,14 +486,11 @@ test.describe("GP27 the cursor assistant", () => {
         expect(lane, "code read a change: the task lane, with no assist step").toBe("task");
         const p = await eventually(() => weft.proposals("pending"), (ps) => ps.find((x) => x.command === "payroll.propose_off_cycle"), "the task files the off-cycle proposal");
         expect(p.proposerRunId).toBe(runId);
-        // Settled waiting: the pointer's pill says a decision waits in the panel, with no button to decide it there.
-        const pill = page.getByTestId(A.popover).getByTestId(AM.pill);
-        await expect(pill).toHaveAttribute("data-state", "decision");
-        await expect(pill).toHaveText("Needs your decision in the panel");
-        await expect(page.getByTestId(A.popover).getByRole("button", { name: /Approve|Deny/ })).toHaveCount(0);
-        await page.keyboard.press("Escape");
+        // Settled waiting: the pointer's pill flew into the panel, whose turn holds the card; nothing at the pointer
+        // decides it.
         const feed = feedOf(page, runId);
         await expect(feed.getByTestId(W3_CHAT_TID.card(p.id))).toBeVisible();
+        await expect(page.getByTestId(A.popover)).toHaveCount(0);
         await expect(feed.getByTestId(TID.agentStatus)).toContainText("1 change needs you");
         await expect(page.getByTestId(CT.taskDot)).toHaveAttribute("data-state", "waiting");
         // No finale: the page stays where the person is until they press the chip.
@@ -546,6 +545,8 @@ test.describe("GP27 the cursor assistant", () => {
   });
 
   test("walkthroughs play when asked for, with Next and Back, and a step on a control that changes data is refused", async ({ page, weft }) => {
+    // The archived answer actions on: the panel's Take me there is checked here.
+    await answerActionsOn(page);
     await openApp(page, "/app");
 
     await test.step("how to run payroll, not asked to be walked through, is its steps in words in the panel; nothing moves", async () => {
@@ -677,14 +678,15 @@ test.describe("GP27 the cursor assistant", () => {
       await dismiss(page);
     });
 
-    await test.step("a pointer's label is read out through the card's one status region, and a long answer says where it is", async () => {
+    // The ring alone, no label drawn (Nitish, 2026-10-27): what it rings is said by the ring's own status region, so it
+    // is said with the card open or after its pill flew into the panel (it was the card's status region's before).
+    await test.step("a ring's label is read out through its own status region, the card open or gone", async () => {
       await openApp(page, "/app/inbox");
-      const card = await ask(page, "Where is the clock?");
-      const status = card.getByTestId(A.pointed);
-      await expect(status).toHaveAttribute("role", "status");
-      await expect(page.getByTestId(A.bubble)).toHaveText("Clock and persona");
-      await expect(page.getByTestId(A.bubble)).toHaveAttribute("aria-hidden", "true");
-      await expect(status).toHaveText("Clock and persona");
+      await ask(page, "Where is the clock?");
+      const ring = page.getByTestId(A.ring);
+      await expect(ring).toHaveAttribute("data-label", "Clock and persona");
+      await expect(ring.locator("[data-tour-ring]")).toHaveAttribute("aria-hidden", "true");
+      await expect(ring.getByRole("status")).toHaveText("Clock and persona");
       await dismiss(page);
     });
 
@@ -766,23 +768,25 @@ test.describe("GP27 the cursor assistant", () => {
       await expect(page.getByTestId("notice-detail")).toHaveCount(0);
     });
 
-    await test.step("the label bubble and the pointer follow the ringed section through a scroll", async () => {
+    // The ring alone (Nitish, 2026-10-27): the label bubble and the arrow that followed it through a scroll are gone, and
+    // the ring stays until the person scrolls or clicks.
+    await test.step("the ring follows the ringed section as the page moves under it, and goes once the person scrolls", async () => {
       await openApp(page, `/app/payroll/${SEED.draftRun}`);
       await ask(page, "Show me the needs review section");
       const band = page.locator('[data-tour~="payroll-needs-review"]').first();
       await ringed(page, band);
-      const bubble = page.getByTestId(A.bubble);
-      await expect(bubble).toBeVisible();
-      const near = async () => {
-        const [r, b] = [await page.locator("[data-tour-ring]").last().boundingBox(), await bubble.boundingBox()];
-        return !!r && !!b && b.y >= r.y - 48 && b.y <= r.y + r.height + 48;
-      };
-      expect(await near()).toBe(true);
+      await expect(page.locator(".weft-assist-pointer, .weft-assist-bubble"), "no arrow and no label bubble").toHaveCount(0);
       const box = (await band.boundingBox())!;
+      // Moved by code, not by the person: the page's own scroller, nearest the section.
+      await band.evaluate((el) => {
+        for (let p = el.parentElement; p; p = p.parentElement) if (p.scrollHeight > p.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(p).overflowY)) { p.scrollBy(0, 120); return; }
+        window.scrollBy(0, 120);
+      });
+      await expect.poll(async () => Math.round((await band.boundingBox())!.y)).not.toBe(Math.round(box.y));
+      await ringed(page, band);
       await page.mouse.move(box.x + 20, box.y + 10);
       await page.mouse.wheel(0, 160);
-      await expect.poll(async () => Math.round((await band.boundingBox())!.y)).not.toBe(Math.round(box.y));
-      await expect.poll(near, { message: "the bubble stays beside the ring after the scroll" }).toBe(true);
+      await expect(page.getByTestId(A.ring)).toHaveCount(0);
       await dismiss(page);
     });
 
@@ -796,7 +800,7 @@ test.describe("GP27 the cursor assistant", () => {
     await test.step("the top bar's pill is pointed at in place, and a click into a field closes the card and keeps the typing", async () => {
       await openApp(page, "/app/people");
       await ask(page, "Where do I switch persona?");
-      await expect(page.getByTestId(A.bubble)).toHaveText("Clock and persona");
+      await expect(page.getByTestId(A.ring)).toHaveAttribute("data-label", "Clock and persona");
       await expect(page).toHaveURL(/\/app\/people$/);
       const filter = page.getByRole("textbox", { name: "Filter people" });
       await filter.click();
@@ -823,11 +827,10 @@ test.describe("GP27 the cursor assistant", () => {
     expect((await weft.actions()).filter((a) => a.actorKind === "agent")).toHaveLength(0);
   });
 
-  test("pointing at the docked agent panel, the label sits beside the panel's edge by the pointer, inside the window", async ({ page }) => {
-    // A target as tall as the window at its right edge has no room above, below or to its right: the label goes by the
-    // panel's left edge, level with the pointer at the panel's heading, never centred on its height in the middle of
-    // the page. scenarios/assist_point_agent_panel.json points at the panel's manifest anchor (#agent-panel), not a
-    // screen map number, which moves whenever the panel's own contents change; the ring check below holds it to that.
+  test("pointing at the docked agent panel rings the panel: the ring alone, no arrow and no label bubble", async ({ page }) => {
+    // scenarios/assist_point_agent_panel.json points at the panel's manifest anchor (#agent-panel), not a screen map
+    // number, which moves whenever the panel's own contents change; the ring check below holds it to that. The label
+    // bubble that sat beside the panel's edge and the arrow at its heading are gone (Nitish, 2026-10-27).
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.addInitScript(() => { try { localStorage.setItem("weft.agentOpen", "1"); } catch { /* storage blocked */ } });
     await openApp(page, "/app");
@@ -836,22 +839,8 @@ test.describe("GP27 the cursor assistant", () => {
     await expect(panel).toBeVisible();
     await ask(page, "Point at the docked agent panel");
     await ringed(page, panel);
-    const bubble = page.getByTestId(A.bubble);
-    await expect(bubble).toHaveText("Weft agent");
-    await expect(page.getByTestId(A.pointer)).toHaveAttribute("data-arrived", "true");
-    const placed = async () => {
-      const [p, b, tip, card] = [await panel.boundingBox(), await bubble.boundingBox(), await page.getByTestId(A.pointer).boundingBox(), await page.getByTestId(A.popover).boundingBox()];
-      if (!p || !b || !tip) return "not measured";
-      const vp = page.viewportSize()!;
-      if (b.x < 0 || b.y < 0 || b.x + b.width > vp.width || b.y + b.height > vp.height) return `outside the window: ${JSON.stringify(b)}`;
-      if (b.x + b.width > p.x) return `over the panel: bubble right ${b.x + b.width}, panel left ${p.x}`;
-      if (p.x - (b.x + b.width) > 16) return `away from the panel's edge: ${p.x - (b.x + b.width)} px`;
-      if (Math.abs(b.y + b.height / 2 - tip.y) > 24) return `not level with the pointer: bubble middle ${b.y + b.height / 2}, pointer ${tip.y}`;
-      if (card && b.x < card.x + card.width && b.x + b.width > card.x && b.y < card.y + card.height && b.y + b.height > card.y) return "over the answer card";
-      return "ok";
-    };
-    await expect.poll(placed, { message: "the bubble sits beside the docked panel, by the pointer" }).toBe("ok");
-    await expect(bubble).toHaveAttribute("data-side", "left");
+    await expect(page.getByTestId(A.ring)).toHaveAttribute("data-label", "Weft agent");
+    await expect(page.locator(".weft-assist-pointer, .weft-assist-bubble"), "no arrow and no label bubble").toHaveCount(0);
     await dismiss(page);
   });
 
@@ -1030,7 +1019,7 @@ test.describe("GP27 the cursor assistant", () => {
       const sent = page.waitForRequest(isAsk);
       await ask(page, "Where is Viewing as?");
       expect(intents(await sent)).toContain("tab.select");
-      await expect(page.getByTestId(A.bubble)).toHaveText("Clock and persona");
+      await expect(page.getByTestId(A.ring)).toHaveAttribute("data-label", "Clock and persona");
       await dismiss(page);
     });
 

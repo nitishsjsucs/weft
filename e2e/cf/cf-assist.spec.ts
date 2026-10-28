@@ -38,6 +38,8 @@ test("the cursor assistant on a leased hosted world: resolver, go there, show, v
     delete w.webkitSpeechRecognition;
     // Live captions stay off too (no AudioWorklet), so voice records a clip and no model is downloaded.
     delete w.AudioWorkletNode;
+    // The archived answer actions on (lib/answer-actions.ts, off by default): Take me there is checked here.
+    try { window.localStorage.setItem("weft.flags.answerActions", "on"); } catch { /* storage blocked */ }
   });
   const res = await page.goto("/app/");
   expect(res?.status()).toBe(200);
@@ -77,7 +79,7 @@ test("the cursor assistant on a leased hosted world: resolver, go there, show, v
   await test.step("go there: the Oct 30 draft with Needs review ringed", async () => {
     await ask(page, "Show me the Oct 30 payroll flags");
     await expect(page).toHaveURL(/\/app\/payroll\/pay_2026_10_30\/?/);
-    await expect(page.getByTestId(A.bubble)).toHaveText("Needs review");
+    await expect(page.getByTestId(A.ring)).toHaveAttribute("data-label", "Needs review");
     await expect(page.locator("[data-tour-ring]").last()).toBeVisible();
     await dismiss(page);
   });

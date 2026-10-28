@@ -11,7 +11,7 @@
 // mode) and site-sidebar. Scripted provider, base seed.
 import type { Locator, Page } from "@playwright/test";
 import { eventually, expect, openApp, setUntrustedFlagging, test, TID, tid, type Proposal } from "./fixtures";
-import { fakeSpeech } from "./assist-stubs";
+import { answerActionsOn, fakeSpeech } from "./assist-stubs";
 import { ASSIST_TID as A, CONVERSATION_TID as CV } from "../packages/contracts/src/ext/assist";
 import { AGENT_MODE_TID as AM } from "../packages/contracts/src/ext/agent-mode";
 import { CHAT_TURN_TID as CT } from "../packages/contracts/src/ext/chat-turn";
@@ -77,6 +77,8 @@ for (const size of SIZES) {
     test.use({ viewport: { width: size.width, height: size.height } });
 
     test("agent mode: a right-click starts it, the cue and the composer sit by the cursor, and a short answer's Open in panel is its way into the panel", async ({ page }) => {
+      // The archived answer actions on (off by default, Nitish 2026-10-27): the card's Take me there is checked here.
+      await answerActionsOn(page);
       await panelClosed(page);
       await openApp(page, "/app/inbox");
       const spot = await quietSpot(page);
@@ -206,6 +208,8 @@ for (const size of SIZES) {
     });
 
     test("the panel's chat turn: the grey question, one quiet work line, the answer with a named source, the buttons, Copy and Retry, and Send that becomes Stop", async ({ page }) => {
+      // The archived answer actions on: the outline buttons under the answer are theirs.
+      await answerActionsOn(page);
       await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
       await openApp(page, "/app/payroll");
       await openPanel(page);
@@ -253,13 +257,15 @@ for (const size of SIZES) {
       await test.step("the answer cites by name, and the chip's hover card says what it is", async () => {
         const answer = turn.getByTestId(TID.agentAnswer);
         await expect(answer).toContainText("the open draft stands out");
+        // A line about the whole list says what the list is and goes to its page (answer sources, Nitish 2026-10-27).
         const chip = answer.getByTestId("agent-answer-cite").first();
         await expect(chip).toHaveText("3 pay runs");
-        await expect(chip).toHaveAttribute("href", /^\/app\/runs\/run_\d+#res_\d+$/);
+        await expect(chip).toHaveAttribute("href", "/app/payroll");
         await chip.hover();
         const card = page.getByTestId(CT.citeCard);
         await expect(card).toBeVisible();
         await expect(card).toContainText(/pay run/i);
+        await expect(card.getByTestId(CT.citeWhere)).toHaveText("Opens Payroll");
         await expect(card.getByRole("link", { name: "Open" })).toBeVisible();
         await onScreen(page, card);
         await page.mouse.move(2, 2);

@@ -4,7 +4,8 @@
 // date groups with Needs you on top and no status dots, and background runs open in the reading pane; a recorded
 // conversation opens with every turn and no model or cost badge; a new question starts a thread titled by its first
 // question (the scripted provider writes no title), a follow-up stays in it; Rename and Archive work from the title
-// menu and survive a reload; Show me navigates in the same tab and Back returns; the panel's expand opens the page with
+// menu and survive a reload; Show me (archived behind a switch that is off by default; switched on here) navigates in
+// the same tab and Back returns; the panel's expand opens the page with
 // Back, and Open in panel goes back with the panel open on the same conversation; the page holds at 1440 by 900 and at
 // 390 by 844 as list then conversation. The recorded runs live in the rich profile, so this spec resets the e2e world
 // to rich and back to base afterwards (every other spec runs on base). New questions run on the scripted provider.
@@ -14,6 +15,7 @@ import { AGENT_PAGE_TID as T } from "../packages/contracts/src/ext/agent-page";
 import { AGENT_THREADS_TID as L } from "../packages/contracts/src/ext/agent-threads";
 import { CONVERSATION_TID } from "../packages/contracts/src/ext/assist";
 import { W3_SHELL_TID } from "../packages/contracts/src/index";
+import { answerActionsOn } from "./assist-stubs";
 
 type Row = AgentRunRow & { question: string | null; askedFrom: string; pending?: number; thread?: { title: string | null; archivedAt: string | null } | null };
 
@@ -43,6 +45,8 @@ test.afterEach(async ({ weft }) => {
 });
 
 test("GP26: the Agent page lists, reads, titles, archives and threads conversations, and moves between the panel and the page", async ({ page, weft }) => {
+  // The archived answer actions on (off by default, Nitish 2026-10-27): the reading pane's Show me button is checked here.
+  await answerActionsOn(page);
   const rich = await weft.post<{ ok: boolean; profile: string }>("/v1/sim/reset", { profile: "rich" }, 60_000);
   expect(rich.profile).toBe("rich");
   const page1 = await weft.get<{ data: Row[] }>("/v1/agent/runs", { trigger: "chat", limit: 100 });

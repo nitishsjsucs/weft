@@ -1,9 +1,10 @@
 // GP29. The conversation the cursor and the docked Weft agent panel share (the conversation spec; SPEC 9.12; README
 // "The cursor assistant"). One thread holds every turn from the pointer and from the panel. A short answer asked at the
 // pointer is a card there with its summary (agent mode, Nitish 2026-10-26), and every answer is written into the
-// panel's thread; one that cannot live in the card opens the panel on its own and the pointer's pill says it is ready
-// there (hand-off variant 1, Nitish 2026-10-27), never writing the person's panel preference. Follow-ups from either
-// place continue the thread. Nothing moves the page unless the request asks to be shown or a button is
+// panel's thread; for one that cannot live in the card the pointer's pill flies into the panel, which opens on it
+// (Nitish 2026-10-27), never writing the person's panel preference. Follow-ups from either place continue the thread.
+// The action buttons under an answer are archived behind a switch, off by default: the tests of Take me there switch
+// it on. Nothing moves the page unless the request asks to be shown or a button is
 // pressed: the server's show tier and its allowlist, then the client's
 // fence. A change is a proposal whose card waits in the panel, and a spoken approve is refused in code. Live words
 // come from live captions, here with a stubbed recognizer in place of the Moonshine worker (no model is downloaded):
@@ -15,7 +16,7 @@ import { CHAT_TURN_TID as TURN } from "../packages/contracts/src/ext/chat-turn";
 import { ASSIST_TID as A, CONVERSATION_TID as CT } from "../packages/contracts/src/ext/assist";
 import { AGENT_MODE_TID as AM } from "../packages/contracts/src/ext/agent-mode";
 import { W3_CHAT_TID, W3_SHELL_TID } from "../packages/contracts/src/index";
-import { cursorSurface, stubbedCaptions, watchCursorSurface } from "./assist-stubs";
+import { answerActionsOn, cursorSurface, stubbedCaptions, watchCursorSurface } from "./assist-stubs";
 
 const panel = (page: Page): Locator => page.locator("[data-agent-panel]");
 const lastTurn = (page: Page): Locator => panel(page).locator("article").last();
@@ -92,6 +93,8 @@ async function fakeSpeech(page: Page, heard: string): Promise<void> {
 
 test.describe("GP29 one conversation at the pointer and in the panel", () => {
   test("a short answer stays at the pointer, joins the panel's thread, moves nothing, and the closed panel stays closed", async ({ page, weft }) => {
+    // The archived answer actions on: Take me there is checked here, on the card and in the panel.
+    await answerActionsOn(page);
     await panelClosed(page);
     await openApp(page, "/app/payroll");
     const { run, card } = await ask(page, "Where is the audit log?");
@@ -124,39 +127,30 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
     await expect(panel(page).getByTestId(CT.title)).toHaveText("Where is the audit log?");
   });
 
-  test("a long answer opens the closed panel on its own and lands there; the pill says Ready in the panel and takes focus to the turn; the preference is not written", async ({ page }) => {
+  test("a long answer flies the pill into the closed panel, which opens on it only then; focus goes to the turn and the preference is not written", async ({ page }) => {
     await panelClosed(page);
     await watchCursorSurface(page);
     await openApp(page, "/app");
     const { run, card } = await ask(page, "How do I run payroll end to end?");
     expect(run.show).toBe("none");
 
-    await test.step("the answer cannot live in the card (a list of steps): the panel opens on it by itself, and the pill says where it is", async () => {
-      const pill = card.getByTestId(AM.pill);
-      await expect(pill).toHaveAttribute("data-state", "ready");
-      await expect(pill).toHaveText("Ready in the panel");
+    await test.step("the answer cannot live in the card (a list of steps): the pill flies into the panel, which opens on it, and focus goes to its heading", async () => {
       await expect(card).toHaveAttribute("data-form", "pill");
-      await expect(panel(page)).toBeVisible();
       const turn = lastTurn(page);
       await expect(turn.getByTestId(TID.agentAnswer)).toContainText("say walk me through it");
       await expect(turn.getByRole("heading")).toContainText("How do I run payroll end to end?");
-      // Never shown in the card and then moved: the cursor only ever showed the pill, working and then ready.
+      await expect(page.getByTestId(A.popover), "nothing is left at the pointer").toHaveCount(0);
+      await expect(turn.getByRole("heading")).toBeFocused();
+      // Never shown in the card and then moved, and no pill that says it is ready there: the cursor only ever showed
+      // the working pill, and the panel opened as it flew.
       const log = await cursorSurface(page);
       expect(log.cards, "no summary at the cursor").toEqual([]);
-      expect(log.pills).toEqual(["working", "ready"]);
-      // The pill has no follow-up field: this conversation's follow-ups are the panel's.
-      await expect(card.getByTestId(A.reply)).toHaveCount(0);
-      await expect(card.getByTestId(A.pointed)).toHaveText("Ready in the panel");
+      expect(log.pills).toEqual(["working"]);
+      expect(log.opened).toEqual(["flight"]);
+      expect(log.flights.map((f) => f.runId)).toEqual([run.runId]);
       // An automatic open is not the person's preference.
       expect(await page.evaluate(() => window.localStorage.getItem("weft.agentOpen"))).toBe("0");
       await expect(page).toHaveURL(/\/app$/);
-    });
-
-    await test.step("pressing the pill takes focus to the turn's heading in the panel and closes the pill", async () => {
-      await card.getByTestId(AM.pill).click();
-      await expect(page.getByTestId(A.popover)).toHaveCount(0);
-      await expect(lastTurn(page).getByRole("heading")).toBeFocused();
-      expect(await page.evaluate(() => window.localStorage.getItem("weft.agentOpen"))).toBe("0");
     });
 
     await test.step("Ctrl or Cmd Shift J moves focus to the panel's composer, where the follow-up is asked", async () => {
@@ -167,7 +161,7 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
     });
   });
 
-  test("a short answer's follow-up whose answer is long moves to the panel by the same rule; the pill then closes on a click elsewhere", async ({ page }) => {
+  test("a short answer's follow-up whose answer is long moves to the panel by the same rule: its pill flies in too", async ({ page }) => {
     await panelClosed(page);
     await watchCursorSurface(page);
     await openApp(page, "/app/payroll");
@@ -181,17 +175,16 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
     await reply.press("Enter");
     const second = await accepted;
     expect(second.threadId, "the follow-up continues the conversation").toBe(first.run.threadId);
-    const pill = page.getByTestId(A.popover).getByTestId(AM.pill);
-    await expect(pill).toHaveAttribute("data-state", "ready");
-    await expect(panel(page)).toBeVisible();
     await expect(feedOf(page, second.runId).getByTestId(TID.agentAnswer)).toContainText("say walk me through it");
-    // The first answer stayed in the card; the long one never showed there.
+    await expect(page.getByTestId(A.popover)).toHaveCount(0);
+    await expect(panel(page)).toBeVisible();
+    // The first answer stayed in the card; the long one never showed there, and its pill flew into the panel.
     const log = await cursorSurface(page);
     expect(log.cards.filter((c) => /walk me through/.test(c))).toEqual([]);
     expect(log.cards[0]).toContain("Every change is a row in the audit log");
-    // The pill closes on the next click elsewhere, and the panel stays.
+    expect(log.flights.map((f) => f.runId)).toEqual([second.runId]);
+    // A click elsewhere leaves the panel as it is.
     await page.locator("main h1").first().click();
-    await expect(page.getByTestId(A.popover)).toHaveCount(0);
     await expect(panel(page)).toBeVisible();
   });
 
@@ -208,7 +201,7 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
       await reply.press("Enter");
       const next = await accepted;
       expect(next.threadId).toBe(thread);
-      await expect(page.getByTestId(A.bubble)).toHaveText("Clock and persona");
+      await expect(page.getByTestId(A.ring)).toHaveAttribute("data-label", "Clock and persona");
       await page.keyboard.press("Escape");
       await expect(page.getByTestId(A.popover)).toHaveCount(0);
     });
@@ -220,7 +213,7 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
       await page.getByTestId(A.input).fill("Where is People?");
       await page.getByTestId(A.input).press("Enter");
       expect((await accepted).threadId).toBe(thread);
-      await expect(page.getByTestId(A.bubble)).toHaveText("People");
+      await expect(page.getByTestId(A.ring)).toHaveAttribute("data-label", "People");
       await page.keyboard.press("Escape");
     });
 
@@ -265,6 +258,8 @@ test.describe("GP29 one conversation at the pointer and in the panel", () => {
   });
 
   test("an explicit show request moves the page and leaves an effect line; the same record asked about without one moves nothing", async ({ page, weft }) => {
+    // The archived answer actions on: the panel's Take me there is pressed here.
+    await answerActionsOn(page);
     await openApp(page, "/app");
     await test.step("show me: the tier keeps the moving tools, and the page opens Lena's pay tab", async () => {
       const { run, card } = await ask(page, "Show me Lena's pay tab");

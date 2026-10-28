@@ -38,6 +38,20 @@ test("Reports: every metric charts and tabulates, and emailing one waits for app
     }
   });
 
+  await test.step("the metric is the query's: picking one writes it, and the page follows it when it changes in place", async () => {
+    await page.getByTestId(T.metric("headcount_by_state")).click();
+    await expect(page.getByTestId(T.chart)).toHaveAttribute("data-metric", "headcount_by_state");
+    await expect(page).toHaveURL(/\/app\/reports\?metric=headcount_by_state$/);
+    // As an answer's source chip for a report changes it on this page (effects.ts goTo, url-state setUrlState): the
+    // page once read ?metric= on mount only, so the URL moved and the old chart stayed.
+    await page.evaluate(() => {
+      window.history.replaceState(window.history.state, "", "/app/reports?metric=payroll_cost_by_month");
+      window.dispatchEvent(new Event("weft:url-state"));
+    });
+    await expect(page.getByTestId(T.chart)).toHaveAttribute("data-metric", "payroll_cost_by_month");
+    await expect(page.getByTestId(T.metric("payroll_cost_by_month"))).toHaveAttribute("aria-current", "true");
+  });
+
   await test.step("payroll cost by state: the table carries a row per state and the range total", async () => {
     await page.getByTestId(T.metric("payroll_cost_by_state")).click();
     await expect(page.getByTestId(T.chart)).toHaveAttribute("data-metric", "payroll_cost_by_state");

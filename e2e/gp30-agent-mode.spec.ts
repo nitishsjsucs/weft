@@ -6,22 +6,25 @@
 // ("Talking… release to send"), sent on release; a double right-click listens hands-free, where pauses never send and
 // a second double right-click or Enter does, and Escape cancels. A small spinner beside the cursor says it thinks.
 // A short answer is a card next to the cursor (option B, Nitish 2026-10-27): the conversation's title with "Open in
-// panel" and Close, the question on one line, a summary of three lines that says what it is about, one action row (at
-// most one Show me chip or Take me there, Copy, Read aloud) and a follow-up field; Speak answers and keep listening are
-// switches in the Viewing as menu. While a question works the cursor shows a status pill with Stop, and a hand-off, a
-// task or a long answer opens the panel on its own while the pill says it is ready there (hand-off variant 1, Nitish
-// 2026-10-27); the card and the pill grow and shrink into each other, with no motion under reduced motion. Speech
+// panel" and Close, the question on one line, a summary of three lines that says what it is about, one action row
+// (Copy and Read aloud; with the archived answer actions switched on, at most one Show me chip or Take me there before
+// them) and a follow-up field; Speak answers and keep listening are switches in the Viewing as menu. While a question
+// works the cursor shows a status pill with Stop and the panel stays as the person has it; when a hand-off, a task or
+// a long answer is ready, the panel opens and the pill flies from the cursor onto its turn (Nitish 2026-10-27), and a
+// press on the working pill does that early. The card and the pill grow and shrink into each other, and under reduced
+// motion nothing morphs or flies. Speech
 // recognition is a stand-in that hears a fixed transcript and keeps listening until the page stops it, and speech
 // synthesis one that records what it says. Scripted provider.
 import type { Locator, Page } from "@playwright/test";
-import { eventually, expect, openApp, SEED, test, TID, tid } from "./fixtures";
+import { eventually, expect, openApp, SEED, test, TID, tid, viewAs } from "./fixtures";
 import { W3_SHELL_TID as S } from "../packages/contracts/src/w3/testids-shell";
 import { CHAT_TURN_TID as CT } from "../packages/contracts/src/ext/chat-turn";
 import { ASSIST_TID as A, CONVERSATION_TID as CV } from "../packages/contracts/src/ext/assist";
 import { AGENT_MODE_TID as AM } from "../packages/contracts/src/ext/agent-mode";
 import { AGENT_PAGE_TID as P } from "../packages/contracts/src/ext/agent-page";
 import { AGENT_THREADS_TID as L } from "../packages/contracts/src/ext/agent-threads";
-import { cursorSurface, fakeSpeech, fakeVoiceOut, watchCursorSurface } from "./assist-stubs";
+import { W3_CHAT_TID } from "../packages/contracts/src/index";
+import { answerActionsOn, cursorSurface, fakeSpeech, fakeVoiceOut, watchCursorSurface } from "./assist-stubs";
 
 const isAsk = (r: { method(): string; url(): string }) => r.method() === "POST" && /\/api\/v1\/agent\/runs$/.test(new URL(r.url()).pathname);
 type Asked = { text: string; spoken?: boolean; source?: string; threadId?: string; assist: { cursor: { under: { entity: string } | null } } };
@@ -316,17 +319,15 @@ test.describe("GP30 agent mode at the cursor", () => {
     });
 
     await test.step("Escape with the command menu open closes the menu first and keeps agent mode", async () => {
-      // Get to agent mode with nothing else of the assistant's open: ask; the hand-off opens the panel on its own
-      // (hand-off variant 1), and the pill that says it is ready there takes focus to it and closes.
+      // Get to agent mode with nothing else of the assistant's open: ask; once the hand-off answers, the pill flies into
+      // the panel, which opens on it (Nitish 2026-10-27).
       await page.keyboard.press("Escape");
       await page.waitForTimeout(450);
       await page.mouse.click(spot.x, spot.y, { button: "right" });
       await page.getByTestId(A.input).fill("Compare the last three pay runs");
       await page.getByTestId(A.input).press("Enter");
-      const ready = page.getByTestId(AM.pill);
-      await expect(ready).toHaveAttribute("data-state", "ready", { timeout: 20_000 });
-      await ready.click();
-      await expect(panel(page)).toBeVisible();
+      await expect(page.getByTestId(AM.pill)).toBeVisible();
+      await expect(panel(page).locator("article").last().getByTestId(TID.agentAnswer)).toBeVisible({ timeout: 20_000 });
       await expect(page.getByTestId(A.popover)).toHaveCount(0);
       await expect(agentMode(page)).toHaveCount(1);
       await page.keyboard.press("ControlOrMeta+k");
@@ -336,14 +337,14 @@ test.describe("GP30 agent mode at the cursor", () => {
       await expect(agentMode(page), "the first Escape was the menu's").toHaveCount(1);
     });
 
-    await test.step("the panel's citation hover card is the panel's: its Open link navigates", async () => {
+    await test.step("the panel's citation hover card is the panel's: its Open link goes to the source", async () => {
       const chip = panel(page).getByTestId("agent-answer-cite").first();
       await expect(chip).toBeVisible();
       await chip.hover();
       const hover = page.getByTestId(CT.citeCard);
       await expect(hover).toBeVisible();
       await hover.getByRole("link", { name: "Open" }).click();
-      await expect(page).toHaveURL(/\/app\/runs\/run_\d+/);
+      await expect(page).toHaveURL(/\/app\/payroll$/);
       await expect(page.getByTestId(A.composer), "the click was not asked about").toHaveCount(0);
     });
 
@@ -586,6 +587,8 @@ test.describe("GP30 agent mode at the cursor", () => {
   });
 
   test("a short answer is a card: a summary of three lines at most, one action row and a follow-up field; the panel opens only from its Open in panel", async ({ page }) => {
+    // The archived answer actions on: the card's Take me there is checked here (gp33 checks the row without them).
+    await answerActionsOn(page);
     await panelClosed(page);
     await openApp(page, "/app");
     const spot = await besideHeading(page);
@@ -676,6 +679,8 @@ test.describe("GP30 agent mode at the cursor", () => {
   });
 
   test("the answer card: the conversation's title, the question on one line, and one action row whose Copy copies and whose Read aloud starts and stops", async ({ page }) => {
+    // The archived answer actions on: a follow-up's Take me there is checked here.
+    await answerActionsOn(page);
     await panelClosed(page);
     await fakeVoiceOut(page);
     // A recognizer that keeps listening and hears nothing, for the follow-up field's mic.
@@ -798,8 +803,10 @@ test.describe("GP30 agent mode at the cursor", () => {
 
     await test.step("the card's one status region is the next turn's: after Take me there pointed, a follow-up's Working and answer are what it says", async () => {
       const status = card.getByTestId(A.pointed);
-      // The pointer arrived on the audit log and the region said what it showed.
-      await expect(status).toHaveText("Audit chain");
+      // The ring arrived on the audit log and said what it showed. With no arrow and no label bubble (Nitish
+      // 2026-10-27) the ring says it in its own status region, and the card's region keeps the turn's words.
+      await expect(page.getByTestId(A.ring).getByRole("status")).toHaveText("Audit chain");
+      await expect(status).toHaveText(/Every change is a row in the audit log/);
       const reply = card.getByTestId(A.reply);
       await reply.fill(question);
       await reply.press("Enter");
@@ -810,6 +817,8 @@ test.describe("GP30 agent mode at the cursor", () => {
   });
 
   test("a short answer that names one record offers its one Show me chip in the action row; pressed, it shows that record and the panel stays closed", async ({ page }) => {
+    // The archived answer actions on: the card's Show me chip is theirs.
+    await answerActionsOn(page);
     await panelClosed(page);
     await watchCursorSurface(page);
     await openApp(page, "/app/audit");
@@ -833,7 +842,7 @@ test.describe("GP30 agent mode at the cursor", () => {
     await expect(panel(page)).toHaveCount(0);
     await chip.click();
     await expect(page).toHaveURL(/\/app\/people\/wrk_0026$/);
-    await expect(page.getByTestId(A.bubble)).toBeVisible();
+    await expect(page.getByTestId(A.ring)).toHaveCount(1);
     await expect(panel(page), "pressing it shows the record; the panel stays closed").toHaveCount(0);
     const log = await cursorSurface(page);
     expect(log.pills, "a short lookup: the pill only while it worked").toEqual(["working"]);
@@ -904,12 +913,96 @@ test.describe("GP30 agent mode at the cursor", () => {
   });
 });
 
-test.describe("GP30 the status pill and the panel on its own (hand-off variant 1, Nitish 2026-10-27)", () => {
-  test("a hand-off opens the closed panel at once on its live work line while the pill works; the panel's mic keeps its own Escape, the pill's Stop stops it from the keyboard, and the pill takes focus to the turn", async ({ page, weft }) => {
+test.describe("GP30 the status pill and its flight into the panel (Nitish 2026-10-27)", () => {
+  test("a long answer: the panel stays closed while the pill works, then opens as the pill flies onto its turn over the 520 ms ease-out, and focus goes to the turn", async ({ page }) => {
     await panelClosed(page);
     await watchCursorSurface(page);
-    // A recognizer that keeps listening and hears nothing, for the panel's mic.
-    await fakeSpeech(page, "");
+    await openApp(page, "/app");
+    // The page sees nothing of the run until released (the run itself goes on): the pill works meanwhile.
+    const release = await holdRunReads(page);
+    const { runId } = await askHotkey(page, "How do I run payroll end to end?");
+    const card = page.getByTestId(A.popover);
+    const pill = card.getByTestId(AM.pill);
+
+    await test.step("while it works: the pill at the cursor, focus on it, and the panel closed", async () => {
+      await expect(pill).toHaveAttribute("data-state", "working");
+      await expect(card).toHaveAttribute("data-form", "pill");
+      await expect(card).toBeFocused();
+      await page.waitForTimeout(800);
+      await expect(panel(page), "the panel stays closed while the pill works").toHaveCount(0);
+    });
+
+    await test.step("the answer is in: the panel opens as the pill flies from the cursor onto the turn, and focus goes to its heading", async () => {
+      const at = (await card.boundingBox())!;
+      await release();
+      const turn = turnOf(page, runId);
+      await expect(turn.getByTestId(TID.agentAnswer)).toContainText("say walk me through it");
+      await expect(page.getByTestId(A.popover), "the pill left the cursor").toHaveCount(0);
+      await expect(turn.getByRole("heading")).toBeFocused();
+      const log = await cursorSurface(page);
+      expect(log.cards, "never shown in the card").toEqual([]);
+      expect(log.pills, "no Ready in the panel pill: working, then the flight").toEqual(["working"]);
+      expect(log.opened, "the panel opened only as the pill flew").toEqual(["flight"]);
+      expect(log.flights).toHaveLength(1);
+      const f = log.flights[0]!;
+      expect(f).toMatchObject({ runId, duration: 520, easing: "cubic-bezier(.23,1,.32,1)" });
+      // From the pill's rect ...
+      for (const [a, b] of [[f.from!.left, at.x], [f.from!.top, at.y], [f.from!.width, at.width], [f.from!.height, at.height]] as const) expect(Math.abs(a - b)).toBeLessThanOrEqual(2);
+      // ... to the turn's, in the panel.
+      const t = (await turn.boundingBox())!, p = (await panel(page).boundingBox())!;
+      expect(Math.abs(f.to!.left - t.x)).toBeLessThanOrEqual(2);
+      expect(Math.abs(f.to!.width - t.width)).toBeLessThanOrEqual(2);
+      expect(f.to!.left).toBeGreaterThanOrEqual(p.x - 1);
+      expect(f.to!.top).toBeGreaterThanOrEqual(p.y - 1);
+      await expect(page.getByTestId(AM.flight), "the flight is gone once it lands").toHaveCount(0);
+      expect(await page.evaluate(() => window.localStorage.getItem("weft.agentOpen")), "an automatic open is not the person's preference").toBe("0");
+    });
+  });
+
+  test("a hand-off: the pill works with the panel closed while the full agent works, and flies in when it answers, focus going from its Stop to the turn; follow-ups are the panel's", async ({ page, weft }) => {
+    await panelClosed(page);
+    await watchCursorSurface(page);
+    await openApp(page, "/app");
+    // The hand-off is seen at once; the full agent's answer waits until released.
+    const release = await holdOtherRuns(page);
+    const { runId, threadId } = await askHotkey(page, "Compare the last three pay runs and show me the outliers");
+    const chatId = await eventually(() => weft.get<{ handoff?: { to: string | null } }>(`/v1/agent/runs/${runId}/trace`), (t) => t.handoff?.to ?? undefined, "the request is handed to the full agent");
+    const card = page.getByTestId(A.popover);
+    const pill = card.getByTestId(AM.pill);
+    await expect(pill).toHaveAttribute("data-state", "working");
+    expect(await pill.locator("svg.animate-spin").evaluate((el) => getComputedStyle(el).color), "the spinner is the agent colour").toBe(AGENT_RGB);
+    await page.waitForTimeout(1_500);
+    await expect(panel(page), "a hand-off no longer opens the panel while it works").toHaveCount(0);
+    const stop = pill.getByTestId(A.stop);
+    await stop.focus();
+    await expect(stop).toBeFocused();
+    await release();
+    const turn = turnOf(page, chatId);
+    await expect(turn.getByTestId(TID.agentAnswer)).toContainText("the open draft stands out");
+    await expect(page.getByTestId(A.popover)).toHaveCount(0);
+    // Focus was on the pill's Stop: it went to the turn's heading, not to the page body.
+    await expect(turn.getByRole("heading")).toBeFocused();
+    const log = await cursorSurface(page);
+    expect(log.cards, "the answer never showed in the card").toEqual([]);
+    expect(log.pills).toEqual(["working"]);
+    expect(log.opened).toEqual(["flight"]);
+    expect(log.flights.map((f) => f.runId)).toEqual([chatId]);
+
+    await test.step("the follow-up is asked in the panel, in the same conversation, and answered there", async () => {
+      const sent = page.waitForRequest(isAsk);
+      const composer = page.getByTestId(TID.agentComposer);
+      await composer.fill("Where is the audit log?");
+      await composer.press("Enter");
+      expect((await sent).postDataJSON() as Asked).toMatchObject({ source: "panel", threadId });
+      await expect(panel(page).locator("article").last().getByTestId(TID.agentAnswer)).toContainText("Every change is a row in the audit log");
+      await page.waitForTimeout(600);
+      await expect(page.getByTestId(A.popover), "a follow-up in the panel is answered there, never at the cursor").toHaveCount(0);
+    });
+  });
+
+  test("a hand-off whose full agent takes its time: pressed, the working pill opens the panel early on the turn's live work and flies in at once", async ({ page, weft }) => {
+    await panelClosed(page);
+    await watchCursorSurface(page);
     await openApp(page, "/app");
     const proposals = (await weft.proposals()).length;
     const { runId } = await askHotkey(page, "Give Felix Wainwright a raise of 2 percent from November 16");
@@ -917,43 +1010,73 @@ test.describe("GP30 the status pill and the panel on its own (hand-off variant 1
     const chatId = await eventually(() => weft.get<{ handoff?: { to: string | null } }>(`/v1/agent/runs/${runId}/trace`), (t) => t.handoff?.to ?? undefined, "the request is handed to the full agent");
     const card = page.getByTestId(A.popover);
     const pill = card.getByTestId(AM.pill);
-    const feed = feedOf(page, chatId);
 
-    await test.step("the panel opens by itself as soon as the hand-off is known, on the turn's live work line, and the cursor keeps the working pill", async () => {
-      await expect(panel(page)).toBeVisible();
-      await expect(feed).toHaveAttribute("data-status", /queued|running/);
+    await test.step("the pill works: one line by the cursor with Stop, no card and no follow-up field, and the panel closed", async () => {
       await expect(pill).toHaveAttribute("data-state", "working");
-      await expect(card).toHaveAttribute("data-form", "pill");
-      expect(await pill.locator("svg.animate-spin").evaluate((el) => getComputedStyle(el).color), "the spinner is the agent colour").toBe(AGENT_RGB);
       await expect(pill.getByTestId(A.stop)).toHaveAttribute("aria-label", "Stop");
-      // The pill's line is the panel's live work line, in the same words.
-      const line = pill.getByTestId(AM.pillLine);
-      const work = feed.getByTestId(TID.agentStatus);
-      await expect.poll(async () => { const [a, b] = [await line.textContent(), await work.textContent()]; return !!a && a === b; }, { message: "the pill and the panel say the same step" }).toBe(true);
-      // One line by the cursor: no card, no follow-up field; focus stays at the cursor.
+      await expect(pill.getByTestId(AM.pillOpen)).toHaveAttribute("aria-label", "Open in panel");
       expect((await pill.boundingBox())!.height).toBeLessThanOrEqual(40);
       await expect(card.getByTestId(A.reply)).toHaveCount(0);
       await expect(card).toBeFocused();
-      expect((await cursorSurface(page)).cards, "never a card").toEqual([]);
-      expect((await cursorSurface(page)).opened, "the panel opened while the pill worked").toEqual(["working"]);
-      expect(await page.evaluate(() => window.localStorage.getItem("weft.agentOpen")), "an automatic open is not the person's preference").toBe("0");
+      await page.waitForTimeout(1_500);
+      await expect(panel(page)).toHaveCount(0);
+      expect((await cursorSurface(page)).opened).toEqual([]);
     });
 
-    await test.step("the person uses the panel while the pill works: Escape is first the panel mic's, and the pill stays", async () => {
+    await test.step("pressed, the pill flies into the panel at once, which opens on the turn's live work line with focus on its heading", async () => {
+      await pill.getByTestId(AM.pillOpen).click();
+      await expect(page.getByTestId(A.popover)).toHaveCount(0);
+      const feed = feedOf(page, chatId);
+      await expect(feed).toHaveAttribute("data-status", /queued|running/);
+      await expect(turnOf(page, chatId).getByRole("heading")).toBeFocused();
+      await expect(turnOf(page, chatId).getByRole("heading")).toContainText("Give Felix Wainwright a raise");
+      const log = await cursorSurface(page);
+      expect(log.opened).toEqual(["flight"]);
+      expect(log.flights.map((f) => f.runId)).toEqual([chatId]);
+      expect(log.cards).toEqual([]);
+      expect(await page.evaluate(() => window.localStorage.getItem("weft.agentOpen"))).toBe("0");
+    });
+
+    await test.step("the task works on in the panel, where Stop task ends it before it writes anything; nothing comes back to the cursor", async () => {
+      const feed = feedOf(page, chatId);
+      await feed.getByTestId(CV.taskStop).click();
+      await eventually(() => weft.get<{ status: string }>(`/v1/agent/runs/${chatId}`), (r) => (r.status === "cancelled" ? r : undefined), "the chat run ends cancelled");
+      await expect(feed).toHaveAttribute("data-status", "cancelled");
+      await page.waitForTimeout(600);
+      await expect(page.getByTestId(A.popover)).toHaveCount(0);
+      expect((await weft.proposals()).length, "no proposal was filed").toBe(proposals);
+    });
+  });
+
+  test("a hand-off stopped from the pill's Stop with the keyboard: its own run is cancelled, the pill says so and keeps focus, the panel never opened, and pressed it takes focus to the turn", async ({ page, weft }) => {
+    await panelClosed(page);
+    await watchCursorSurface(page);
+    // A recognizer that keeps listening and hears nothing, for the panel's mic.
+    await fakeSpeech(page, "");
+    await openApp(page, "/app");
+    const proposals = (await weft.proposals()).length;
+    const { runId } = await askHotkey(page, "Give Felix Wainwright a raise of 2 percent from November 16");
+    const chatId = await eventually(() => weft.get<{ handoff?: { to: string | null } }>(`/v1/agent/runs/${runId}/trace`), (t) => t.handoff?.to ?? undefined, "the request is handed to the full agent");
+    const pill = page.getByTestId(A.popover).getByTestId(AM.pill);
+    await expect(pill).toHaveAttribute("data-state", "working");
+
+    await test.step("the person opens the panel and uses its mic while the pill works: Escape is first the mic's, and the pill stays", async () => {
+      await page.getByTestId(S.agentToggle).click();
       const composer = panel(page);
+      await expect(turnOf(page, chatId)).toBeVisible();
       await composer.getByTestId(CV.mic).click();
       await expect(composer).toHaveAttribute("data-listening", "");
       await page.keyboard.press("Escape");
       await expect(composer).not.toHaveAttribute("data-listening", "");
       await expect(pill, "the first Escape was the mic's").toHaveAttribute("data-state", "working");
-      await expect(page.getByTestId(A.popover)).toBeVisible();
+      await page.getByTestId(S.agentToggle).click();
+      await expect(panel(page)).toHaveCount(0);
     });
 
-    await test.step("the pill's Stop from the keyboard stops the turn: the hand-off's own run is cancelled, nothing is filed, the pill says so and keeps focus", async () => {
+    await test.step("Stop from the keyboard: the hand-off's own run is cancelled, nothing is filed, the pill says so and keeps focus", async () => {
       const cancel = page.waitForRequest(isCancel);
       const stop = pill.getByTestId(A.stop);
       await stop.focus();
-      await expect(stop).toBeFocused();
       await page.keyboard.press("Enter");
       expect(new URL((await cancel).url()).pathname).toBe(`/api/v1/agent/runs/${chatId}/cancel`);
       await expect(pill).toHaveAttribute("data-state", "stopped");
@@ -961,90 +1084,72 @@ test.describe("GP30 the status pill and the panel on its own (hand-off variant 1
       // Stop went with the working line: focus is on the pill's own button, not dropped to the page body.
       await expect(pill).toBeFocused();
       await eventually(() => weft.get<{ status: string }>(`/v1/agent/runs/${chatId}`), (r) => (r.status === "cancelled" ? r : undefined), "the chat run ends cancelled");
-      await expect(feed).toHaveAttribute("data-status", "cancelled");
+      await page.waitForTimeout(600);
+      // A stopped turn says so where the person stopped it: nothing flies, and the panel stays closed.
+      await expect(panel(page)).toHaveCount(0);
+      expect((await cursorSurface(page)).flights).toEqual([]);
       expect((await weft.proposals()).length, "no proposal was filed").toBe(proposals);
     });
 
-    await test.step("pressed, the pill takes focus to the turn's heading in the panel and closes", async () => {
+    await test.step("pressed, the stopped pill takes focus to the turn's heading in the panel and closes", async () => {
       await pill.click();
       await expect(page.getByTestId(A.popover)).toHaveCount(0);
+      await expect(feedOf(page, chatId)).toHaveAttribute("data-status", "cancelled");
       await expect(turnOf(page, chatId).getByRole("heading")).toBeFocused();
-      await expect(turnOf(page, chatId).getByRole("heading")).toContainText("Give Felix Wainwright a raise");
     });
   });
 
-  test("a hand-off that answers says Ready in the panel and its follow-ups are the panel's; a task that files a change says Needs your decision in the panel", async ({ page, weft }) => {
+  test("a task that files a change flies in once it waits on the decision, and the panel shows its approval card; the pill never says a decision waits", async ({ page, weft }) => {
+    await setCanPropose(page, true);
+    try {
+      await panelClosed(page);
+      await watchCursorSurface(page);
+      await openApp(page, "/app");
+      const actions = (await weft.actions()).length;
+      const { runId, lane } = await askHotkey(page, "Pay Hollis Grey an off-cycle bonus of $1,500.00 with payday Oct 27");
+      expect(lane, "code read a change: the task lane").toBe("task");
+      const p = await eventually(() => weft.proposals("pending"), (ps) => ps.find((x) => x.proposerRunId === runId), "the task files its card");
+      const feed = feedOf(page, runId);
+      await expect(feed.getByTestId(W3_CHAT_TID.card(p.id))).toBeVisible({ timeout: 30_000 });
+      await expect(feed.getByTestId(TID.agentStatus)).toContainText("1 change needs you");
+      await expect(page.getByTestId(A.popover)).toHaveCount(0);
+      await expect(turnOf(page, runId).getByRole("heading")).toBeFocused();
+      const log = await cursorSurface(page);
+      expect(log.pills, "working, then the flight: no Needs your decision in the panel").toEqual(["working"]);
+      expect(log.opened, "the panel opened only as the pill flew, once the task waited").toEqual(["flight"]);
+      expect(log.flights.map((f) => f.runId)).toEqual([runId]);
+      expect(log.cards, "the task never showed in the card").toEqual([]);
+      expect(p.status).toBe("pending");
+      expect((await weft.actions()).length, "proposed, nothing executed").toBe(actions);
+    } finally {
+      await setCanPropose(page, false);
+    }
+  });
+
+  test("a question whose first step is held: pressed while it works, the pill opens the panel early on its live work, and its answer stays in the panel though it is short", async ({ page }) => {
     await panelClosed(page);
     await watchCursorSurface(page);
-    await openApp(page, "/app");
-
-    await test.step("a hand-off: the panel opens at once, and the pill says Ready in the panel once the full agent answers, taking focus from its Stop; it has no follow-up field", async () => {
-      // The page sees nothing of the run until Stop has focus (the run itself goes on).
-      const release = await holdRunReads(page);
-      const { threadId } = await askHotkey(page, "Compare the last three pay runs and show me the outliers");
-      const card = page.getByTestId(A.popover);
-      const pill = card.getByTestId(AM.pill);
-      await expect(pill).toHaveAttribute("data-state", "working");
-      await expect(card).toBeFocused();
-      await page.keyboard.press("Tab");
-      await expect(pill.getByTestId(A.stop)).toBeFocused();
-      await release();
-      await expect(pill).toHaveAttribute("data-state", "ready", { timeout: 20_000 });
-      // Stop went with the working line as the answer landed: focus is on the pill's button, where the answer is.
-      await expect(pill).toBeFocused();
-      await expect(pill).toHaveText("Ready in the panel");
-      await expect(pill.locator("svg.lucide-check")).toHaveCount(1);
-      await expect(pill.locator("svg.lucide-chevron-right")).toHaveCount(1);
-      await expect(panel(page)).toBeVisible();
-      await expect(panel(page).locator("article").last().getByTestId(TID.agentAnswer)).toContainText("the open draft stands out");
-      await expect(card.getByTestId(A.reply)).toHaveCount(0);
-      const log = await cursorSurface(page);
-      expect(log.cards, "the answer never showed in the card").toEqual([]);
-      expect(log.pills).toEqual(["working", "ready"]);
-
-      await test.step("the follow-up is asked in the panel, in the same conversation, and answered there", async () => {
-        await pill.click();
-        await expect(page.getByTestId(A.popover)).toHaveCount(0);
-        const sent = page.waitForRequest(isAsk);
-        const composer = page.getByTestId(TID.agentComposer);
-        await composer.fill("Where is the audit log?");
-        await composer.press("Enter");
-        expect((await sent).postDataJSON() as Asked).toMatchObject({ source: "panel", threadId });
-        await expect(panel(page).locator("article").last().getByTestId(TID.agentAnswer)).toContainText("Every change is a row in the audit log");
-        await page.waitForTimeout(600);
-        await expect(page.getByTestId(A.popover), "a follow-up in the panel is answered there, never at the cursor").toHaveCount(0);
-      });
-    });
-
-    await test.step("a task that files a change: the panel opens on it at once while the pill works, never a card, and the pill says a decision waits there", async () => {
-      await setCanPropose(page, true);
-      try {
-        // The person closed the panel: the task opens it again as soon as it is known.
-        await page.getByTestId(S.agentToggle).click();
-        await expect(panel(page)).toHaveCount(0);
-        const actions = (await weft.actions()).length;
-        const { runId, lane } = await askHotkey(page, "Pay Hollis Grey an off-cycle bonus of $1,500.00 with payday Oct 27");
-        expect(lane, "code read a change: the task lane").toBe("task");
-        const pill = page.getByTestId(A.popover).getByTestId(AM.pill);
-        await expect(feedOf(page, runId)).toBeVisible();
-        await expect(pill).toHaveAttribute("data-state", "decision", { timeout: 30_000 });
-        await expect(pill).toHaveText("Needs your decision in the panel");
-        await expect(feedOf(page, runId).getByTestId(TID.agentStatus)).toContainText("1 change needs you");
-        const log = await cursorSurface(page);
-        expect(log.pills.slice(-2)).toEqual(["working", "decision"]);
-        // Opened as soon as the task was known (the pill still working), not once it settled.
-        expect(log.opened.at(-1), "the panel opened while the pill worked").toBe("working");
-        expect(log.cards, "the task never showed in the card").toEqual([]);
-        await pill.click();
-        await expect(page.getByTestId(A.popover)).toHaveCount(0);
-        await expect(turnOf(page, runId).getByRole("heading")).toBeFocused();
-        const p = await eventually(() => weft.proposals("pending"), (ps) => ps.find((x) => x.proposerRunId === runId), "the task files its card");
-        expect(p.status).toBe("pending");
-        expect((await weft.actions()).length, "proposed, nothing executed").toBe(actions);
-      } finally {
-        await setCanPropose(page, false);
-      }
-    });
+    await openApp(page, "/app/payroll");
+    // A lookup whose first model step is held (scenarios/assist_held_count.json): no hand-off, the assist lane.
+    const { runId, lane } = await askHotkey(page, "Take your time counting the paychecks that need review on the October 30 draft.");
+    expect(lane ?? "assist").toBe("assist");
+    const pill = page.getByTestId(A.popover).getByTestId(AM.pill);
+    await expect(pill).toHaveAttribute("data-state", "working");
+    await page.waitForTimeout(600);
+    await expect(panel(page)).toHaveCount(0);
+    await pill.click();
+    await expect(page.getByTestId(A.popover)).toHaveCount(0);
+    const feed = feedOf(page, runId);
+    await expect(feed).toHaveAttribute("data-status", /queued|running/);
+    await expect(turnOf(page, runId).getByRole("heading")).toBeFocused();
+    // The turn is the panel's now: its Send is Stop while it works.
+    await expect(page.getByTestId(CV.stopTurn)).toBeVisible();
+    await expect(feed.getByTestId(TID.agentAnswer)).toContainText(`${SEED.needsReview} paychecks need review on this draft`, { timeout: 40_000 });
+    await page.waitForTimeout(600);
+    await expect(page.getByTestId(A.popover), "a short answer opened early in the panel stays there").toHaveCount(0);
+    const log = await cursorSurface(page);
+    expect(log.cards).toEqual([]);
+    expect(log.flights.map((f) => f.runId)).toEqual([runId]);
   });
 
   test("a Stop pressed just as the answer lands: the run had already ended, so its answer shows in the card and the pill does not spin on", async ({ page, weft }) => {
@@ -1119,12 +1224,12 @@ test.describe("GP30 the status pill and the panel on its own (hand-off variant 1
     await page.mouse.down({ button: "right" });
     await expect(page.getByTestId(A.input)).toHaveValue("How do I run payroll end to end?");
     await page.mouse.up({ button: "right" });
-    const { threadId } = (await (await accepted).json()) as { threadId: string };
+    const { threadId, runId } = (await (await accepted).json()) as { threadId: string; runId: string };
     // What the person says next, into the follow-up window.
     await page.evaluate(() => { (window as unknown as { __assistHeard: string }).__assistHeard = "Where is the audit log?"; });
-    const pill = page.getByTestId(A.popover).getByTestId(AM.pill);
-    await expect(pill).toHaveAttribute("data-state", "ready");
-    await expect(panel(page)).toBeVisible();
+    // The pill flies into the panel with the answer.
+    await expect(turnOf(page, runId).getByTestId(TID.agentAnswer)).toContainText("say walk me through it");
+    await expect(page.getByTestId(A.popover)).toHaveCount(0);
     // The answer's spoken line is said first (capture is closed while Weft speaks), then the panel's mic listens.
     await expect.poll(async () => (await spokenLines(page)).join(" ")).toContain("say walk me through it");
     await expect(panel(page)).toHaveAttribute("data-listening", "");
@@ -1137,37 +1242,36 @@ test.describe("GP30 the status pill and the panel on its own (hand-off variant 1
     await expect(panel(page).locator("article").last().getByTestId(TID.agentAnswer)).toContainText("Every change is a row in the audit log");
   });
 
-  test("on the Agent page, which has no panel, a long answer lands in the page's own feed and the pill says it is ready below", async ({ page }) => {
+  test("on the Agent page, which has no panel, a long answer lands in the page's own feed: the pill flies onto its turn there", async ({ page }) => {
     await panelClosed(page);
     await watchCursorSurface(page);
     await openApp(page, "/app/agent");
     const { runId } = await askHotkey(page, "How do I run payroll end to end?");
-    const pill = page.getByTestId(A.popover).getByTestId(AM.pill);
-    await expect(pill).toHaveAttribute("data-state", "ready");
-    await expect(pill).toHaveText("Ready below");
     const turn = page.locator(`[data-testid="${P.turn}"][data-run-id="${runId}"]`);
     await expect(turn.getByTestId(TID.agentAnswer)).toContainText("say walk me through it");
-    // Never the side panel here: the page's feed takes the turn.
-    await expect(panel(page)).toHaveCount(0);
-    expect((await cursorSurface(page)).cards, "never shown in the card").toEqual([]);
-    await pill.click();
     await expect(page.getByTestId(A.popover)).toHaveCount(0);
     await expect(turn.locator("[data-turn-heading]")).toBeFocused();
+    // Never the side panel here: the page's feed takes the turn.
     await expect(panel(page)).toHaveCount(0);
+    const log = await cursorSurface(page);
+    expect(log.cards, "never shown in the card").toEqual([]);
+    expect(log.pills, "no Ready below pill").toEqual(["working"]);
+    expect(log.flights.map((f) => f.runId)).toEqual([runId]);
+    const box = (await turn.boundingBox())!;
+    expect(Math.abs(log.flights[0]!.to!.left - box.x), "it lands on the turn in the page's feed").toBeLessThanOrEqual(2);
   });
 
-  test("in a conversation with earlier turns, a hand-off's answer is brought into view in the panel as it lands, unless the person scrolled the panel meanwhile", async ({ page, weft }) => {
+  test("in a conversation with earlier turns, a hand-off's answer is brought into view in the open panel as it lands, unless the person scrolled the panel meanwhile", async ({ page, weft }) => {
     await panelClosed(page);
     await openApp(page, "/app");
     const card = page.getByTestId(A.popover);
     const pill = card.getByTestId(AM.pill);
-    // Earlier turns that fill the panel: the next turn starts at the bottom of a panel already scrolled to its end.
+    // Earlier turns that fill the panel (the first opens it as the pill flies in): the next turn starts at the bottom
+    // of a panel already scrolled to its end.
     const earlier: { runId: string; threadId: string }[] = [];
     for (let i = 0; i < 2; i++) {
       earlier.push(await askHotkey(page, "How do I run payroll end to end?"));
-      await expect(pill).toHaveAttribute("data-state", "ready");
       await expect(feedOf(page, earlier[i]!.runId).getByTestId(TID.agentAnswer)).toContainText("say walk me through it");
-      await page.keyboard.press("Escape");
       await expect(card).toHaveCount(0);
     }
     const first = earlier[0]!;
@@ -1182,17 +1286,15 @@ test.describe("GP30 the status pill and the panel on its own (hand-off variant 1
       return { chatId, release };
     };
 
-    await test.step("the answer lands seconds after the turn's work line, below it: the panel follows the turn, so the answer is in view once the pill says it is ready", async () => {
+    await test.step("the answer lands seconds after the turn's work line, below it: the open panel follows the turn, so the answer is in view once the pill flies in", async () => {
       const { chatId, release } = await handOff();
       // The scroll made when the turn came is long over by the time its answer comes.
       await page.waitForTimeout(1_000);
       await release();
-      await expect(pill).toHaveAttribute("data-state", "ready");
       const answer = feedOf(page, chatId).getByTestId(TID.agentAnswer);
       await expect(answer).toContainText("the open draft stands out");
-      await expect.poll(() => inPanelView(answer), { message: "the new answer shows in the panel, not below its fold" }).toBe(true);
-      await page.keyboard.press("Escape");
       await expect(card).toHaveCount(0);
+      await expect.poll(() => inPanelView(answer), { message: "the new answer shows in the panel, not below its fold" }).toBe(true);
     });
 
     await test.step("a person who scrolls the panel while the turn works keeps where they scrolled to when the answer lands", async () => {
@@ -1203,33 +1305,30 @@ test.describe("GP30 the status pill and the panel on its own (hand-off variant 1
       await expect.poll(() => inPanelView(turnOf(page, chatId)), { message: "the person scrolled up, away from the new turn" }).toBe(false);
       const at = await panelScroll(page);
       await release();
-      await expect(pill).toHaveAttribute("data-state", "ready");
       await expect(feedOf(page, chatId).getByTestId(TID.agentAnswer)).toContainText("the open draft stands out");
+      await expect(card).toHaveCount(0);
       await page.waitForTimeout(800);
       expect(Math.abs((await panelScroll(page)) - at), "the panel did not move under the person").toBeLessThanOrEqual(2);
     });
   });
 
-  test("New conversation pressed in the panel while the pill works: the pill still takes the person to the answer, its conversation brought back", async ({ page, weft }) => {
+  test("New conversation pressed in the panel while the pill works: the pill still lands on the answer, its conversation brought back", async ({ page, weft }) => {
     await panelClosed(page);
     await openApp(page, "/app");
     const release = await holdOtherRuns(page);
     const { runId, threadId } = await askHotkey(page, "Compare the last three pay runs and show me the outliers");
     const chatId = await eventually(() => weft.get<{ handoff?: { to: string | null } }>(`/v1/agent/runs/${runId}/trace`), (t) => t.handoff?.to ?? undefined, "the request is handed to the full agent");
     const pill = page.getByTestId(A.popover).getByTestId(AM.pill);
-    // The panel opened on the turn by itself; the person starts a new conversation there while the pill works.
+    // The person opens the panel on the turn and starts a new conversation there while the pill works.
+    await page.getByTestId(S.agentToggle).click();
     await expect(turnOf(page, chatId)).toBeVisible();
     await panel(page).getByTestId(CV.newConversation).click();
     await expect(panel(page).locator("article")).toHaveCount(0);
     await expect(pill, "a press in the panel leaves the working pill").toHaveAttribute("data-state", "working");
     await release();
-    await expect(pill).toHaveAttribute("data-state", "ready");
-    await expect(pill).toHaveText("Ready in the panel");
-    // Pressed, the pill brings the turn's conversation back, with the answer, and moves focus to its heading.
-    await pill.click();
-    await expect(page.getByTestId(A.popover)).toHaveCount(0);
+    // The pill flies in and brings the turn's conversation back, with the answer.
     await expect(turnOf(page, chatId).getByTestId(TID.agentAnswer)).toContainText("the open draft stands out");
-    await expect(turnOf(page, chatId).getByRole("heading")).toBeFocused();
+    await expect(page.getByTestId(A.popover)).toHaveCount(0);
     await expect(turnOf(page, chatId).getByRole("heading")).toContainText("Compare the last three pay runs");
     // The panel holds that conversation again: a follow-up there continues it.
     const sent = page.waitForRequest(isAsk);
@@ -1237,6 +1336,50 @@ test.describe("GP30 the status pill and the panel on its own (hand-off variant 1
     await composer.fill("Where is the audit log?");
     await composer.press("Enter");
     expect((await sent).postDataJSON() as Asked).toMatchObject({ source: "panel", threadId });
+  });
+
+  test("a ring up as the pill lands: the flight goes once it has landed, and the ring stays on what it shows", async ({ page, weft }) => {
+    await panelClosed(page);
+    await weft.post("/v1/routines/rt_time_off_requests/trigger", {});
+    const prp = await eventually(() => weft.proposals("pending"), (ps) => ps.find((p) => p.command === "time_off.decide"), "Ruth's time-off decision in the Inbox");
+    await openApp(page, "/app/inbox");
+    await viewAs(page, "dana");
+    await expect(page.getByTestId(tid.inboxCard(prp.id))).toBeVisible();
+    await page.mouse.move(760, 140);
+    await askHotkey(page, "Where do I approve Ruth's time off?");
+    await expect(page.getByTestId(A.ring)).toHaveAttribute("data-label", "Approve it here");
+    await expect(panel(page).locator("article").last().getByTestId(TID.agentAnswer)).toContainText("Time-off decisions wait in the Inbox");
+    await expect(page.getByTestId(A.popover)).toHaveCount(0);
+    // The first flight and the first ring were both React key 1: the flight once stayed on screen after it landed.
+    await expect(page.getByTestId(AM.flight)).toHaveCount(0);
+    await expect(page.getByTestId(A.ring)).toHaveCount(1);
+  });
+
+  test("pressed after the person asked something in another conversation, the working pill brings its turn's conversation back and lands on the turn", async ({ page, weft }) => {
+    await panelClosed(page);
+    await openApp(page, "/app");
+    const release = await holdOtherRuns(page);
+    const { runId } = await askHotkey(page, "Compare the last three pay runs and show me the outliers");
+    const chatId = await eventually(() => weft.get<{ handoff?: { to: string | null } }>(`/v1/agent/runs/${runId}/trace`), (t) => t.handoff?.to ?? undefined, "the request is handed to the full agent");
+    const pill = page.getByTestId(A.popover).getByTestId(AM.pill);
+    await page.getByTestId(S.agentToggle).click();
+    await expect(turnOf(page, chatId)).toBeVisible();
+    await panel(page).getByTestId(CV.newConversation).click();
+    // A question of the person's own there: the conversation the panel shows is no longer empty.
+    const composer = page.getByTestId(TID.agentComposer);
+    await composer.fill("Where is the audit log?");
+    await composer.press("Enter");
+    await expect(panel(page).locator("article")).toHaveCount(1);
+    await expect(turnOf(page, chatId)).toHaveCount(0);
+    await expect(pill).toHaveAttribute("data-state", "working");
+    // Pressed, the pill brings the turn's conversation back with focus on the turn (it once flew into the other one,
+    // with nothing left that led back to the turn).
+    await pill.getByTestId(AM.pillOpen).click();
+    await expect(page.getByTestId(A.popover)).toHaveCount(0);
+    await expect(turnOf(page, chatId).getByRole("heading")).toContainText("Compare the last three pay runs");
+    await expect(turnOf(page, chatId).getByRole("heading")).toBeFocused();
+    await release();
+    await expect(turnOf(page, chatId).getByTestId(TID.agentAnswer)).toContainText("the open draft stands out");
   });
 
   test("on the Agent page, Escape in a menu the person opened while the pill works closes the menu and leaves the pill working, with nothing cancelled; the next Escape is the cursor's", async ({ page, weft }) => {
@@ -1293,45 +1436,44 @@ test.describe("GP30 the status pill and the panel on its own (hand-off variant 1
     });
   });
 
-  test("Speak answers on in a browser with no voice: the pill that says the answer is in the panel also says spoken answers are not available here", async ({ page }) => {
+  test("Speak answers on in a browser with no voice: the answer's turn in the panel, where the pill flew, says spoken answers are not available here", async ({ page }) => {
     await panelClosed(page);
     await page.addInitScript(() => { try { window.localStorage.setItem("weft.assist.voice", "on"); } catch { /* storage blocked */ } });
     await fakeVoiceOut(page, { noVoice: true });
     await openApp(page, "/app");
-    await askHotkey(page, "How do I run payroll end to end?");
-    const card = page.getByTestId(A.popover);
-    const pill = card.getByTestId(AM.pill);
-    await expect(pill).toHaveAttribute("data-state", "ready");
-    await expect(panel(page)).toBeVisible();
-    const line = card.getByTestId(A.voiceProgress);
-    await expect(line).toBeVisible();
-    await expect(line).toHaveText("Spoken answers are not available in this browser.");
-    await expect(line).toHaveAttribute("role", "status");
-    // The pill keeps its one line, with the voice's line under it in the same surface.
-    expect((await pill.boundingBox())!.height).toBeLessThanOrEqual(40);
-    expect((await line.boundingBox())!.y).toBeGreaterThanOrEqual((await pill.boundingBox())!.y + 30);
+    const { runId } = await askHotkey(page, "How do I run payroll end to end?");
+    const feed = feedOf(page, runId);
+    await expect(feed.getByTestId(TID.agentAnswer)).toContainText("say walk me through it");
+    await expect(page.getByTestId(A.popover)).toHaveCount(0);
+    const note = feed.getByTestId(A.note);
+    await expect(note).toHaveText("Spoken answers are not available in this browser.");
+    await expect(note.locator("xpath=..")).toHaveAttribute("role", "status");
   });
 
-  test("the card shrinks to the pill and grows back over the 220 ms ease-out, from the composer too", async ({ page }) => {
+  test("the card shrinks to the pill and grows back over the 220 ms ease-out, from the composer too, and a long follow-up's pill flies into the panel", async ({ page }) => {
     await panelClosed(page);
     await watchCursorSurface(page);
     await openApp(page, "/app/payroll");
     await askHotkey(page, "Where is the audit log?");
     const card = page.getByTestId(A.popover);
     await expect(card.getByTestId(AM.summary)).toContainText("Every change is a row in the audit log");
+    const accepted = page.waitForResponse((r) => isAsk(r.request()));
     const reply = card.getByTestId(A.reply);
     await reply.fill("How do I run payroll end to end?");
     await reply.press("Enter");
-    await expect(card.getByTestId(AM.pill)).toHaveAttribute("data-state", "ready");
-    const { morphs } = await cursorSurface(page);
+    const { runId } = (await (await accepted).json()) as { runId: string };
+    await expect(feedOf(page, runId).getByTestId(TID.agentAnswer)).toContainText("say walk me through it");
+    await expect(page.getByTestId(A.popover)).toHaveCount(0);
+    const { morphs, flights } = await cursorSurface(page);
     // The composer (360 px) shrank into the working pill (300 px), the pill grew into the card, and the long follow-up
-    // shrank the card back into the pill that says it is ready in the panel.
+    // shrank the card back into the pill, which then flew into the panel.
     expect(morphs.map((m) => m.form)).toEqual(["pill", "card", "pill"]);
     for (const m of morphs) expect(m).toMatchObject({ duration: 220, easing: "cubic-bezier(.23,1,.32,1)" });
     expect(morphs.map((m) => [m.fromWidth, m.toWidth])).toEqual([["360px", "300px"], ["300px", "360px"], ["360px", "300px"]]);
+    expect(flights.map((f) => [f.runId, f.duration, f.easing])).toEqual([[runId, 520, "cubic-bezier(.23,1,.32,1)"]]);
   });
 
-  test("under reduced motion the card and the pill change with no motion", async ({ page }) => {
+  test("under reduced motion the card and the pill change with no motion, and nothing flies: the pill goes and the panel opens", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await panelClosed(page);
     await watchCursorSurface(page);
@@ -1340,15 +1482,20 @@ test.describe("GP30 the status pill and the panel on its own (hand-off variant 1
     const card = page.getByTestId(A.popover);
     await expect(card.getByTestId(AM.summary)).toContainText("Every change is a row in the audit log");
     expect(await card.evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+    const accepted = page.waitForResponse((r) => isAsk(r.request()));
     const reply = card.getByTestId(A.reply);
     await reply.fill("How do I run payroll end to end?");
     await reply.press("Enter");
-    await expect(card.getByTestId(AM.pill)).toHaveAttribute("data-state", "ready");
-    expect(await card.evaluate((el) => el.getAnimations().length), "nothing animates on the pill").toBe(0);
+    const { runId } = (await (await accepted).json()) as { runId: string };
+    await expect(feedOf(page, runId).getByTestId(TID.agentAnswer)).toContainText("say walk me through it");
+    await expect(page.getByTestId(A.popover)).toHaveCount(0);
+    await expect(page.getByTestId(AM.flight)).toHaveCount(0);
     const log = await cursorSurface(page);
     expect(log.morphs, "no morph ran").toEqual([]);
-    // The pill still took the card's place and back: working, the card, working again, then ready.
-    expect(log.pills).toEqual(["working", "working", "ready"]);
-    await expect(panel(page)).toBeVisible();
+    expect(log.flights, "nothing flew").toEqual([]);
+    // The pill still took the card's place: working, the card, working again; then it went as the panel opened.
+    expect(log.pills).toEqual(["working", "working"]);
+    expect(log.opened).toEqual(["none"]);
+    await expect(turnOf(page, runId).getByRole("heading")).toBeFocused();
   });
 });
