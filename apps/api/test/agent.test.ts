@@ -143,7 +143,7 @@ describe("/v1/agent routes", () => {
 
   it("the chat context source summarizes the company from DB rows", async () => {
     const c = await createChatContextSource(db).chat({ companyId: "cmp_larkspur", runId: "run_none" });
-    expect(c.companySummary).toContain("active headcount 0");
+    expect(c.companySummary).toMatch(/^headcount 0 employees on \d{4}-\d{2}-\d{2} \(none\)$/m);
     expect(c.companySummary).toContain("pending approvals for you: 0");
     expect(c.openLoops).toEqual([]);
     expect(c.actingFor).toBe("the person in this chat");

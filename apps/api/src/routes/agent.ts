@@ -8,7 +8,7 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import { CHAT_TASK_READ_TOOLS, CHAT_TOOLS, Forbidden, idInMessage, NotFound, ReportResult, TASK_CODE_READS, Unauthorized, ValidationError, type ApprovalCardW3, type ExecutorBundle, type HumanSession, type Proposal, type RunStepRow } from "@weft/contracts";
 import { agentRuns, execRuns, filings, notices, offboardingCases, payrollRuns, principals, proposals, routineRuns, routines, runArtifacts, taxAccounts, withWriteLock, workers, type Db } from "@weft/db";
 import { answerForThread, answerSources, assistUntrustedSource, closingShow, codeSpoken, createRunStore, handoffPageLine, resolveAssist, spokenOf, summarize, type ChatContextSource, type WeftAgentRuntime } from "@weft/agent";
-import { proposalVisible, readScopeFor } from "@weft/core";
+import { companyHeadcount, notCountedText, proposalVisible, ptDateOf, ptDateTimeOf, readScopeFor } from "@weft/core";
 import { approvalCardOf, assistScreenKey, executorInternals, fileRunFiles } from "@weft/executor";
 import {
   anchorOn, answerShape, ASK_SOURCES, ASSIST_ANCHORS, ASSIST_COPY, AssistInput, assistKnownRecords, assistPageName, assistRecordIds, assistToolsFor, checkRoute, cleanAssistInput, fillSelectors,
@@ -90,9 +90,11 @@ export function createChatContextSource(db: Db, deps: ChatContextDeps = {}): Cha
     async chat({ companyId, runId }) {
       const [run] = await db.select().from(execRuns).where(eq(execRuns.id, runId)).limit(1);
       const who = run?.onBehalfOf ? (await db.select().from(principals).where(eq(principals.id, run.onBehalfOf)).limit(1))[0] : undefined;
-      const active = await db.select({ state: workers.workState }).from(workers).where(and(eq(workers.companyId, companyId), eq(workers.status, "active")));
-      const byState = new Map<string, number>();
-      for (const w of active) byState.set(w.state ?? "none", (byState.get(w.state ?? "none") ?? 0) + 1);
+      // Headcount is the one definition (core people/headcount.ts): employees employed today, contractors and hires
+      // who have not started named apart, so the pack gives the number Reports, Home and the digest give.
+      const today = ptDateOf(run?.createdAt ?? new Date().toISOString());
+      const h = await companyHeadcount(db, companyId, today);
+      const notCounted = notCountedText(h);
       const drafts = await db.select().from(payrollRuns).where(and(eq(payrollRuns.companyId, companyId), eq(payrollRuns.status, "draft")));
       // The open-loops board reads only what this person's own Inbox shows them (proposalVisible, as GET /v1/proposals).
       const viewerScope = await readScopeFor(db, companyId, run?.onBehalfOf ?? null);
@@ -103,8 +105,8 @@ export function createChatContextSource(db: Db, deps: ChatContextDeps = {}): Cha
       // suggestions). Counting the suggestions too put 10 here beside a list of 8, and the live model answered "not ten".
       const approvals = open.filter((p) => p.kind !== "suggestion");
       const summary = [
-        `active headcount ${active.length} (${[...byState.entries()].sort().map(([k, v]) => `${k} ${v}`).join(", ")})`,
-        `open payroll drafts: ${drafts.map((d) => `${d.id} payday ${d.payday} approval deadline ${d.approvalDeadline}`).join("; ") || "none"}`,
+        `headcount ${h.employees} employees on ${today} (${Object.entries(h.by_state).map(([k, v]) => `${k} ${v}`).join(", ") || "none"})${notCounted ? `; not counted: ${notCounted}` : ""}`,
+        `open payroll drafts: ${drafts.map((d) => `${d.id} payday ${d.payday} approval deadline ${ptDateTimeOf(d.approvalDeadline)}`).join("; ") || "none"}`,
         `pending approvals for you: ${approvals.length}`,
         `open notices: ${openNotices.map((n) => `${n.id} ${n.kind}${n.respondBy ? ` respond by ${n.respondBy}` : ""}`).join("; ") || "none"}`,
       ].join("\n");
