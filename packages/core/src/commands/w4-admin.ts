@@ -261,7 +261,7 @@ export interface BuiltReport { metric: AnyMetric; from: string; to: string; grou
 
 /** Any catalog metric through its own engine: wave 3 metrics through the frozen runReport, wave 4 through runReportW4. */
 export async function buildReport(tx: DbTx, companyId: string, metric: AnyMetric, from: string, to: string, groupBy: ReportGroupBy, today: string): Promise<BuiltReport> {
-  const r = isW4Metric(metric) ? await runReportW4(tx, { companyId, metric, from, to, groupBy }, today) : await runReport(tx, { companyId, metric, from, to, groupBy });
+  const r = isW4Metric(metric) ? await runReportW4(tx, { companyId, metric, from, to, groupBy }, today) : await runReport(tx, { companyId, metric, from, to, groupBy, today });
   return { metric, from: r.from, to: r.to, groupBy: r.groupBy, rows: r.rows, chart: r.chart, summary: r.summary };
 }
 

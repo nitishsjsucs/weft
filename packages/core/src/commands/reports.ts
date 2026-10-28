@@ -63,7 +63,7 @@ export const reportsQueryCommand: WeftCommand<ReportsQueryInput> = {
     await assertMetricGrant(deps.tx, ctx, i.metric);
     const today = ptDateOf(ctx.now);
     const range = defaultRange(i.to ?? today);
-    const base = { companyId: ctx.companyId, metric: i.metric, to: i.to ?? today, groupBy: (i.group_by ?? "month") as ReportGroupBy };
+    const base = { companyId: ctx.companyId, metric: i.metric, to: i.to ?? today, groupBy: (i.group_by ?? "month") as ReportGroupBy, today };
     let r = await runReport(deps.tx, { ...base, from: i.from ?? range.from });
     // An explicit from is the range the person asked for and stays as asked; the rows still start where the data does.
     if (i.from != null) r = { ...r, from: i.from };

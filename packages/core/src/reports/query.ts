@@ -8,7 +8,8 @@ import { companyHeadcount, employedOnSql } from "../people/headcount";
 
 export type ReportGroupBy = "month" | "quarter";
 export type ReportRow = Record<string, string | number>;
-export interface ReportQuery { companyId: string; metric: ReportMetric; from: string; to: string; groupBy: ReportGroupBy }
+/** today: the company's calendar day; time off after it is scheduled, not taken. Without it, `to` stands in. */
+export interface ReportQuery { companyId: string; metric: ReportMetric; from: string; to: string; groupBy: ReportGroupBy; today?: string }
 /** notCounted (headcount metrics): the contractors and the hires not started on `to`, which the headcount leaves out. */
 export interface ReportOutput extends ReportResult { summary: string; groupBy: ReportGroupBy; notCounted?: { contractors: number; hires_not_started: number } }
 
@@ -220,20 +221,26 @@ async function hiresDepartures(tx: DbTx, q: ReportQuery, turnover: boolean) {
 }
 
 async function timeOffMinutes(tx: DbTx, q: ReportQuery) {
-  // `use` rows are signed (balances are sums), so the minutes taken are their absolute values.
-  const used = await tx.all<{ m: string; minutes: number; people: number }>(sql`
-    SELECT substr(l.effective_date, 1, 7) AS m, sum(abs(l.minutes)) AS minutes, count(DISTINCT l.worker_id) AS people
+  // `use` rows are signed (balances are sums), so the minutes taken are their absolute values. Approval writes the use
+  // rows of every day of a request, so a day after today is approved time off still ahead: scheduled, not taken.
+  const today = q.today ?? q.to;
+  const used = await tx.all<{ m: string; taken: number; scheduled: number }>(sql`
+    SELECT substr(l.effective_date, 1, 7) AS m,
+      sum(CASE WHEN l.effective_date <= ${today} THEN abs(l.minutes) ELSE 0 END) AS taken,
+      sum(CASE WHEN l.effective_date > ${today} THEN abs(l.minutes) ELSE 0 END) AS scheduled
     FROM time_off_ledger l JOIN workers w ON w.id = l.worker_id
     WHERE w.company_id = ${q.companyId} AND l.kind = 'use' AND l.effective_date BETWEEN ${q.from} AND ${q.to} GROUP BY m`);
   const U = byMonth(used, "m");
-  let total = 0;
+  let total = 0, ahead = 0;
   const rows: ReportRow[] = periodsOf(q.from, q.to, q.groupBy).map((p) => {
-    const minutes = p.months.reduce((a, m) => a + n(U.get(m)?.minutes), 0);
-    total += minutes;
-    return { period: p.key, period_label: p.label, period_start: p.start, period_end: p.end, minutes_used: minutes, hours_display: hours(minutes) };
+    const minutes = p.months.reduce((a, m) => a + n(U.get(m)?.taken), 0);
+    const scheduled = p.months.reduce((a, m) => a + n(U.get(m)?.scheduled), 0);
+    total += minutes; ahead += scheduled;
+    return { period: p.key, period_label: p.label, period_start: p.start, period_end: p.end, minutes_used: minutes, hours_display: hours(minutes), minutes_scheduled: scheduled, scheduled_hours_display: hours(scheduled) };
   });
-  const chart = seriesChart(q.metric, "bar", q.groupBy, [{ key: "minutes_used", label: "Time off taken", unit: "minutes" }]);
-  return { rows, chart, summary: `Time off taken by ${q.groupBy}, ${q.from} to ${q.to}: ${total} minutes (${hours(total)})` };
+  const chart = seriesChart(q.metric, "stacked_bar", q.groupBy, [{ key: "minutes_used", label: "Time off taken", unit: "minutes" }, { key: "minutes_scheduled", label: "Approved, not taken yet", unit: "minutes" }]);
+  const later = ahead ? `; ${ahead} minutes (${hours(ahead)}) more approved after ${today}, not taken yet` : "";
+  return { rows, chart, summary: `Time off taken by ${q.groupBy}, ${q.from} to ${q.to}: ${total} minutes (${hours(total)})${today < q.to ? ` through ${today}` : ""}${later}` };
 }
 
 async function expensesByCategory(tx: DbTx, q: ReportQuery) {
@@ -256,7 +263,7 @@ async function expensesByCategory(tx: DbTx, q: ReportQuery) {
   return { rows: out, chart, summary: `Expenses by category, ${q.from} to ${q.to}: ${formatCents(approved)} approved across ${out.length} categories` };
 }
 
-/** Runs one report. Pure over the transaction: same rows in, same result out. */
+/** Runs one report. Pure over the transaction and q.today: same rows in, same result out. */
 export async function runReport(tx: DbTx, q: ReportQuery): Promise<ReportOutput> {
   validateRange(q.from, q.to);
   const r = q.metric === "payroll_cost_by_month" ? await payrollCost(tx, q)
