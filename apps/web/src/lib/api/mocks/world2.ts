@@ -54,7 +54,7 @@ export function buildRoutines(): { defs: RoutineDef[]; runs: RoutineRunDto[] } {
     { ...base, id: "rt_people_digest", name: "Weekly people digest", description: "Every Monday at 09:00 PT posts headcount, hires, departures and open approvals to #people-ops.", enabled: true, trigger: { type: "cron", cron: "0 9 * * 1", tz: "America/Los_Angeles" }, instructions: "Post the digest from the precheck counts.", tools: ["comms.send_message"], checklist: [{ id: "c1", label: "Digest posted", check: "posted:#people-ops:{slot}" }], surface: { worthSurfacing: false, channel: "#people-ops" } },
   ];
   const runs: RoutineRunDto[] = [
-    { id: "rtr_0000", routineId: "rt_people_digest", runKey: "k0", triggerRef: "cron 2026-10-19T09:00 PT", status: "done", agentRunId: null, summary: "Posted the digest: 48 employees, 2 hires in 30 days, 0 open approvals.", leftForHuman: [], overdue: false, attended: false, startedAt: "2026-10-19T16:00:00.000Z", endedAt: "2026-10-19T16:00:01.000Z", costUsdMicros: 0 },
+    { id: "rtr_0000", routineId: "rt_people_digest", runKey: "k0", triggerRef: "cron 2026-10-19T09:00 PT", status: "done", agentRunId: null, summary: "Posted the digest: 48 employees on 2026-10-19.", leftForHuman: [], overdue: false, attended: false, startedAt: "2026-10-19T16:00:00.000Z", endedAt: "2026-10-19T16:00:01.000Z", costUsdMicros: 0 },
     { id: "rtr_0001", routineId: "rt_agency_notice", runKey: "k1", triggerRef: "event notice.received ntc_0002", status: "waiting_approval", agentRunId: "run_0001", summary: "Two proposals are waiting in the Inbox.", leftForHuman: ["Approve the CA UI rate change", "Approve the response to CA EDD"], overdue: false, attended: true, startedAt: "2026-10-26T15:31:00.000Z", endedAt: null, costUsdMicros: 955 },
   ];
   return { defs, runs };
@@ -73,7 +73,7 @@ export function buildSim(): { faults: ArmedFault[]; chat: ChatMessageDto[]; regi
     faults: [],
     chat: [
       msg("msg_0001", "#general", "Imani Ferreira", "Gripper v3 prototypes are in the Oakland lab if anyone wants a look.", "2026-10-23T18:00:00.000Z"),
-      msg("msg_0002", "#people-ops", "Weft agent", "Weekly people digest: 48 employees, 2 hires in the last 30 days, 1 departure scheduled, 0 open approvals.", "2026-10-19T16:00:01.000Z"),
+      msg("msg_0002", "#people-ops", "Weft agent", "Weekly people digest: 48 employees on 2026-10-19 by work state (CA 22, NY 14, TX 12). Open items are in the Weft inbox.", "2026-10-19T16:00:01.000Z"),
       msg("msg_0003", "#payroll", "Theo Marsh", "Oct 15 payroll settled with the bank. 47 paychecks.", "2026-10-15T13:05:00.000Z"),
       msg("msg_0004", "#new-hires", "Weft agent", "Welcome Rowan Achterberg, Controls Engineer in Oakland, starting Oct 19.", "2026-10-19T16:30:00.000Z"),
     ],

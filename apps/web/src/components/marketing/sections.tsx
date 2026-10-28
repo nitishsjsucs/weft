@@ -242,7 +242,7 @@ export function ProductsSection() {
 const STEPS = [
   {
     n: "01", title: "Seed a company",
-    body: "One command builds Larkspur Robotics: 48 employees across California, New York and Texas, a Colorado hire on the way, three contractors, benefits, tax accounts and an open payroll draft. The same seed gives the same bytes every time.",
+    body: "One command builds Larkspur Robotics: 47 employees across California, New York and Texas, a Colorado hire on the way, three contractors, benefits, tax accounts and an open payroll draft. The same seed gives the same bytes every time.",
   },
   {
     n: "02", title: "Let the agent work",

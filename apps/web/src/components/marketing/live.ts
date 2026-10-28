@@ -11,8 +11,9 @@ export interface LandingStats {
   realAgenciesContacted: 0;
 }
 
-/** The seed's numbers (SPEC 5 and 11.2), shown when GET /v1/stats is unavailable. */
-export const FALLBACK_STATS: LandingStats = { source: "fallback", employees: 48, simulatedAgencies: 7, runsLogged: 0, realAgenciesContacted: 0 };
+/** The seed's numbers (SPEC 5 and 11.2), shown when GET /v1/stats is unavailable: the employees GET /v1/stats counts on
+ * the seed day under the one headcount definition (contracts ext/fx-headcount.ts), Owen Mercer's Oct 23 last day past. */
+export const FALLBACK_STATS: LandingStats = { source: "fallback", employees: 47, simulatedAgencies: 7, runsLogged: 0, realAgenciesContacted: 0 };
 export const SEED_CLOCK = { now: "2026-10-26T15:30:00.000Z", rate: 0 };
 
 const apiBase = () => `http://127.0.0.1:${process.env.WEFT_API_PORT ?? "4070"}`;

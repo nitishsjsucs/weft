@@ -1128,7 +1128,7 @@ Spend is capped per run, per day and in total. See [docs/models.md](docs/models.
 
 ## Fictional data only
 
-Larkspur Robotics, its 48 employees and 3 contractors, and every other person, company and agency in Weft are fictional, and every government agency, bank, benefits carrier and SaaS integration is a simulator inside this repo ([docs/simulators.md](docs/simulators.md)): no real agency, bank or carrier is ever contacted, no real money moves, and every domain is `*.example`.
+Larkspur Robotics, its 47 employees and 3 contractors, and every other person, company and agency in Weft are fictional, and every government agency, bank, benefits carrier and SaaS integration is a simulator inside this repo ([docs/simulators.md](docs/simulators.md)): no real agency, bank or carrier is ever contacted, no real money moves, and every domain is `*.example`.
 
 ## Docs
 
