@@ -75,6 +75,8 @@ export const reportsQueryCommand: WeftCommand<ReportsQueryInput> = {
     const history = imported ? `${monthLabel(imported.first)}${imported.first === imported.last ? "" : ` to ${monthLabel(imported.last)}`} imported from the previous provider` : null;
     const data = {
       metric: r.metric, from: r.from, to: r.to, group_by: r.groupBy, rows: r.rows, range_totals: rangeTotals(r.rows), chart: r.chart, artifactRef: r.artifactRef,
+      // Headcount metrics: employees employed on `to`; contractors and hires not started are counted here, not in the rows.
+      ...(r.notCounted ? { not_counted: r.notCounted } : {}),
       ...(i.metric === "payroll_cost_by_month" ? { imported_history: history, source_phrase: history ? `from the runs Weft has paid and the history ${history.replace(" imported", ", imported")}` : "from the runs Weft has paid" } : {}),
     };
     return { data, summary: history ? `${r.summary}; ${history}` : r.summary };

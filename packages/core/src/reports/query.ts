@@ -4,11 +4,13 @@
 import { sql } from "drizzle-orm";
 import { formatCents, Refused, type ChartSpec, type ReportMetric, type ReportResult } from "@weft/contracts";
 import type { DbTx } from "@weft/db";
+import { companyHeadcount, employedOnSql } from "../people/headcount";
 
 export type ReportGroupBy = "month" | "quarter";
 export type ReportRow = Record<string, string | number>;
 export interface ReportQuery { companyId: string; metric: ReportMetric; from: string; to: string; groupBy: ReportGroupBy }
-export interface ReportOutput extends ReportResult { summary: string; groupBy: ReportGroupBy }
+/** notCounted (headcount metrics): the contractors and the hires not started on `to`, which the headcount leaves out. */
+export interface ReportOutput extends ReportResult { summary: string; groupBy: ReportGroupBy; notCounted?: { contractors: number; hires_not_started: number } }
 
 /** The grant domain a person needs at view level to read each metric (checked on top of the command's own domain). */
 export const METRIC_DOMAIN: Record<ReportMetric, "payroll" | "people"> = {
@@ -155,8 +157,8 @@ export async function importedHistory(tx: DbTx, q: Pick<ReportQuery, "companyId"
 /** "2026-01" as "Jan 2026". */
 export function monthLabel(key: string): string { return `${MONTHS[Number(key.slice(5, 7)) - 1] ?? key.slice(5, 7)} ${key.slice(0, 4)}`; }
 
-/** Employees counted on a date: started on or before it, not yet past their last day, not a draft record. */
-const onRoll = (d: string) => sql`w.type = 'employee' AND w.status NOT IN ('draft') AND w.start_date <= ${d} AND (w.end_date IS NULL OR w.end_date >= ${d})`;
+/** Employees counted on a date: the one headcount definition (people/headcount.ts), employed on that day. */
+const onRoll = employedOnSql;
 
 async function headcountOn(tx: DbTx, companyId: string, d: string): Promise<number> {
   const [r] = await tx.all<{ c: number }>(sql`SELECT count(*) AS c FROM workers w WHERE w.company_id = ${companyId} AND ${onRoll(d)}`);
@@ -170,7 +172,12 @@ async function headcountBy(tx: DbTx, q: ReportQuery, by: "state" | "department")
   const out: ReportRow[] = rows.map((r) => ({ [by]: r.k ?? (by === "state" ? "None" : "No department"), employees: n(r.c) }));
   const total = out.reduce((a, r) => a + n(r.employees), 0);
   const chart: ChartSpec = { kind: "bar", title: `${METRIC_TITLE[q.metric]} on ${q.to}`, x: { key: by, label: by === "state" ? "Work state" : "Department" }, series: [{ key: "employees", label: "Employees", unit: "count" }] };
-  return { rows: out, chart, summary: `${METRIC_TITLE[q.metric]} on ${q.to}: ${total} employees across ${out.length} ${by === "state" ? "states" : "departments"}` };
+  // The people the headcount leaves out, named beside it so a total that includes them is never read as headcount.
+  const h = await companyHeadcount(tx, q.companyId, q.to);
+  const notCounted = { contractors: h.contractors, hires_not_started: h.hires_not_started };
+  const left = [h.contractors ? `${h.contractors} ${h.contractors === 1 ? "contractor" : "contractors"}` : null,
+    h.hires_not_started ? `${h.hires_not_started} ${h.hires_not_started === 1 ? "hire who starts" : "hires who start"} after ${q.to}` : null].filter(Boolean).join(" and ");
+  return { rows: out, chart, notCounted, summary: `${METRIC_TITLE[q.metric]} on ${q.to}: ${total} employees across ${out.length} ${by === "state" ? "states" : "departments"}${left ? ` (not counted: ${left})` : ""}` };
 }
 
 /** Employee hires (start dates) and departures (end dates) per calendar month in the range. */
@@ -258,5 +265,5 @@ export async function runReport(tx: DbTx, q: ReportQuery): Promise<ReportOutput>
     : q.metric === "time_off_minutes_by_month" ? await timeOffMinutes(tx, q)
     : await expensesByCategory(tx, q);
   const from = "from" in r && typeof r.from === "string" ? r.from : q.from;
-  return { metric: q.metric, from, to: q.to, groupBy: q.groupBy, rows: r.rows, chart: r.chart, artifactRef: null, summary: r.summary };
+  return { metric: q.metric, from, to: q.to, groupBy: q.groupBy, rows: r.rows, chart: r.chart, artifactRef: null, summary: r.summary, ...("notCounted" in r && r.notCounted ? { notCounted: r.notCounted as NonNullable<ReportOutput["notCounted"]> } : {}) };
 }
