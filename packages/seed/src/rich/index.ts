@@ -871,7 +871,30 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
   }
 }
 
-/** offboarding.start opens a step with nothing to act on as skipped, with the reason as its detail: no one at Larkspur
+/**
+ * Everyone whose onboarding benefits selection is done made a choice, which the portal's benefits step records
+ * (documents.submit_benefits): an election writes the enrollments, a waiver of every type writes only the signed
+ * Benefits election record that names what was waived. The people the history gives no enrollment (base employees
+ * whose paychecks carry no benefit deductions, and the interns and the seasonal technician, who were not enrolled)
+ * waived, so each has that signed record, dated when the step was done.
+ */
+async function recordBenefitWaivers(L: Layer): Promise<void> {
+  const { tx } = L;
+  const enrolled = new Set((await tx.select({ w: benefitEnrollments.workerId }).from(benefitEnrollments)).map((r) => r.w));
+  const elected = new Set((await tx.select({ w: documents.workerId }).from(documents).where(eq(documents.kind, "benefits_election"))).map((r) => r.w));
+  const people = new Map((await tx.select().from(workers).where(eq(workers.companyId, CO))).map((w) => [w.id, w]));
+  const steps = (await tx.select().from(onboardingTasks).where(and(eq(onboardingTasks.kind, "benefits_selection"), eq(onboardingTasks.status, "done")))).sort((a, b) => (a.workerId < b.workerId ? -1 : 1));
+  for (const t of steps) {
+    const w = people.get(t.workerId);
+    if (!w || w.type !== "employee" || !t.doneAt || enrolled.has(w.id) || elected.has(w.id)) continue;
+    const body = `Benefits election\nLarkspur Robotics\n${name(w)}\nWaived: medical, dental, vision and 401(k).\nSigned ${payroll.shortDay(t.doneAt.slice(0, 10), 0)}.`;
+    await tx.insert(documents).values({ id: await newId(tx, "doc_"), companyId: CO, workerId: w.id, offerId: null, kind: "benefits_election", title: "Benefits election", status: "signed", bodyText: body,
+      sha256: sha256Hex(body), createdAt: t.doneAt, sentAt: t.doneAt, signedAt: t.doneAt });
+    L.bump("documents");
+  }
+}
+
+/** offboarding.terminate opens a step with nothing to act on as skipped, with the reason as its detail: no one at Larkspur
  * has an SSO account, so every case's SSO step reads that way, from the day its case opened. */
 async function skipSsoSteps(L: Layer): Promise<void> {
   const sso = new Set((await L.tx.select({ w: itAccounts.workerId }).from(itAccounts).where(eq(itAccounts.system, "sso"))).map((r) => r.w));
@@ -1204,6 +1227,7 @@ export async function seedRichProfile(ctx: SeedContext, opts: RichOptions = {}):
     await seedRichMotion(api, ws);
     await seedTurnover({ tx, bump: (t, n) => L.bump(t, n), action: (a) => L.action(a as unknown as PendingAction) });
     await skipSsoSteps(L);
+    await recordBenefitWaivers(L);
     await seedImportedPayHistory(tx, (t, n) => L.bump(t, n));
     await terminateLeaverEnrollments(tx);
     await seedReconciliation(api);
