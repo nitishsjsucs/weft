@@ -95,7 +95,8 @@ function paycheckValues(cp: ComputedPaycheck, flags: Flag[]) {
 
 async function writePaychecks(tx: DbTx, deps: LifecycleDeps, run: RunRow): Promise<void> {
   const spec: PeriodSpec = { companyId: run.companyId, payScheduleId: run.payScheduleId, periodStart: run.periodStart, periodEnd: run.periodEnd, payday: run.payday };
-  const dismissed = await dismissedWorkerIds(tx, run.companyId, run.periodStart, run.periodEnd);
+  const finalPaid = await finalPayRunsFor(tx, run.companyId, run.periodStart, run.periodEnd);
+  const dismissed = new Set(finalPaid.keys());
   const computed = (await computePeriod(tx, spec, { tables: deps.tables, excludeYtdSources: [`payroll:${run.id}`] })).filter((c) => !dismissed.has(c.workerId));
   const ctx = await loadFlagContext(tx, { payScheduleId: run.payScheduleId, periodStart: run.periodStart, periodEnd: run.periodEnd, previousRunId: run.previousRunId, workerIds: computed.map((c) => c.workerId) });
   const existing = await tx.select().from(paychecks).where(eq(paychecks.payrollRunId, run.id));
@@ -115,7 +116,7 @@ async function writePaychecks(tx: DbTx, deps: LifecycleDeps, run: RunRow): Promi
   }
   const stale = existing.filter((p) => !keep.has(p.id)).map((p) => p.id);
   if (stale.length) await tx.delete(paychecks).where(inArray(paychecks.id, stale));
-  await writeRunSummary(tx, deps, run.id, runFlags({ included: computed, ctx, previousRunGrossCents: ctx.previousRunGrossCents }));
+  await writeRunSummary(tx, deps, run.id, runFlags({ included: computed, ctx, previousRunGrossCents: ctx.previousRunGrossCents, finalPaid }));
   deps.superseded?.push(...(await supersedeStaleSubmits(tx, run.id, deps.now)));
 }
 
@@ -151,11 +152,16 @@ export async function supersedeStaleSubmits(tx: DbTx, runId: string, now: string
  * period's wages are paid once. Empty (and a no-op) when no dismissal run exists.
  */
 export async function dismissedWorkerIds(tx: DbTx, companyId: string, periodStart: string, periodEnd: string): Promise<Set<string>> {
+  return new Set((await finalPayRunsFor(tx, companyId, periodStart, periodEnd)).keys());
+}
+
+/** The workers dismissedWorkerIds names, each with the dismissal run that pays the period. */
+export async function finalPayRunsFor(tx: DbTx, companyId: string, periodStart: string, periodEnd: string): Promise<Map<string, string>> {
   const runs = (await tx.select().from(payrollRuns).where(and(eq(payrollRuns.companyId, companyId), eq(payrollRuns.subtype, "dismissal"))))
     .filter((r) => r.status !== "failed" && r.periodStart <= periodEnd && r.periodEnd >= periodStart);
-  if (!runs.length) return new Set();
-  const rows = await tx.select({ workerId: paychecks.workerId, status: paychecks.status }).from(paychecks).where(inArray(paychecks.payrollRunId, runs.map((r) => r.id)));
-  return new Set(rows.filter((p) => p.status !== "excluded" && p.status !== "failed").map((p) => p.workerId));
+  if (!runs.length) return new Map();
+  const rows = await tx.select({ workerId: paychecks.workerId, status: paychecks.status, runId: paychecks.payrollRunId }).from(paychecks).where(inArray(paychecks.payrollRunId, runs.map((r) => r.id)));
+  return new Map(rows.filter((p) => p.status !== "excluded" && p.status !== "failed").sort((a, b) => (a.runId < b.runId ? -1 : 1)).map((p) => [p.workerId, p.runId]));
 }
 
 /** Recomputes totals, the anomaly summary and the stored subject hash from the paycheck rows. */

@@ -96,12 +96,21 @@ export function reviewGroupOf(flags: Flag[]): "needs_review" | "ready" {
 }
 export const isBlocked = (flags: Flag[]) => flags.some((f) => f.severity === "block");
 
-/** Run-level flags: MISSING_FROM_RUN (no paycheck row to hang it on) and TOTAL_CHANGE (info). */
-export function runFlags(input: { included: ComputedPaycheck[]; ctx: FlagContext; previousRunGrossCents: number | null }): Flag[] {
+/**
+ * Run-level flags: MISSING_FROM_RUN (no paycheck row to hang it on) and TOTAL_CHANGE (info). A worker whose final pay
+ * run already pays this period (`finalPaid`, worker to dismissal run) is missing as expected, so the flag is info and
+ * names that run.
+ */
+export function runFlags(input: { included: ComputedPaycheck[]; ctx: FlagContext; previousRunGrossCents: number | null; finalPaid?: ReadonlyMap<string, string> }): Flag[] {
   const out: Flag[] = [];
   const now = new Set(input.included.map((c) => c.workerId));
   for (const [workerId, prev] of input.ctx.previous) {
-    if (!now.has(workerId)) out.push({ rule: "MISSING_FROM_RUN", severity: "review", message: `In the previous run ${input.ctx.previousRunId} but not in this one`, evidence: { worker_id: workerId, previous_paycheck_id: prev.id, previous_run_id: input.ctx.previousRunId } });
+    if (now.has(workerId)) continue;
+    const evidence = { worker_id: workerId, previous_paycheck_id: prev.id, previous_run_id: input.ctx.previousRunId };
+    const fin = input.finalPaid?.get(workerId);
+    out.push(fin
+      ? { rule: "MISSING_FROM_RUN", severity: "info", message: `In the previous run ${input.ctx.previousRunId} but not in this one: final pay run ${fin} pays this period`, evidence: { ...evidence, final_pay_run_id: fin } }
+      : { rule: "MISSING_FROM_RUN", severity: "review", message: `In the previous run ${input.ctx.previousRunId} but not in this one`, evidence });
   }
   const gross = input.included.reduce((s, c) => s + c.calc.gross_cents, 0);
   const pg = input.previousRunGrossCents;
