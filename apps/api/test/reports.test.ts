@@ -29,7 +29,7 @@ describe("reports.query against the seed", () => {
     const sum = (rs: typeof runs, k: string) => rs.reduce((a, r) => a + amt(r, k), 0);
     expect(body.rows.map((r) => r.period)).toEqual(["2026-09", "2026-10"]);
     expect(body.rows[0]).toMatchObject({ period_label: "Sep 2026", runs: 2, gross_cents: sum(sep, "grossPay"), employer_taxes_cents: sum(sep, "employerTaxes"), benefits_cents: sum(sep, "employerBenefitContributions"), total_cents: sum(sep, "totalCost"), contractor_cents: 0 });
-    expect(body.rows[1]).toMatchObject({ period_label: "Oct 2026", runs: 1, gross_cents: sum(oct, "grossPay"), total_cents: sum(oct, "totalCost") });
+    expect(body.rows[1]).toMatchObject({ period_label: "Oct 2026 (to date)", through: "2026-10-26", runs: 1, gross_cents: sum(oct, "grossPay"), total_cents: sum(oct, "totalCost") });
     expect(body.rows[0]!.gross_display).toBe(formatCents(sum(sep, "grossPay")));
     // The stack adds up to the total (fees are $0.00 in the simulator).
     for (const r of body.rows) expect(Number(r.gross_cents) + Number(r.employer_taxes_cents) + Number(r.benefits_cents) + Number(r.reimbursements_cents) + Number(r.contractor_cents)).toBe(r.total_cents);
@@ -58,7 +58,7 @@ describe("reports.query against the seed", () => {
   it("payroll cost by quarter folds September and October into Q3 and Q4", async () => {
     const m = (await report("payroll_cost_by_month", "?from=2026-01-01&to=2026-10-31")).body.rows;
     const { body } = await report("payroll_cost_by_month", "?from=2026-01-01&to=2026-10-31&groupBy=quarter");
-    expect(body.rows.map((r) => [r.period, r.period_label, r.total_cents])).toEqual([["2026-Q3", "Q3 2026", m[0]!.total_cents], ["2026-Q4", "Q4 2026", m[1]!.total_cents]]);
+    expect(body.rows.map((r) => [r.period, r.period_label, r.total_cents])).toEqual([["2026-Q3", "Q3 2026", m[0]!.total_cents], ["2026-Q4", "Q4 2026 (to date)", m[1]!.total_cents]]);
     expect(body.chart.x).toEqual({ key: "period", label: "Quarter" });
   });
 

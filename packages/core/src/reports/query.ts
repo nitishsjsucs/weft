@@ -118,11 +118,13 @@ async function payrollCost(tx: DbTx, q: ReportQuery): Promise<{ rows: ReportRow[
       if (c) contractor += n(c.usd);
     }
     if (count === 0 && contractor === 0) continue;   // no paid runs: a zero here would read as "payroll cost nothing"
-    // A period cut short by the range's end (the current month) says so, so a half month never reads as a cost drop.
-    const toDate = p.end < lastDay(p.months[p.months.length - 1]!);
+    // A period cut short by the range's end or by today (the current month) says so and names its last day, so a half
+    // month never reads as a cost drop and the agent never takes the month's end, or a UTC date, for how far it runs.
+    const through = q.today && q.today < p.end ? q.today : p.end;
+    const toDate = through < lastDay(p.months[p.months.length - 1]!);
     const workersPaid = new Set(paid.filter((x) => p.months.includes(x.m)).map((x) => x.worker_id)).size;
     rows.push({
-      period: p.key, period_label: toDate ? `${p.label} (to date)` : p.label, period_start: p.start, period_end: p.end, to_date: toDate ? 1 : 0, runs: count,
+      period: p.key, period_label: toDate ? `${p.label} (to date)` : p.label, period_start: p.start, period_end: p.end, to_date: toDate ? 1 : 0, ...(toDate ? { through } : {}), runs: count,
       workers_paid: workersPaid, hires: p.months.reduce((a, m) => a + n(moves.hires.get(m)?.c), 0), departures: p.months.reduce((a, m) => a + n(moves.leaves.get(m)?.c), 0),
       gross_cents: gross, gross_display: formatCents(gross), employer_taxes_cents: erTax, employer_taxes_display: formatCents(erTax),
       benefits_cents: benefits, benefits_display: formatCents(benefits), reimbursements_cents: reimb, reimbursements_display: formatCents(reimb),

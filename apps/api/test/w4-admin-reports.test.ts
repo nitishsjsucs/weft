@@ -148,7 +148,7 @@ describe("email this report", () => {
     const o = (await res.json()) as { ok: boolean; status: string; proposalId: string };
     expect(o).toMatchObject({ ok: true, status: "pending_approval" });
     const p = (await (await weft.app.request(`/v1/proposals/${o.proposalId}`, { headers: weft.uiHeaders("usr_dana") })).json()) as { content: { label: string; text: string }[] };
-    expect(p.content.find((x) => x.label === "Content to be sent")!.text).toMatch(/\.\d{2}\nOct 2026: /);
+    expect(p.content.find((x) => x.label === "Content to be sent")!.text).toMatch(/\.\d{2}\nOct 2026 \(to date\): /);
   });
 
   it("refuses a recipient outside the simulated *.example mailboxes", async () => {
