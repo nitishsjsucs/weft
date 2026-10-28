@@ -1,6 +1,6 @@
 // Read models for payroll: API DTOs (contracts/domain.ts PayrollRun, Paycheck) and the concise agent format of
 // payroll.get_run (SPEC 9.2: totals, counts by section, flagged rows with evidence; under 8,000 characters).
-import { and, asc, eq, gt, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
 import { formatCents, money, TOTALS_FIELDS, type Flag, type Paycheck, type PayrollRun } from "@weft/contracts";
 import { paychecks, payrollRuns, workers, type DbTx } from "@weft/db";
 import type { TaxCalcLine } from "@weft/payroll-tax";
@@ -49,11 +49,18 @@ export function paycheckDto(p: PaycheckRow, workerName: string, trace?: string[]
   };
 }
 
-export async function listRuns(tx: DbTx, companyId: string, opts: { limit: number; afterId?: string | null; status?: string | null }): Promise<{ rows: RunRow[]; counts: Map<string, number> }> {
+/**
+ * Pay runs oldest first. `newest` keeps the newest `limit` runs by payday (still returned oldest first), so a short
+ * list holds the open draft and the latest runs, not January's; the id cursor (`afterId`) pages oldest first.
+ */
+export async function listRuns(tx: DbTx, companyId: string, opts: { limit: number; afterId?: string | null; status?: string | null; newest?: boolean }): Promise<{ rows: RunRow[]; counts: Map<string, number> }> {
   const conds = [eq(payrollRuns.companyId, companyId)];
   if (opts.afterId) conds.push(gt(payrollRuns.id, opts.afterId));
   if (opts.status) conds.push(eq(payrollRuns.status, opts.status));
-  const rows = await tx.select().from(payrollRuns).where(and(...conds)).orderBy(asc(payrollRuns.id)).limit(opts.limit);
+  const q = tx.select().from(payrollRuns).where(and(...conds));
+  const rows = opts.newest
+    ? (await q.orderBy(desc(payrollRuns.payday), desc(payrollRuns.id)).limit(opts.limit)).reverse()
+    : await q.orderBy(asc(payrollRuns.id)).limit(opts.limit);
   const counts = new Map<string, number>();
   if (rows.length) {
     const pcs = await tx.select({ runId: paychecks.payrollRunId }).from(paychecks).where(inArray(paychecks.payrollRunId, rows.map((r) => r.id)));
