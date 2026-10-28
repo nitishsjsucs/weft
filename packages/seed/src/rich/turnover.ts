@@ -4,13 +4,16 @@
 // inactive worker with a pay rate, a tax profile, signed documents, a finished onboarding checklist and a completed
 // offboarding case.
 //
-// Their year-to-date import is computed with the payroll engine (the same computeWorkerPaycheck loop the base seed's
-// writeOpeningYtd runs, end date included), so the imported January to August runs pay them period by period and the
-// totals still equal the ledger code by code. Current workers' ledger rows are never touched, so a recomputed draft is
-// identical to the base seed's. Rafael Ostrander, the July leaver from part 1, gets his import here too.
+// Their year-to-date import is computed with the payroll engine (./pay-history.ts importedChecks, the same
+// computeWorkerPaycheck loop the base seed's writeOpeningYtd runs, end date included), so the imported January to
+// August runs pay them period by period and the totals still equal the ledger code by code. An hourly leaver's first or
+// last period holds only the days worked, so it has a time entry for them. Current workers' ledger rows are never
+// touched, so a recomputed draft is identical to the base seed's. Rafael Ostrander, the July leaver from part 1, gets
+// his import here too.
 import { and, eq, isNotNull, like } from "drizzle-orm";
-import { benefitEnrollments, benefitPlans, documents, offboardingCases, offboardingSteps, onboardingTasks, payRates, taxProfiles, workers, ytdLedger, type DbTx } from "@weft/db";
+import { benefitEnrollments, benefitPlans, documents, offboardingCases, offboardingSteps, onboardingTasks, payRates, taxProfiles, timeEntries, workers, ytdLedger, type DbTx } from "@weft/db";
 import { newId, payroll, sha256Hex } from "@weft/core";
+import { finalPay, importedChecks, importPeriods, importTotals } from "./pay-history";
 
 const CO = "cmp_larkspur";
 const pt = (date: string, hour: number, minute = 0) => payroll.ptToUtc(date, hour, minute);
@@ -38,18 +41,18 @@ export const LEAVERS: readonly Leaver[] = [
     start: "2026-06-15", end: "2026-08-14", termination: "end_of_contract", reason: "Summer internship ended" },
 ];
 
-/** The regular payday for the semi-monthly period that holds `d` (the 15th or the month end, a business day). */
-export function regularPayday(d: string): string {
-  const [y, m, day] = d.split("-").map(Number) as [number, number, number];
-  const end = day <= 15 ? `${d.slice(0, 7)}-15` : new Date(Date.UTC(y, m, 0, 12)).toISOString().slice(0, 10);
-  return payroll.previousBusinessDayOnOrBefore(end);
-}
 /** The last day of the month that holds `d`, through which a leaver's coverage runs. */
 export const monthEnd = (d: string) => { const [y, m] = d.split("-").map(Number) as [number, number]; return new Date(Date.UTC(y, m, 0, 12)).toISOString().slice(0, 10); };
 const longDay = (d: string) => payroll.shortDay(d, 0);
+/** The final pay step as the offboarding screen reads it: a California leaver was paid on a dismissal run on the last
+ * day (pay-history.ts finalPay), anyone else on the next regular run. */
+export function finalPayDetail(w: { workState: string | null; endDate: string }): string {
+  const fin = finalPay(w)!;
+  return fin.dismissal ? `Final pay on a dismissal run on the last day, ${payroll.shortDay(fin.payday, 2026)}` : `Final pay included on the ${payroll.shortDay(fin.payday, 2026)} regular run`;
+}
 // The step details as the offboarding screen reads them: dates as days, the systems by the names IT shows.
 const STEPS = (l: Leaver, login: string): [string, string][] => [
-  ["final_pay", `Final pay included on the ${payroll.shortDay(regularPayday(l.end), 2026)} regular run`], ["directory_suspend", `Suspended Workspace ${login}`],
+  ["final_pay", finalPayDetail({ workState: l.state, endDate: l.end })], ["directory_suspend", `Suspended Workspace ${login}`],
   ["sso_deactivate", `Suspended SSO ${login}`], ["group_removal", "Removed group memberships"], ["app_removal", `Removed Chat ${login}`],
   ["device_lock", "Device locked and returned"], ["cobra_notice", l.kind === "hourly" && l.title.includes("Intern") ? "Not enrolled in a group health plan, so no COBRA notice is due" : `COBRA notice emailed to ${login}@mail.example`],
   ["benefits_terminate", l.title.includes("Intern") ? "No enrollments to end" : `Terminated enrollments, effective through ${payroll.shortDay(monthEnd(l.end), 2026)}`],
@@ -113,8 +116,21 @@ export async function seedTurnover(L: TurnoverApi): Promise<void> {
       await tx.insert(documents).values({ id: await newId(tx, "doc_"), companyId: CO, workerId: id, offerId: null, kind, title, status: "signed", bodyText: body, sha256: sha256Hex(body), createdAt: signed, sentAt: signed, signedAt: signed });
       L.bump("documents");
     }
+    // A partial first or last period holds the steady 86.67 hours in proportion to the working days worked, as a
+    // salary is prorated (compute.ts salaryGross); a period worked every working day keeps the steady hours.
+    if (l.kind === "hourly") {
+      for (const p of importPeriods()) {
+        const from = l.start > p.periodStart ? l.start : p.periodStart, to = l.end < p.periodEnd ? l.end : p.periodEnd;
+        const worked = payroll.workingDays(from, to), total = payroll.workingDays(p.periodStart, p.periodEnd);
+        if (worked === 0 || worked === total) continue;
+        const hours = Math.round((payroll.IMPORT_DEFAULT_HOURS_X100 * worked) / total);
+        await tx.insert(timeEntries).values({ id: await newId(tx, "tim_"), workerId: id, periodStart: p.periodStart, periodEnd: p.periodEnd, regularHoursX100: hours, overtimeHoursX100: 0, source: "import" });
+        L.bump("time_entries");
+      }
+    }
     const sent = pt(l.end, 16);
-    const statement = `Final pay statement\nLarkspur Robotics\n${l.first} ${l.last}\nLast day ${longDay(l.end)}. Final wages paid on the ${longDay(regularPayday(l.end))} regular run.`;
+    const fin = finalPay({ workState: l.state, endDate: l.end })!;
+    const statement = `Final pay statement\nLarkspur Robotics\n${l.first} ${l.last}\nLast day ${longDay(l.end)}. Final wages paid ${fin.dismissal ? `on the last day, ${longDay(fin.payday)}, on a dismissal run` : `on the ${longDay(fin.payday)} regular run`}.`;
     await tx.insert(documents).values({ id: await newId(tx, "doc_"), companyId: CO, workerId: id, offerId: null, kind: "final_pay_statement", title: "Final pay statement", status: "sent", bodyText: statement, sha256: sha256Hex(statement), createdAt: sent, sentAt: sent, signedAt: null });
     L.bump("documents");
     const opened = pt(addDays(l.end, l.termination === "involuntary" ? 0 : -14), 10);
@@ -137,16 +153,9 @@ async function importLeaverYtd(tx: DbTx, bump: TurnoverApi["bump"]): Promise<voi
   const withRows = new Set((await tx.select({ w: ytdLedger.workerId }).from(ytdLedger).where(eq(ytdLedger.year, 2026))).map((r) => r.w));
   const todo = leavers.filter((w) => !withRows.has(w.id) && w.endDate! <= "2026-08-31");
   if (!todo.length) return;
-  const world = await payroll.loadWorld(tx, CO, todo.map((w) => w.id));
-  const periods = payroll.semimonthlyPeriodsThrough(2026, "2026-08-31");
+  const checks = await importedChecks(tx, todo);
   for (const w of todo) {
-    const ytd: Record<string, number> = {};
-    for (const p of periods) {
-      if (w.startDate > p.periodEnd || (w.endDate !== null && w.endDate < p.periodStart)) continue;
-      const spec = { companyId: CO, payScheduleId: "ps_us_semimonthly", ...p, payday: payroll.previousBusinessDayOnOrBefore(p.periodEnd) };
-      const cp = payroll.computeWorkerPaycheck(w, spec, world, { ...ytd }, { defaultHoursX100: payroll.IMPORT_DEFAULT_HOURS_X100 });
-      for (const [k, v] of Object.entries(cp.calc.ytdDeltas)) ytd[k] = (ytd[k] ?? 0) + v;
-    }
+    const ytd = importTotals(checks.get(w.id) ?? []);
     const values = Object.entries(ytd).filter(([, v]) => v !== 0).sort(([a], [b]) => (a < b ? -1 : 1)).map(([code, amountCents]) => ({ workerId: w.id, year: 2026, code, amountCents, source: "import" }));
     if (values.length) { await tx.insert(ytdLedger).values(values); bump("ytd_ledger", values.length); }
   }
