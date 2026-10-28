@@ -3,11 +3,14 @@
 // documents. Same rules as rich/index.ts: add rows, never edit a planted one.
 import { and, asc, eq } from "drizzle-orm";
 import {
-  benefitReconFindings, companies, contractorTaxForms, devices, documents, enrollmentWindows, expenses, extLinks, integrationDeliveries, itAccounts, offers, onboardingTasks, payRates,
-  principals, screeningOrders, simDeviceOrders, simEmailMessages, syncItems, taxProfiles, workers, type DbTx,
+  benefitEnrollments, benefitPlans, benefitReconFindings, companies, contractorTaxForms, devices, documents, enrollmentWindows, expenses, extLinks, integrationDeliveries, itAccounts, offers,
+  onboardingTasks, payRates, principals, screeningOrders, simCarrierInvoices, simDeviceOrders, simEmailMessages, syncItems, taxProfiles, workers, type DbTx,
 } from "@weft/db";
-import { confidentialityText, expenses as policy, newId, offerLetterFor, payroll, sha256Hex } from "@weft/core";
-import type { Preview } from "@weft/contracts";
+import {
+  confidentialityText, directCtx, directDeps, expenses as policy, newId, offerLetterFor, payroll, RECON_BILLED_TYPES, RECON_CARRIER, reconPeriods, runDirect, sha256Hex,
+} from "@weft/core";
+import type { Preview, SimClock } from "@weft/contracts";
+import { createSimulators } from "@weft/sim";
 import { createHash } from "node:crypto";
 import { uploads } from "@weft/db";
 import { seedUpload, type SeedBlobMode } from "../blobs";
@@ -118,12 +121,21 @@ async function seedHiring(L: MotionApi, ws: W[]): Promise<string | null> {
     }
     L.action({ ts: o.created, actorKind: "human", actorId: "usr_sam", command: "offers.create", args: { offer_id: id }, summary: `Drafted offer ${id} for ${o.first} ${o.last}, ${o.title}`, reversible: "no" });
   }
-  // The accepted hire's checklist: five of seven done, bank and I-9 still open.
+  // The accepted hire's checklist: four of seven done; bank, I-9 and benefits still open. Benefits wait for the
+  // new-hire window that opens on the first day (below). Each finished form leaves its signed record, as the portal's
+  // own steps write them.
   if (hireId) {
+    const done = pt("2026-10-12", 11);
     for (const [kind, status, owner] of [["sign_offer", "done", "employee"], ["sign_confidentiality", "done", "employee"], ["federal_w4", "done", "employee"], ["state_withholding", "done", "employee"], ["direct_deposit", "pending", "employee"],
-      ["i9_sim", "pending", "hr"], ["benefits_selection", "done", "employee"], ["it_accounts", "done", "agent"]] as const) {
-      await tx.insert(onboardingTasks).values({ id: await newId(tx, "obt_"), workerId: hireId, kind, status, owner, dueOn: "2026-11-09", doneAt: status === "done" ? pt("2026-10-12", 11) : null });
+      ["i9_sim", "pending", "hr"], ["benefits_selection", "pending", "employee"], ["it_accounts", "done", "agent"]] as const) {
+      await tx.insert(onboardingTasks).values({ id: await newId(tx, "obt_"), workerId: hireId, kind, status, owner, dueOn: "2026-11-09", doneAt: status === "done" ? done : null });
       L.bump("onboarding_tasks");
+    }
+    const elias = list.find((o) => o.status === "accepted")!;
+    for (const [kind, title] of [["w4", "Form W-4, employee's withholding certificate"], ["state_withholding", "DE 4: California employee withholding allowance certificate"]] as const) {
+      const body = `${title}\nLarkspur Robotics\n${elias.first} ${elias.last}\nSigned ${payroll.shortDay(done.slice(0, 10), 0)}.`;
+      await tx.insert(documents).values({ id: await newId(tx, "doc_"), companyId: CO, workerId: hireId, offerId: null, kind, title, status: "signed", bodyText: body, sha256: sha256Hex(body), createdAt: done, sentAt: done, signedAt: done });
+      L.bump("documents");
     }
   }
   void ws;
@@ -144,11 +156,15 @@ async function seedExpenseHistory(L: MotionApi, ws: W[]): Promise<void> {
     ["travel", "Cedar Rail", 9_800, "2026-08-18", "Train to the customer review", null], ["meals", "Lantern Diner", 6_900, "2026-07-28", "Dinner with the integration partner", null],
     ["travel", "Bayline Air", 29_300, "2026-04-02", "Conference travel, submitted after 60 days", null], ["meals", "Harbor Noodle Bar", 4_100, "2026-07-01", "Working lunch", null],
   ];
-  const attendees = ["Priya Raman, Marcus Hale", "Ana Sousa", "Jonah Pell, Kofi Mensah, Mira Delgado", "Ben Ashdown", "Lena Brooks"];
+  // Who was at each meal, in claim order: colleagues employed on the day (at the claimant's own office), or guests.
+  const attendees = ["Priya Raman, Marcus Hale", "Marcus Bell, field technician candidate", "Felix Ambrose, Lena Brooks, Rhea Kapoor", "Ruth Okoro, partner integration lead", "Lena Brooks"];
+  // expenses.decide refuses a self-approval: the People admin's own claim is decided by the payroll admin.
+  const [admin] = await L.tx.select().from(principals).where(eq(principals.id, "usr_dana"));
   const seen = new Map<string, policy.PolicyItem[]>();
   let meal = 0;
   for (const [i, [category, merchant, listed, date, purpose, miles]] of claims.entries()) {
     const w = emp[(i * 7) % emp.length]!;
+    const decider = admin?.workerId === w.id ? "usr_theo" : "usr_dana";
     const late = purpose.includes("after 60 days");
     const submitted = late ? "2026-06-15" : new Date(Date.parse(`${date}T12:00:00Z`) + 3 * 86_400_000).toISOString().slice(0, 10);
     const decided = new Date(Date.parse(`${submitted}T12:00:00Z`) + 2 * 86_400_000).toISOString().slice(0, 10);
@@ -168,9 +184,9 @@ async function seedExpenseHistory(L: MotionApi, ws: W[]): Promise<void> {
     await L.tx.insert(expenses).values({ id, companyId: CO, workerId: w.id, category, merchant, amountCents: cents, transactionDate: date, submittedAt: pt(submitted, 9), businessPurpose: purpose,
       attendees: who, milesX10: miles, receiptUploadId, receiptExtractJson: extract ? JSON.stringify(extract) : null, status: "paid",
       checksJson: JSON.stringify(checks),
-      approverPrincipalId: "usr_dana", decidedBy: "usr_dana", decidedAt: pt(decided, 11), decisionReasonCode: late ? "taxable_late" : null,
+      approverPrincipalId: decider, decidedBy: decider, decidedAt: pt(decided, 11), decisionReasonCode: late ? "taxable_late" : null,
       decisionNote: late ? "Paid as taxable wages (accountable plan window passed). Reimbursed on the previous provider's payroll." : "Reimbursed on the previous provider's payroll.", policyVersion: 1, source: i % 5 === 0 ? "email" : "portal" });
-    L.action({ ts: pt(decided, 11), actorKind: "human", actorId: "usr_dana", command: "expenses.decide", args: { expense_id: id, decision: late ? "approve_taxable" : "approve" }, summary: `Approved expense ${id} for ${w.firstName} ${w.lastName}${late ? " as taxable wages" : ""}`, reversible: "no" });
+    L.action({ ts: pt(decided, 11), actorKind: "human", actorId: decider, command: "expenses.decide", args: { expense_id: id, decision: late ? "approve_taxable" : "approve" }, summary: `Approved expense ${id} for ${w.firstName} ${w.lastName}${late ? " as taxable wages" : ""}`, reversible: "no" });
     L.bump("expenses");
   }
 }
@@ -209,18 +225,88 @@ async function seedIntegrations(L: MotionApi): Promise<void> {
   L.bump("sync_items", 2);
 }
 
-/** August clean (no findings), September with three findings (two resolved, one disputed); October stays un-run. */
-async function seedReconciliation(L: MotionApi, ws: W[]): Promise<void> {
-  const w = ws.find((x) => x.id === "wrk_0017");
-  await L.tx.insert(benefitReconFindings).values({ id: await newId(L.tx, "rcf_"), companyId: CO, month: "2026-09", carrier: "Juniper Mutual", kind: "wrong_tier", workerId: w?.id ?? null, planId: null,
-    billedCents: 98_400, expectedCents: 61_200, deductedCents: 61_200, status: "resolved", detail: "Billed at family tier after a tier change to employee and spouse; the carrier credited the difference on the October invoice.", createdAt: "2026-10-02T17:00:00.000Z" });
-  const leaver = ws.find((x) => x.type === "employee" && x.endDate !== null && x.endDate >= "2026-07-01" && x.endDate <= "2026-08-31");
-  await L.tx.insert(benefitReconFindings).values({ id: await newId(L.tx, "rcf_"), companyId: CO, month: "2026-09", carrier: "Juniper Mutual", kind: "terminated_but_billed", workerId: leaver?.id ?? null, planId: null,
-    billedCents: 61_200, expectedCents: 0, deductedCents: 0, status: "resolved", detail: "Still billed after coverage ended with the August departure; the carrier credited the premium on the October invoice.", createdAt: "2026-10-02T17:05:00.000Z" });
-  const sam = ws.find((x) => x.id === "wrk_0025");
-  await L.tx.insert(benefitReconFindings).values({ id: await newId(L.tx, "rcf_"), companyId: CO, month: "2026-09", carrier: "Juniper Mutual", kind: "amount_mismatch", workerId: sam?.id ?? null, planId: null,
-    billedCents: 39_800, expectedCents: 38_000, deductedCents: 38_000, status: "disputed", detail: "Billed at the 2027 rate a quarter early; a dispute went to the carrier on Oct 2 and is waiting for its reply.", createdAt: "2026-10-02T17:10:00.000Z" });
-  L.bump("benefit_recon_findings", 3);
+/** One carrier invoice line, as the carrier simulator stores it (packages/sim/src/carrier.ts). */
+interface CarrierLine { workerId: string; planId: string; amountCents: number; tier: string; periods: number }
+/** A clock stopped at `at`, so a command run for a past day stamps its rows and its mail with that instant. */
+export const stoppedAt = (at: string): SimClock => ({ now: () => at, rate: () => 0, advance: async () => {}, set: async () => {} });
+/** The rate Juniper Mutual billed for the HDHP's employee-only tier in September: its 2027 rate, a quarter early. */
+const HDHP_EE_2027_CENTS = 4_850;
+
+/**
+ * August and September reconciled as benefits.reconcile reconciles a month: the Juniper invoice is stored the way the
+ * carrier simulator stores one, Sam runs the reconciliation on the second of the next month, and the findings are the
+ * command's own (kinds, amounts, deductions and text). August billed Rafael Ostrander's coverage after it ended with the
+ * July departure; September billed Elise Navarro's medical at the family tier and Sam Okafor's HDHP at the carrier's
+ * 2027 rate. The carrier credited Rafael's premium and Elise's difference on the next invoice, and Sam disputed the HDHP
+ * line on Oct 2 with benefits.dispute_finding (the email is in the outbox). October stays un-run for the tour. It runs
+ * after the pay history import and the leavers' terminated enrollments, which the comparison reads.
+ */
+export async function seedReconciliation(L: Pick<MotionApi, "tx" | "bump" | "action">): Promise<void> {
+  const { tx } = L;
+  const people = await tx.select().from(workers).where(eq(workers.companyId, CO));
+  const person = (first: string, last: string) => {
+    const w = people.find((x) => x.firstName === first && x.lastName === last);
+    if (!w) throw new Error(`rich seed: no worker ${first} ${last}`);
+    return w;
+  };
+  const rafael = person("Rafael", "Ostrander"), elise = person("Elise", "Navarro"), sam = person("Sam", "Okafor");
+  const plans = (await tx.select().from(benefitPlans).where(and(eq(benefitPlans.companyId, CO), eq(benefitPlans.carrier, RECON_CARRIER)))).filter((x) => RECON_BILLED_TYPES.includes(x.type));
+  const planById = new Map(plans.map((x) => [x.id, x]));
+  const price = (planId: string, tier: string) => (JSON.parse(planById.get(planId)!.pricesJson) as Record<string, number>)[tier] ?? 0;
+  const medical = (planId: string) => planById.get(planId)?.type === "medical";
+  const enr = (await tx.select().from(benefitEnrollments).orderBy(asc(benefitEnrollments.workerId), asc(benefitEnrollments.id))).filter((e) => planById.has(e.planId));
+  const asSam = (at: string) => {
+    const clock = stoppedAt(at);
+    return { ctx: directCtx(clock, { principal: { id: "usr_sam", kind: "human", role: "hr_manager" }, onBehalfOf: null, surface: "human_ui", agentKind: null, now: at }), deps: directDeps(tx, clock, createSimulators({ db: tx, clock })) };
+  };
+  // Per month: the bill's errors, the findings they must give, and what became of each (credited on the next invoice,
+  // or disputed by email).
+  const months: { month: string; at: string; bill: (lines: CarrierLine[]) => void; expect: string[]; credit: Record<string, string>; dispute: Record<string, string> }[] = [
+    { month: "2026-08", at: pt("2026-09-02", 10), expect: [`terminated_but_billed|${rafael.id}`], credit: { [`terminated_but_billed|${rafael.id}`]: "The carrier credited the premium on the September invoice." }, dispute: {},
+      // The carrier was never told Rafael's coverage ended on Jul 31 and billed August in full.
+      bill: (lines) => { for (const e of enr.filter((x) => x.workerId === rafael.id)) lines.push({ workerId: e.workerId, planId: e.planId, tier: e.tier ?? "ee", periods: 2, amountCents: price(e.planId, e.tier ?? "ee") * 2 }); } },
+    { month: "2026-09", at: pt("2026-10-02", 10), expect: [`wrong_tier|${elise.id}`, `amount_mismatch|${sam.id}`], credit: { [`wrong_tier|${elise.id}`]: "The carrier credited the difference on the October invoice." },
+      dispute: { [`amount_mismatch|${sam.id}`]: "The carrier billed its 2027 rate a quarter early; disputed on Oct 2 and waiting for its reply." },
+      bill: (lines) => {
+        for (const l of lines) {
+          if (l.workerId === elise.id && medical(l.planId)) { l.tier = "family"; l.amountCents = price(l.planId, "family") * l.periods; }
+          if (l.workerId === sam.id && medical(l.planId) && l.tier === "ee") l.amountCents = HDHP_EE_2027_CENTS * l.periods;
+        }
+      } },
+  ];
+  for (const m of months) {
+    // The month's bill as the carrier builds it (each in-force enrollment at its tier, per covered period), with the
+    // month's errors.
+    const periods = reconPeriods(m.month);
+    const lines: CarrierLine[] = [];
+    for (const e of enr) {
+      const onFile = e.status === "active" || (e.status === "terminated" && e.effectiveTo !== null);
+      const n = periods.filter((x) => onFile && e.effectiveFrom <= x.end && (e.effectiveTo === null || e.effectiveTo >= x.start)).length;
+      if (n > 0) lines.push({ workerId: e.workerId, planId: e.planId, tier: e.tier ?? "ee", periods: n, amountCents: price(e.planId, e.tier ?? "ee") * n });
+    }
+    m.bill(lines);
+    await tx.insert(simCarrierInvoices).values({ id: await newId(tx, "simv_"), month: m.month, carrier: RECON_CARRIER, linesJson: JSON.stringify(lines), totalCents: lines.reduce((t, l) => t + l.amountCents, 0) });
+    L.bump("sim_carrier_invoices");
+    const { ctx, deps } = asSam(m.at);
+    const out = await runDirect("benefits.reconcile", { month: m.month }, ctx, deps);
+    L.action({ ts: m.at, actorKind: "human", actorId: "usr_sam", command: "benefits.reconcile", args: { month: m.month }, summary: out.summary, reversible: "no" });
+    const found = (await tx.select().from(benefitReconFindings).where(and(eq(benefitReconFindings.companyId, CO), eq(benefitReconFindings.month, m.month)))).sort((a, b) => (a.id < b.id ? -1 : 1));
+    const keys = found.map((f) => `${f.kind}|${f.workerId}`);
+    if ([...keys].sort().join(",") !== [...m.expect].sort().join(",")) throw new Error(`rich seed: ${m.month} reconciled to ${keys.join(", ")}, not ${m.expect.join(", ")}`);
+    L.bump("benefit_recon_findings", found.length);
+    for (const f of found) {
+      const k = `${f.kind}|${f.workerId}`;
+      if (m.credit[k]) { await tx.update(benefitReconFindings).set({ status: "resolved", detail: `${f.detail} ${m.credit[k]}` }).where(eq(benefitReconFindings.id, f.id)); continue; }
+      if (!m.dispute[k]) continue;
+      // Disputed from the Reconciliation tab: a person's own click, so the command runs as Sam and sends the email.
+      const at = new Date(Date.parse(m.at) + 10 * 60_000).toISOString();
+      const d = asSam(at);
+      const sent = await runDirect("benefits.dispute_finding", { finding_id: f.id }, d.ctx, d.deps);
+      await tx.update(benefitReconFindings).set({ detail: `${f.detail} ${m.dispute[k]}` }).where(eq(benefitReconFindings.id, f.id));
+      L.action({ ts: at, actorKind: "human", actorId: "usr_sam", command: "benefits.dispute_finding", args: { finding_id: f.id }, summary: sent.summary, reversible: "no" });
+      L.bump("sim_email_messages");
+    }
+  }
 }
 
 /** Device orders for the 2026 hires, one in transit, and the contractors' guest accounts, forms and contracts. */
@@ -252,10 +338,12 @@ async function seedItAndContractors(L: MotionApi, ws: W[], hireId: string | null
       }
     }
   }
-  // New-hire benefits election windows: Mira's is open now, Elias's opens on his first day.
-  for (const [wid, opens, closes, status] of [["wrk_0022", "2026-10-19", "2026-11-18", "open"], [hireId, "2026-11-09", "2026-12-09", "scheduled"]] as const) {
-    if (!wid) continue;
-    await tx.insert(enrollmentWindows).values({ id: await newId(tx, "ewn_"), companyId: CO, workerId: wid, kind: "new_hire", lifeEventId: null, opensOn: opens, closesOn: closes, status, remindersSent: status === "open" ? 1 : 0, createdAt: pt(opens, 8) });
+  // New-hire benefits election windows: Mira's opened on the first day; Elias's was scheduled at signing and opens on
+  // the start date. No reminder has gone out: Mira's first falls 14 days before the close.
+  const signed = hireId ? (await tx.select().from(workers).where(eq(workers.id, hireId)))[0]?.createdAt ?? null : null;
+  for (const [wid, opens, closes, status, created] of [["wrk_0022", "2026-10-19", "2026-11-18", "open", pt("2026-10-19", 8)], [hireId, "2026-11-09", "2026-12-09", "scheduled", signed]] as const) {
+    if (!wid || !created) continue;
+    await tx.insert(enrollmentWindows).values({ id: await newId(tx, "ewn_"), companyId: CO, workerId: wid, kind: "new_hire", lifeEventId: null, opensOn: opens, closesOn: closes, status, remindersSent: 0, createdAt: created });
     L.bump("enrollment_windows");
   }
   void contractorTaxForms;
@@ -279,6 +367,5 @@ export async function seedRichMotion(L: MotionApi, ws: W[]): Promise<void> {
   await seedPortalHires(L);
   await seedExpenseHistory(L, ws);
   await seedIntegrations(L);
-  await seedReconciliation(L, ws);
   await seedItAndContractors(L, ws, hireId);
 }

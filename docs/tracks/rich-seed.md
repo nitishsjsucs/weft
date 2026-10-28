@@ -25,21 +25,31 @@ is empty, I want data everywhere", without moving a test, an e2e run, an eval wo
 - It only adds rows. Planted rows are byte-identical to base: the four Weft pay runs and their paychecks, every
   current worker's YTD ledger, the base expenses, time-off requests and ledger, Noor's offer, the NY DOL notice, the
   draft filings and calendar items, action #1, workers `wrk_0001` to `wrk_0051` and the open October reconciliation.
+  The exceptions are base rows a year of history would contradict, each asserted in `profile.test.ts`: Owen Mercer and
+  Jonah Pell are offboarded; the opening time-off balances (dated Oct 15 in base) are dated Jan 1, where the history
+  starts, and held to the policy's cap; Lucy Harrow's Oct 23 day off (`tor_0006`, decided at the seed instant in base)
+  was asked for two weeks ahead and reads taken; the 2027 open enrollment elections are dated inside the window, and
+  Mira Delgado, whose new-hire election is still open, has not started the 2027 one.
 - Ids come from the app's id counters, instants are fixed and before the seed time (Mon Oct 26 2026 8:30 PT), and
   nothing calls a model. Until 2026-10-23 agent runs were scripted-provider transcripts at $0.00; since then every run
   is a real one, recorded once on the live model and replayed from `rich/showcase.json` (below).
 - Names of record carry no suffix, every domain is `*.example`, and documents, mail and notices read as the company's own (2026-10-23: the `(demo)` suffix, the DEMO DOCUMENT line and the SIMULATED notice headers were removed).
 - Domain math holds: imported runs equal each worker's YTD import code by code and satisfy the SPEC 7.4 totals
-  identities; time off is drawn through ledger `use` rows with a balancing import per policy so caps hold; contractor
-  payouts convert at the fixed FX table and land two business days after booking.
+  identities; time off is drawn through ledger `use` rows with a balancing import per policy dated with the opening
+  balance (the part over the cap on the days the usage frees room), so Available today is the base import and every
+  as-of balance of 2026 is between zero and the cap; contractor payouts convert at the fixed FX table and land two
+  business days after booking.
+- Decisions follow the engine's rules: time-off history is routed by core `routeRequest` with its reasons, and no one
+  decides their own request or claim (Vic's go to Sam, the HR manager, and Theo, the payroll admin). Reconciliation,
+  disputes and the open enrollment window are the commands' own runs (`runDirect` at the instant they happened).
 
 ## What the layer adds, by part
 
 | File | Adds |
 | --- | --- |
 | `rich/index.ts` | The past payrolls Theo submitted and the Feb 14 NY rate update on the action log, decided and pending proposals with a hash-chained approval audit, hand-offs, about 200 hash-chained actions with one rollback, time-off history (142 requests; 2 people out on Oct 26), onboarding checklists and DEMO documents, the July leaver and Jonah Pell's open resignation, contractor payouts, filed returns with agency mail, more notices, the 2023 registrations, memory pages with wiki links and 30-plus memory commits |
-| `rich/motion.ts` | Offers in draft, viewed, accepted, expired and voided states with outbox mail and background checks; Elias Brandt at 5 of 7; 18 paid expense claims; Greenhouse deliveries and sync items; the September reconciliation finding; device orders; contractor accounts, tablets and agreements |
-| `rich/portal-hires.ts` | Odette Marsh, NY, starts Nov 2, 7 of 7 with a bank account, an approved home office claim from the portal and the NY harassment prevention course; Tobias Wren, CA, starts Nov 30, 2 of 7; their offers, mail, checks and devices |
+| `rich/motion.ts` | Offers in draft, viewed, accepted, expired and voided states with outbox mail and background checks; Elias Brandt at 4 of 7 (benefits wait for the new-hire window that opens on the first day), with the W-4 and DE 4 on file; 18 paid expense claims; Greenhouse deliveries and sync items; the August and September reconciliations (stored invoices, benefits.reconcile runs, one finding in August and two in September, one disputed by email); device orders; contractor accounts, tablets and agreements |
+| `rich/portal-hires.ts` | Odette Marsh, NY, starts Nov 2, 7 of 7 with a bank account, benefits elected in the portal, a home office claim declined because it was bought before the start date, and the NY harassment prevention course; Tobias Wren, CA, starts Nov 30, 2 of 7; their offers, mail, checks and devices |
 | `rich/turnover.ts` | Six 2026 joiners and leavers (three summer interns, a seasonal Austin Yard technician, a quality inspector and a sales hire), each inactive with documents, a finished checklist, a completed offboarding case and an engine-computed YTD import; the July leaver gets his import here |
 | `rich/pay-history.ts` | 16 imported Jan to Aug runs whose paychecks split each worker's YTD import (wage-base codes front-loaded); the paid claims ride the run that reimbursed them (outside gross and net, inside the totals; the one past 60 days is a taxable earning line carved out of the imported gross); monthly federal deposits |
 | `rich/showcase.ts` and `rich/showcase.json` | The showcase runs (2026-10-23): eight recorded conversations and the routine runs the world needs, with everything they wrote, replayed as the last step (README "The showcase runs"; `pnpm seed:record-showcase` records them) |
@@ -104,10 +114,14 @@ Run it on other ports with `WEFT_RICH_WEB_PORT`, `WEFT_RICH_API_PORT` and `WEFT_
   the gallery shows had a scripted past run; since the recorded showcase runs replaced them, the routines the world
   needs have real runs and the rest read "Last run: none yet". The folded `rt_compliance_notices` is left out of
   `GET /v1/routines` (`?include=retired` returns it).
-- Odette's home office claim is a pre-start equipment stipend (its purpose and decision note say so). It has its
-  receipt but no stored checks: the policy engine flags an expense dated before the start date as outside employment.
-  The profile test fails any other claim dated before its worker's start.
-- August reconciliation has no row type for "clean"; September shows a resolved finding, October stays un-run.
+- Odette's home office claim calls itself a pre-start equipment stipend. The policy engine blocks an expense
+  dated before the start date as outside employment, so its stored checks are the engine's and Vic declined it. The
+  profile test fails any other claim dated before its worker's start.
+- Resolved reconciliation findings (the carrier credited them on the next invoice) carry that in their detail: the
+  engine has no resolve command, and a re-run of the month on its stored invoice would reopen them. October stays
+  un-run.
+- An as-of balance before a request was approved still counts the approved days after the date as held, as the
+  engine's ledger sum does; the history adds no accruals between the opening balance and today.
 - Base chat messages are re-dated in the rich layer to the day each one talks about (Ana and Ben's welcome on Oct 1,
   the Oct 15 settlement on Oct 15); a channel lists in time order.
 - Workday stays unsynced on purpose: a sync hands People, Compensation and Time off to Workday.

@@ -11,3 +11,4 @@ export * from "./demo/index";
 export { REPORT_CATALOG, type CatalogEntry } from "./commands/w4-admin";   // wave 4 (w4-parity-admin): the Reports screen catalog
 export { offerLetterFor } from "./portal/offers";   // the rich seed writes sent offers' letters with the app's own template
 export { confidentialityText } from "./documents/templates";
+export { routeRequest } from "./time-off/store";   // the rich seed routes its time-off history the way time_off.submit routes a request

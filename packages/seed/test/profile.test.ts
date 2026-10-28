@@ -43,8 +43,11 @@ async function planted(db: Db): Promise<string> {
     checks: own(await q(`SELECT p.* FROM paychecks p JOIN payroll_runs r ON r.id = p.payroll_run_id WHERE r.tax_data_version != 'imported' ORDER BY p.id`)),
     ytd: await q(`SELECT * FROM ytd_ledger WHERE worker_id <= 'wrk_0051' ORDER BY worker_id, year, code, source`),
     expenses: await q(`SELECT * FROM expenses WHERE id <= 'exp_0014' ORDER BY id`),
-    requests: await q(`SELECT * FROM time_off_requests WHERE id <= 'tor_0006' ORDER BY id`),
-    ledger: await q(`SELECT * FROM time_off_ledger WHERE id <= 'tol_0138' ORDER BY id`),
+    // The rich layer dates Lucy Harrow's Oct 23 day (tor_0006) two weeks ahead and taken, and the opening balances
+    // of everyone hired before 2026 on Jan 1, held to the policy's cap (both asserted apart).
+    requests: (await q(`SELECT * FROM time_off_requests WHERE id <= 'tor_0006' ORDER BY id`)).map((r) => (r.id === "tor_0006" ? { ...r, status: null, created_at: null, decided_at: null } : r)),
+    ledger: (await q(`SELECT l.*, p.accrual_cap_minutes AS cap FROM time_off_ledger l JOIN time_off_policies p ON p.id = l.policy_id WHERE l.id <= 'tol_0138' ORDER BY l.id`)).map(({ cap, ...r }) =>
+      (r.kind === "import" ? { ...r, effective_date: null, minutes: cap === null ? r.minutes : Math.min(Number(r.minutes), Number(cap)) } : r.source_ref === "tor_0006" ? { ...r, created_at: null } : r)),
     offers: await q(`SELECT * FROM offers WHERE id = 'offr_0001'`),
     notices: await q(`SELECT * FROM notices WHERE id = 'ntc_0001'`),
     filings: await q(`SELECT * FROM filings WHERE id <= 'fil_0013' ORDER BY id`),
@@ -275,6 +278,62 @@ describe("seed profiles", () => {
       const welcome = await db.all<{ ts: string }>(sql`SELECT ts FROM sim_chat_messages WHERE text = 'Welcome Ana and Ben to Larkspur!'`);
       expect(welcome[0]!.ts.slice(0, 10)).toBe("2026-10-01");
       expect((await db.all<{ n: number }>(sql`SELECT COUNT(*) AS n FROM workers WHERE last_name = 'Calloway'`))[0]!.n).toBe(1);
+      // Time off: the opening balances of everyone hired before 2026 are dated Jan 1 and none is over its policy's cap;
+      // an as-of balance any month end of 2026 is between zero and the cap (holds are approved days after the date).
+      const openings = await db.all<{ d: string; n: number }>(sql`SELECT l.effective_date AS d, COUNT(*) AS n FROM time_off_ledger l JOIN workers w ON w.id = l.worker_id
+        WHERE l.kind = 'import' AND l.note = 'imported from the previous provider' AND w.start_date < '2026-01-01' GROUP BY l.effective_date`);
+      expect(openings.map((o) => o.d)).toEqual(["2026-01-01"]);
+      for (const month of ["01-31", "02-28", "03-31", "04-30", "05-31", "06-30", "07-31", "08-31", "09-30", "10-26"]) {
+        const asOf = `2026-${month}`;
+        const off = await db.all<{ w: string; p: string; posted: number; avail: number; cap: number | null }>(sql`SELECT l.worker_id AS w, l.policy_id AS p, p.accrual_cap_minutes AS cap,
+            SUM(CASE WHEN l.kind != 'use' AND l.kind NOT IN ('hold', 'hold_release') AND l.effective_date <= ${asOf} THEN l.minutes WHEN l.kind = 'use' AND l.effective_date <= ${asOf} THEN l.minutes ELSE 0 END) AS posted,
+            SUM(CASE WHEN l.kind NOT IN ('hold', 'hold_release') AND (l.kind = 'use' OR l.effective_date <= ${asOf}) THEN l.minutes ELSE 0 END) AS avail
+          FROM time_off_ledger l JOIN time_off_policies p ON p.id = l.policy_id GROUP BY l.worker_id, l.policy_id
+          HAVING posted < 0 OR avail < 0 OR (cap IS NOT NULL AND posted > cap)`);
+        expect(off, asOf).toEqual([]);
+      }
+      // Nobody decides their own time off or expense (time_off.decide and expenses.decide refuse it).
+      const selfDecided = await db.all<{ id: string }>(sql`SELECT r.id FROM time_off_requests r JOIN principals p ON p.id = r.decided_by WHERE p.worker_id = r.worker_id
+        UNION ALL SELECT e.id FROM expenses e JOIN principals p ON p.id = e.decided_by WHERE p.worker_id = e.worker_id`);
+      expect(selfDecided).toEqual([]);
+      // Past days off read taken, and a decision comes after its request.
+      expect(await db.all(sql`SELECT id FROM time_off_requests WHERE status = 'approved' AND end_at < '2026-10-26'`)).toEqual([]);
+      expect(await db.all(sql`SELECT id FROM time_off_requests WHERE decided_at IS NOT NULL AND decided_at < created_at`)).toEqual([]);
+      // A meal's attendees who are colleagues worked here on the day of the meal.
+      const guests = await db.all<{ id: string; d: string; a: string }>(sql`SELECT id, transaction_date AS d, attendees AS a FROM expenses WHERE attendees IS NOT NULL`);
+      const staff = await db.all<{ n: string; s: string; e: string | null }>(sql`SELECT first_name || ' ' || last_name AS n, start_date AS s, end_date AS e FROM workers`);
+      for (const g of guests) {
+        for (const n of g.a.split(",").map((x) => x.trim())) {
+          const w = staff.find((x) => x.n === n);
+          if (w) expect(w.s <= g.d && (w.e === null || w.e >= g.d), `${g.id} ${n}`).toBe(true);
+        }
+      }
+      // Every reconciled month has the carrier's stored invoice and the benefits.reconcile that read it; every finding
+      // names its worker, and a disputed one has its dispute email.
+      const recon = await db.all<{ m: string; inv: number; runs: number; nameless: number }>(sql`SELECT f.month AS m,
+          (SELECT COUNT(*) FROM sim_carrier_invoices i WHERE i.month = f.month) AS inv,
+          (SELECT COUNT(*) FROM actions a WHERE a.command = 'benefits.reconcile' AND json_extract(a.args_json, '$.month') = f.month) AS runs,
+          SUM(CASE WHEN f.worker_id IS NULL THEN 1 ELSE 0 END) AS nameless
+        FROM benefit_recon_findings f GROUP BY f.month`);
+      expect(recon.map((r) => r.m)).toEqual(["2026-08", "2026-09"]);
+      for (const r of recon) expect(r, r.m).toMatchObject({ inv: 1, runs: 1, nameless: 0 });
+      const disputes = await db.all<{ id: string; mail: number }>(sql`SELECT f.id, (SELECT COUNT(*) FROM sim_email_messages m WHERE m.related_ref = f.id) AS mail FROM benefit_recon_findings f WHERE f.status = 'disputed'`);
+      expect(disputes.length).toBeGreaterThan(0);
+      for (const d of disputes) expect(d.mail, d.id).toBe(1);
+      // A hire whose benefits selection is done has the election on file; a window is never created after the seed
+      // time, and a life-event window is the one its rule opens (30 days from the event).
+      const unelected = await db.all<{ w: string }>(sql`SELECT t.worker_id AS w FROM onboarding_tasks t JOIN workers w ON w.id = t.worker_id WHERE w.status = 'onboarding'
+        AND t.kind = 'benefits_selection' AND t.status = 'done' AND NOT EXISTS (SELECT 1 FROM benefit_enrollments e WHERE e.worker_id = t.worker_id)`);
+      expect(unelected).toEqual([]);
+      expect(await db.all(sql`SELECT id FROM enrollment_windows WHERE created_at > ${SEED_CLOCK}`)).toEqual([]);
+      const lev = await db.all<{ e: string; o: string; c: string }>(sql`SELECT l.event_date AS e, w.opens_on AS o, w.closes_on AS c FROM life_events l JOIN enrollment_windows w ON w.id = l.window_id`);
+      for (const x of lev) { expect(x.o).toBe(x.e); expect(x.c).toBe(new Date(Date.parse(`${x.e}T12:00:00Z`) + 30 * 86_400_000).toISOString().slice(0, 10)); }
+      // Open enrollment is a company window, and its elections fall inside it, never at the seed instant.
+      const oe = await db.all<{ o: string; c: string }>(sql`SELECT opens_on AS o, closes_on AS c FROM enrollment_windows WHERE kind = 'open_enrollment'`);
+      expect(oe).toHaveLength(1);
+      const elected = await db.all<{ at: string }>(sql`SELECT elected_at AS at FROM open_enrollment WHERE elected_at IS NOT NULL`);
+      expect(elected.length).toBeGreaterThan(0);
+      for (const x of elected) { expect(x.at >= oe[0]!.o).toBe(true); expect(x.at < SEED_CLOCK).toBe(true); }
       // Step details read as days, never ISO dates.
       const isoSteps = await db.all<{ d: string }>(sql`SELECT detail AS d FROM offboarding_steps WHERE detail GLOB '*[0-9][0-9][0-9][0-9]-[0-9][0-9]*'`);
       expect(isoSteps).toEqual([]);
