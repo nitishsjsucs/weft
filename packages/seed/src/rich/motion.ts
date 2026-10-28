@@ -68,12 +68,29 @@ export async function idpAccount(L: { tx: DbTx; bump: Bump }, workerId: string, 
   L.bump("it_accounts");
 }
 
-async function email(L: MotionApi, to: string, subject: string, body: string, kind: string, ref: string, ts: string) {
-  await L.tx.insert(simEmailMessages).values({ id: await newId(L.tx, "eml_"), toAddr: to, fromAddr: "people@larkspur.example", subject, body, kind, relatedRef: ref, ts });
+async function email(L: MotionApi, to: string, subject: string, body: string, kind: string, ref: string, ts: string): Promise<string> {
+  const id = await newId(L.tx, "eml_");
+  await L.tx.insert(simEmailMessages).values({ id, toAddr: to, fromAddr: "people@larkspur.example", subject, body, kind, relatedRef: ref, ts });
   L.bump("sim_email_messages");
+  return id;
 }
 
-/** Offers in every lifecycle state, with their mail and checks; one accepted hire who starts Nov 9. */
+/** An offer as documents.create_offer drafted it, on the action log with that command's arguments and summary. */
+export function logOfferDraft(L: { action: ActionFn }, o: { id: string; candidateFirst: string; candidateLast: string; candidateEmail: string; title: string; departmentId: string; workplaceId: string; workState: string;
+  managerId: string | null; baseCents: number; payKind: string; startDate: string; expiresOn: string | null; createdAt: string | null }, by = "usr_sam"): void {
+  const args = { candidate_first: o.candidateFirst, candidate_last: o.candidateLast, candidate_email: o.candidateEmail, title: o.title, department_id: o.departmentId, workplace_id: o.workplaceId,
+    work_state: o.workState, ...(o.managerId ? { manager_id: o.managerId } : {}), base_cents: o.baseCents, pay_kind: o.payKind, start_date: o.startDate, ...(o.expiresOn ? { expires_on: o.expiresOn } : {}) };
+  L.action({ ts: o.createdAt, actorKind: "human", actorId: by, command: "documents.create_offer", args, summary: `Drafted offer ${o.id} for ${o.candidateFirst} ${o.candidateLast} as ${o.title}`, reversible: "no" });
+}
+
+/** An offer's send on the action log, as documents.send_offer summarizes it: the invite email and the two documents. */
+export function logOfferSend(L: { action: ActionFn }, o: { id: string; candidateFirst: string; candidateLast: string }, at: string, mailId: string, docs: { letter: string; nda: string }, by = "usr_sam"): void {
+  L.action({ ts: at, actorKind: "human", actorId: by, command: "documents.send_offer", args: { offer_id: o.id },
+    summary: `Sent offer ${o.id} to ${o.candidateFirst} ${o.candidateLast}: invite ${mailId}, documents ${docs.letter} and ${docs.nda}`, reversible: "no" });
+}
+
+/** Offers in every lifecycle state, with their mail and checks; one accepted hire who starts Nov 30. Tess and Marisol
+ * came in from Greenhouse (seedIntegrations logs their import); the others were drafted in Weft. */
 async function seedHiring(L: MotionApi, ws: W[]): Promise<string | null> {
   const { tx } = L;
   const imani = "wrk_0004";
@@ -114,15 +131,22 @@ async function seedHiring(L: MotionApi, ws: W[]): Promise<string | null> {
       workState: o.state, managerId: leadOf.get(o.dept) ?? null, baseCents: o.base, payKind: "salary", startDate: o.start, status: o.status, acceptedAt: o.accepted ?? null,
       workerId, createdAt: o.created, sentAt: o.sent ?? null, viewedAt: o.viewed ?? null, voidedAt: o.voided ?? null, expiresOn: o.expires ?? null, documentId: null });
     L.bump("offers");
+    const greenhouse = ["Tess", "Marisol"].includes(o.first);
+    const [row] = await tx.select().from(offers).where(eq(offers.id, id));
+    if (!greenhouse && row) logOfferDraft(L, row);
+    let docs: { letter: string; nda: string } | null = null;
     if (o.status !== "draft") {
       // The letter and the agreement documents.send_offer writes (core offerLetterFor and confidentialityText), so the
       // portal shows and signs the same text, and its sha256, as for an offer sent from the app.
       // An expired or voided offer's unsigned documents are voided, as documents.expire_offers and void_offer leave them.
       const status = o.status === "accepted" ? "signed" : o.status === "voided" || o.status === "expired" ? "voided" : "sent";
-      const ids = await offerDocuments(L, id, reserved, status, o.sent ?? o.created, o.accepted ?? null);
-      await tx.update(offers).set({ documentId: ids.letter }).where(eq(offers.id, id));
+      docs = await offerDocuments(L, id, reserved, status, o.sent ?? o.created, o.accepted ?? null);
+      await tx.update(offers).set({ documentId: docs.letter }).where(eq(offers.id, id));
     }
-    if (o.sent) await email(L, mail, `Your offer from Larkspur Robotics: ${o.title}`, `Hi ${o.first}, your offer is ready to review and sign in the Weft portal. It expires on ${o.expires}.`, "offer_sent", id, o.sent);
+    if (o.sent) {
+      const mailId = await email(L, mail, `Your offer from Larkspur Robotics: ${o.title}`, `Hi ${o.first}, your offer is ready to review and sign in the Weft portal. It expires on ${o.expires}.`, "offer_sent", id, o.sent);
+      if (docs) logOfferSend(L, { id, candidateFirst: o.first, candidateLast: o.last }, o.sent, mailId, docs);
+    }
     if (o.accepted) await email(L, mail, "Welcome to Larkspur Robotics", `Hi ${o.first}, thanks for signing. Your first day is ${o.start}. Your checklist is in the portal.`, "offer_accepted", id, o.accepted);
     if (o.voided) await email(L, mail, "Your Larkspur Robotics offer was withdrawn", `Hi ${o.first}, the ${o.title} offer was withdrawn after the role was put on hold.`, "offer_voided", id, o.voided);
     // A background check is ordered once an offer is accepted (the screening follow-up routine's trigger); a sent or
@@ -133,7 +157,6 @@ async function seedHiring(L: MotionApi, ws: W[]): Promise<string | null> {
         etaOn: null, createdAt: pt("2026-10-07", 10), completedAt: pt("2026-10-09", 12) });
       L.bump("screening_orders");
     }
-    L.action({ ts: o.created, actorKind: "human", actorId: "usr_sam", command: "offers.create", args: { offer_id: id }, summary: `Drafted offer ${id} for ${o.first} ${o.last}, ${o.title}`, reversible: "no" });
   }
   // The accepted hire's checklist: four of seven done; bank, I-9 and benefits still open. Benefits wait for the
   // new-hire window that opens on the first day (below). Each finished form leaves its signed record, as the portal's
@@ -171,8 +194,9 @@ async function seedNoorSend(L: MotionApi): Promise<void> {
   await tx.update(offers).set({ createdAt: created, sentAt: sent, expiresOn: "2026-11-01" }).where(eq(offers.id, noor.id));
   const ids = await offerDocuments(L, noor.id, null, "sent", sent, null);
   await tx.update(offers).set({ documentId: ids.letter }).where(eq(offers.id, noor.id));
-  await email(L, noor.candidateEmail, `Your offer from Larkspur Robotics: ${noor.title}`, `Hi ${noor.candidateFirst}, your offer is ready to review and sign in the Weft portal. It expires on 2026-11-01.`, "offer_sent", noor.id, sent);
-  L.action({ ts: created, actorKind: "human", actorId: "usr_sam", command: "offers.create", args: { offer_id: noor.id }, summary: `Drafted offer ${noor.id} for ${noor.candidateFirst} ${noor.candidateLast}, ${noor.title}`, reversible: "no" });
+  const mailId = await email(L, noor.candidateEmail, `Your offer from Larkspur Robotics: ${noor.title}`, `Hi ${noor.candidateFirst}, your offer is ready to review and sign in the Weft portal. It expires on 2026-11-01.`, "offer_sent", noor.id, sent);
+  logOfferDraft(L, { ...noor, createdAt: created, expiresOn: "2026-11-01" });
+  logOfferSend(L, noor, sent, mailId, ids);
 }
 
 /** Paid claims from January to August, reimbursed on the previous provider's payroll (the imported runs carry them).
@@ -227,18 +251,35 @@ async function seedExpenseHistory(L: MotionApi, ws: W[]): Promise<void> {
   }
 }
 
-/** Two earlier Greenhouse deliveries that became draft offers, and one resolved and one open sync item. */
+/**
+ * A Greenhouse delivery as the webhook route and the hire handler apply it: integrations.record_delivery stores it
+ * (svc_events), and integrations.record_ats_hire re-reads the application and applies it, both on the action log with
+ * the commands' own summaries.
+ */
+async function greenhouseDelivery(L: MotionApi, key: string, action: string, at: string, app: string, outcome: string, offerId: string): Promise<void> {
+  const raw = createHash("sha256").update(key).digest("hex");
+  const id = await newId(L.tx, "dlv_");
+  await L.tx.insert(integrationDeliveries).values({ id, vendor: "greenhouse", dedupeKey: key, action, receivedAt: at, verified: true, rawSha256: raw, appliedAt: at, error: null });
+  L.bump("integration_deliveries");
+  L.action({ ts: at, actorKind: "system", actorId: "svc_events", command: "integrations.record_delivery", args: { vendor: "greenhouse", dedupe_key: key, action, raw_sha256: raw, application_ref: app },
+    summary: `Stored greenhouse delivery ${id} (${action})`, reversible: "no" });
+  L.action({ ts: at, actorKind: "system", actorId: "svc_events", command: "integrations.record_ats_hire", args: { vendor: "greenhouse", application_ref: app, delivery_id: id },
+    summary: `Greenhouse application ${app}: ${outcome} (offer ${offerId})`, reversible: "no" });
+}
+
+/** Two earlier Greenhouse hire deliveries that became draft offers (Tess and Marisol), Marisol's later offer update,
+ * and one resolved and one open sync item. */
 async function seedIntegrations(L: MotionApi): Promise<void> {
   const { tx } = L;
   const offs = await tx.select().from(offers).orderBy(asc(offers.id));
   const linked = offs.filter((o) => ["Tess", "Marisol"].includes(o.candidateFirst));
-  for (const [i, o] of linked.entries()) {
+  // Each hire's delivery in the order Greenhouse sent them (Marisol's on Oct 19, Tess's on Oct 23).
+  for (const o of [...linked].sort((a, b) => ((a.createdAt ?? "") < (b.createdAt ?? "") ? -1 : 1))) {
+    const i = linked.indexOf(o);
     const key = `gh-hire-${6600090 + i}`;
-    await tx.insert(integrationDeliveries).values({ id: await newId(tx, "dlv_"), vendor: "greenhouse", dedupeKey: key, action: "candidate_hired", receivedAt: o.createdAt ?? pt("2026-10-19", 10),
-      verified: true, rawSha256: createHash("sha256").update(key).digest("hex"), appliedAt: o.createdAt ?? pt("2026-10-19", 10), error: null });
+    await greenhouseDelivery(L, key, "hire_candidate", o.createdAt ?? pt("2026-10-19", 10), String(6600090 + i), "imported", o.id);
     await tx.insert(extLinks).values({ id: await newId(tx, "extl_"), companyId: CO, vendor: "greenhouse", extType: "application", extId: String(6600090 + i), weftType: "offer", weftId: o.id,
       extVersion: 1, status: "linked", createdAt: o.createdAt ?? pt("2026-10-19", 10), updatedAt: o.createdAt ?? pt("2026-10-19", 10) });
-    L.bump("integration_deliveries");
   }
   // Same detail shapes the Greenhouse engine writes (packages/core/src/integrations/ats.ts): a hire at an office Weft
   // has not mapped imports at Remote US with the state from the office location and opens an unmapped-value item on
@@ -257,10 +298,8 @@ async function seedIntegrations(L: MotionApi): Promise<void> {
   if (marisol) {
     const app = String(6600091);
     await tx.update(extLinks).set({ extVersion: 2, updatedAt: pt("2026-10-22", 16) }).where(and(eq(extLinks.vendor, "greenhouse"), eq(extLinks.extId, app)));
-    const key = `gh-offer-${app}-v2`;
-    await tx.insert(integrationDeliveries).values({ id: await newId(tx, "dlv_"), vendor: "greenhouse", dedupeKey: key, action: "candidate_hired", receivedAt: pt("2026-10-22", 16),
-      verified: true, rawSha256: createHash("sha256").update(key).digest("hex"), appliedAt: pt("2026-10-22", 16), error: null });
-    L.bump("integration_deliveries");
+    // The later offer version: a changed start date on a linked offer is a sync conflict, never an overwrite.
+    await greenhouseDelivery(L, `gh-offer-${app}-v2`, "offer_updated", pt("2026-10-22", 16), app, "conflict", marisol.id);
     await tx.insert(syncItems).values({ id: await newId(tx, "syn_"), companyId: CO, vendor: "greenhouse", kind: "sync_conflict", subjectRef: marisol.id, status: "open",
       detailJson: JSON.stringify({ field: "start_date", label: "Start date", weft_value: marisol.startDate, vendor_value: "2026-11-23", offer_version: "2", application_ref: app, key: "start_date:2026-11-23" }), createdAt: pt("2026-10-22", 16), resolvedAt: null, resolvedBy: null });
   }
