@@ -13,7 +13,7 @@ import {
 import { DomainRefusal, isDetailed, ptDateOf, readCommand, responseFormatField, riskOf, writeCommand } from "../demo/define";
 import { EXPENSE_POLICY_V1 } from "../expenses/policy";
 import { assignmentsOf, balanceFor, policyById, workerOf } from "../time-off/store";
-import { timeForms } from "../time-off/forms";
+import { shownAvailable, timeForms } from "../time-off/forms";
 import type { WeftCommand } from "../shared/deps";
 
 // ---------- the caller's own worker ----------
@@ -105,7 +105,9 @@ export const myTimeOff = readCommand<SelfInput, Record<string, unknown>>({
       const p = await policyById(deps.tx, ctx.companyId, a.policyId);
       if (!p) continue;
       const b = await balanceFor(deps.tx, w, p, today);
-      balances.push({ policy: p.name, available_minutes: b.availableMinutes, ...timeForms("available", b.availableMinutes), available_display: hours(b.availableMinutes) });
+      // Never below the policy's floor, as time_off.get_balance shows it; open requests beyond it are stated apart.
+      const shown = shownAvailable(b.availableMinutes, p.allowNegativeMinutes);
+      balances.push({ policy: p.name, available_minutes: shown.available, ...timeForms("available", shown.available), available_display: hours(shown.available), ...(shown.overHeld ? { over_held_minutes: shown.overHeld, ...timeForms("over_held", shown.overHeld) } : {}) });
     }
     balances.sort((a, b) => String(a.policy).localeCompare(String(b.policy)));
     return { data: { as_of: today, balances }, summary: `${balances.length} own time off balances` };
