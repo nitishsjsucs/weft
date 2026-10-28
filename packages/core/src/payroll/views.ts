@@ -7,6 +7,7 @@ import type { TaxCalcLine } from "@weft/payroll-tax";
 import { computeWorkerPaycheck, loadWorld, loadYtd, type BenefitJson, type DeductionJson, type EarningJson } from "./compute";
 import { totalsFromDto } from "./totals";
 import { displayName } from "../people/names";
+import { ptDateTimeOf } from "../demo/define";
 
 type RunRow = typeof payrollRuns.$inferSelect;
 type PaycheckRow = typeof paychecks.$inferSelect;
@@ -88,7 +89,7 @@ export async function concisePayrollRun(tx: DbTx, run: RunRow, filters: { flagge
   // used to append every ready paycheck, which offloaded 44 rows to an artifact and cost three steps to page).
   const listOthers = !filters.flaggedOnly && (filters.detailed || filters.workerId || filters.state);
   return {
-    run_id: run.id, status: run.status, period: `${run.periodStart} to ${run.periodEnd}`, payday: run.payday, approval_deadline: run.approvalDeadline,
+    run_id: run.id, status: run.status, period: `${run.periodStart} to ${run.periodEnd}`, payday: run.payday, approval_deadline: run.approvalDeadline, approval_deadline_display: run.approvalDeadline ? ptDateTimeOf(run.approvalDeadline) : null,
     previous_run_id: run.previousRunId, tax_data_version: run.taxDataVersion, label: "synthetic",
     counts: { paychecks: rows.length, needs_review: live.filter((p) => p.reviewGroup === "needs_review").length, ready: live.filter((p) => p.reviewGroup === "ready").length, blocked: rows.filter((p) => p.status === "blocked").length, excluded: rows.filter((p) => p.status === "excluded").length },
     totals: totals ? Object.fromEntries(TOTALS_FIELDS.map((k) => [k, short(totals[k])])) : null,

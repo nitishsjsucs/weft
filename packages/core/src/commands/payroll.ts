@@ -14,6 +14,7 @@ import { createSpecialRun, offCycleLines, OffCycleRefusal, planSpecialRun, speci
 import { computeTotals } from "../payroll/totals";
 import { canonicalJson } from "../shared/canonical-json";
 import { sha256Hex } from "../shared/hash";
+import { ptDateTimeOf } from "../demo/define";
 
 export const BANK_CREDENTIAL_REF = "vault:sim-bank-operating" as const;
 export const PAYROLL_RUN_CEILING = "agent.payroll_run_cents";
@@ -81,7 +82,7 @@ export const listRunsCommand: WeftCommand<ListRunsInput> = {
       const t = totalsFromDto(r.totalsJson);
       const s = r.anomalySummaryJson ? (JSON.parse(r.anomalySummaryJson) as { needsReview: number; ready: number }) : null;
       return {
-        run_id: r.id, status: r.status, period: `${r.periodStart} to ${r.periodEnd}`, payday: r.payday, approval_deadline: r.approvalDeadline, paychecks: counts.get(r.id) ?? 0, needs_review: s?.needsReview ?? 0, ready: s?.ready ?? 0,
+        run_id: r.id, status: r.status, period: `${r.periodStart} to ${r.periodEnd}`, payday: r.payday, approval_deadline: r.approvalDeadline, approval_deadline_display: r.approvalDeadline ? ptDateTimeOf(r.approvalDeadline) : null, paychecks: counts.get(r.id) ?? 0, needs_review: s?.needsReview ?? 0, ready: s?.ready ?? 0,
         total_cost_cents: t?.totalCost ?? 0, total_cost_display: formatCents(t?.totalCost ?? 0), source: runSource(r), ...approvalOf(r, names),
       };
     });
