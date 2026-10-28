@@ -259,16 +259,15 @@ async function seedDecidedProposals(L: Layer, ws: W[]): Promise<void> {
     .filter((q) => q.status === "taken" && q.policyId === "top_vac_us" && q.decidedAt);
   const decided: Parameters<Layer["proposal"]>[0][] = [
     { at: pt("2026-03-03", 9), command: "people.update_profile", args: rename, subjectRef: tomasz.id, risk: L.risk("people.update_profile", rename), headline: `Set the preferred name for ${name(tomasz)} to Tom`,
-      diff: [{ label: "Preferred name", before: "none", after: "Tom" }], evidence: [{ label: "Worker", ref: tomasz.id }], domain: "people", status: "executed", decidedBy: "usr_sam", decidedAt: pt("2026-03-03", 11), reversible: true,
-      exec: { ts: pt("2026-03-03", 11), actorKind: "human", actorId: "usr_sam", summary: `Set the preferred name of ${name(tomasz)} to Tom`, reversible: "yes", reverse: { command: "people.update_profile", args: { worker_id: tomasz.id, preferred_name: null } } } },
+      diff: [{ label: "Preferred name", before: "none", after: "Tom" }], evidence: [{ label: "Worker", ref: tomasz.id }], domain: "people", status: "executed", decidedBy: "usr_dana", decidedAt: pt("2026-03-03", 11), reversible: true,
+      exec: { ts: pt("2026-03-03", 11), actorKind: "human", actorId: "usr_dana", summary: `Set the preferred name of ${name(tomasz)} to Tom`, reversible: "yes", reverse: { command: "people.update_profile", args: { worker_id: tomasz.id, preferred_name: null } } } },
     { at: pt("2026-05-11", 10), command: "it.order_device", args: laptop, subjectRef: laptopPreview.subjectRef, risk: laptopPreview.risk, headline: laptopPreview.title, diff: laptopPreview.diff,
       moneyCents: laptopPreview.moneyCents ?? undefined, evidence: laptopPreview.evidence, domain: "it", status: "denied", decidedBy: "usr_dana", decidedAt: pt("2026-05-11", 14), decisionCode: "not_needed",
       decisionNote: "Repair first; the screen is under warranty." },
     { at: pt("2026-07-30", 9), command: "comms.send_message", args: { channel: "#general", text: "Summer hours start Monday." }, subjectRef: "#general", risk: "R1", headline: "Post the summer hours note in #general", kind: "suggestion", domain: "comms", status: "dismissed", decidedBy: "usr_dana", decidedAt: pt("2026-07-30", 12) },
     { at: pt("2026-10-05", 9), command: "benefits.nudge_open_enrollment", args: { plan_year: 2027 }, subjectRef: "open_enrollment:2027", risk: "R1", headline: "Remind the employees who have not opened the 2027 enrollment", kind: "suggestion", domain: "benefits", status: "dismissed", decidedBy: "usr_sam", decidedAt: pt("2026-10-05", 10), decisionNote: "Waiting until the carrier rates are final." },
   ];
-  const decidedIds: string[] = [];
-  for (const d of decided) decidedIds.push(await L.proposal(d));
+  for (const d of decided) await L.proposal(d);
   if (req) {
     const year = Number(req.startAt.slice(0, 4));
     const span = req.startAt === req.endAt ? payroll.shortDay(req.startAt, year) : `${payroll.shortDay(req.startAt, year)} to ${payroll.shortDay(req.endAt, year)}`;
@@ -280,8 +279,6 @@ async function seedDecidedProposals(L: Layer, ws: W[]): Promise<void> {
     const act = L.pending.find((a) => a.command === "time_off.decide" && a.args.request_id === req.id);
     if (act) { act.proposalId = id; act.key = id; }
   }
-  // The rolled-back profile edit: the reversing row points at the edit above (its action key is the proposal id).
-  L.action({ ts: pt("2026-03-03", 15), actorKind: "human", actorId: "usr_sam", command: "people.update_profile", args: { worker_id: tomasz.id, preferred_name: null }, summary: `Rolled back the preferred name edit on ${name(tomasz)}: he asked to keep his full name`, reversible: "no", reverses: decidedIds[0] });
   // Pending suggestions in the Inbox for this week. Colorado's registrations are not among them: accepting Noor's offer
   // files them through the new-hire routine, per tax account, and a planted one would sit beside those as a duplicate.
   const sug: Parameters<Layer["proposal"]>[0][] = [
