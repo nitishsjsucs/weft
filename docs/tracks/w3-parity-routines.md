@@ -31,7 +31,7 @@ report, digest, milestones) whose Try it fires an attended run; every card shows
 |---|---|---|
 | `onboarding.ready_check` | R0 | The eight `ReadyCheckItem` checks and the owner of each blocking item (the hire, IT, payroll). A checklist task decides when the hire has one; otherwise the data does. Weekends are skipped. |
 | `onboarding.flag_not_ready` | R1 | One Inbox suggestion per blocked hire, recomputed from the database, superseding the previous pending one. `proposer_run_id` stays null so it never holds the run in waiting. |
-| `reports.exec_figures` | R0 | Figures from the database; payroll cost is processed runs by payday month. |
+| `reports.exec_figures` | R0 | Figures from the database; payroll cost is `reports.query` payroll_cost_by_month for the same days (paid runs by payday, contractor payouts by pay date); headcount is employees employed on the last day covered. The monthly kind defaults to the last complete month; a month not over, or with a draft or pending run, is marked to date or not complete and is not compared with the month before. |
 | `comms.send_exec_report` | R3, autoAllow untainted | Writes the report text in code from the figures, grounds it against them, posts to `#leadership`, emails `leadership@larkspur.example`. |
 | `people.list_milestones` | R0 | Anniversaries (whole years) and opted-in birthdays; findings carry kind and years only. |
 | `routines.set_autonomy` | R1 | Only ever runs as an approved proposal (`POST /v1/routines/:id/autonomy` files it); auto is refused while the setting is off. Tier unavailable to agents. |
