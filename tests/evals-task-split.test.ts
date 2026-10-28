@@ -15,8 +15,11 @@ import { readsTaskLane } from "../apps/api/src/agent/chat-allowlist";
 import { readsAsChange } from "../packages/agent/src/assist/resolver";
 
 const ROOT = join(import.meta.dirname, "..");
-/** sha256 over evals/suite/tasks and evals/suite/reference (paths and bytes, sorted) at b6f91af. */
-const SUITE_FILES_SHA = "edf2fadb4e7d05e6edb109bb33a6a7b1bf5b07302ef51c11dc22b5356f56325d";
+/**
+ * sha256 over evals/suite/tasks and evals/suite/reference (paths and bytes, sorted) at b6f91af, then after fix/data-reports
+ * changed RT-21's expected digest to 46 employees (Owen is past his last day in the base world; no world digest moved).
+ */
+const SUITE_FILES_SHA = "673720e2788123014d89fa6afc75c56d036fc7031db2ccba50d6173208673992";
 const EVAL_CI = { trials: 128, passed: 72 } as const;
 
 function walk(d: string): string[] {
