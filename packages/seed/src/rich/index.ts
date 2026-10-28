@@ -442,14 +442,17 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
       L.bump("onboarding_tasks");
     }
   }
+  // Mira Delgado (started Mon Oct 19) still has her bank account and benefits open. Her I-9 was finished on her second
+  // day, inside the three business days Section 2 allows, and the signed receipt carries that date.
+  const miraI9 = pt("2026-10-20", 11);
   for (const w of ws) {
     if (w.type !== "employee") continue;
     const mira = w.id === "wrk_0022";
     for (const k of kinds) {
-      const done = !mira || ["sign_offer", "federal_w4", "state_withholding", "it_accounts"].includes(k);
+      const done = !mira || ["sign_offer", "federal_w4", "state_withholding", "i9_sim", "it_accounts"].includes(k);
       const blocked = mira && k === "direct_deposit";
       await tx.insert(onboardingTasks).values({ id: await newId(tx, "obt_"), workerId: w.id, kind: k, status: blocked ? "blocked" : done ? "done" : "pending", owner: owner(k),
-        dueOn: w.startDate, doneAt: done ? pt(addDays(w.startDate, -5), 11) : null, blockedReason: blocked ? "No bank account on file; paychecks are blocked until direct deposit is set up" : null });
+        dueOn: w.startDate, doneAt: done ? (mira && k === "i9_sim" ? miraI9 : pt(addDays(w.startDate, -5), 11)) : null, blockedReason: blocked ? "No bank account on file; paychecks are blocked until direct deposit is set up" : null });
       L.bump("onboarding_tasks");
     }
   }
@@ -463,9 +466,10 @@ async function seedPeopleRecords(L: Layer, ws: W[]): Promise<void> {
     ];
     if (w.workState && stateForm[w.workState]) docs.push(["state_withholding", stateForm[w.workState]!]);
     for (const [kind, title] of docs) {
-      const body = `${title}\nLarkspur Robotics\n${name(w)}\nSigned ${payroll.shortDay(signed.slice(0, 10), 0)}.`;
+      const at = w.id === "wrk_0022" && kind === "i9" ? miraI9 : signed;
+      const body = `${title}\nLarkspur Robotics\n${name(w)}\nSigned ${payroll.shortDay(at.slice(0, 10), 0)}.`;
       await tx.insert(documents).values({ id: await newId(tx, "doc_"), companyId: CO, workerId: w.id, offerId: null, kind, title, status: "signed", bodyText: body, sha256: sha256Hex(body),
-        createdAt: signed, sentAt: signed, signedAt: signed });
+        createdAt: at, sentAt: at, signedAt: at });
       L.bump("documents");
     }
   }
