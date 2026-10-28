@@ -62,7 +62,7 @@ Reset: `pnpm demo:scenario payroll`
 
 Click path:
 1. Payroll, Oct 16 to Oct 31 draft (4 need review, 1 blocked). The flags already carry the recorded review's own notes (open one first to show what a past run wrote). Run review now.
-2. In about 10 s the panel reads "Explained 4 flagged paychecks" and shows a Submit card for the Oct 30 run (47 paychecks, $267,919.36, Mira Delgado excluded as blocked). The payroll page's banner says why its own totals, which count all 48 paychecks, are higher.
+2. In about 10 s the panel reads "Explained 4 flagged paychecks" and shows a Submit card for the Oct 30 run (47 paychecks, $283,555.36, Mira Delgado excluded as blocked). The payroll page's banner says why its own totals, which count all 48 paychecks, are higher.
 3. Click the Gross change chip on Lena Brooks (click again if the first click only scrolls): "Gross pay increased 18.0%, from $4,916.67 to $5,801.67", with evidence and a Run link.
 4. Optional: ask "Why is the NY raise flagged in the Oct 30 payroll?" (read-only; the answer cites the raise's result, shown as a Sources chip under it).
 
@@ -132,7 +132,7 @@ Fallback: scripted provider with "How many vacation days will Ruth have left?".
 
 Reset: `pnpm demo:scenario chart-memory`
 
-1. "Show payroll cost by month": stacked bars with a Table toggle over Jan to Oct 2026 (10 months with paid runs; contractor payouts included); Sep 2026 $537,996.96, Oct 2026 (to date) $287,078.55 (the Oct 15 run's $267,984.55 plus $19,094.00 of contractor payouts: Reports dates a payout by its rail delivery, so the Sep 30 payouts delivered Oct 2 count in October; Oct 30 is still a draft), total $5,302,554.78. The chart's note reads "Oct* counts Oct 2026 to date, through Oct 26."
+1. "Show payroll cost by month": stacked bars with a Table toggle over Jan to Oct 2026 (10 months with paid runs; contractor payouts included); Sep 2026 $567,700.96, Oct 2026 (to date) $302,714.55 (the Oct 15 run's $283,620.55 plus $19,094.00 of contractor payouts: Reports dates a payout by its rail delivery, so the Sep 30 payouts delivered Oct 2 count in October; Oct 30 is still a draft), total $5,596,554.78. The chart's note reads "Oct* counts Oct 2026 to date, through Oct 26."
 2. "What changed for Lena Brooks recently?": $139,240.00 a year effective Oct 16, recorded Oct 9 as audit #1; the run starts with a recall block.
 3. Memory: entities, people, Lena Brooks (the filter matches names; or /app/memory#entities%2Fpeople%2Fwrk_0026.md): the dossier, the backlink to the timeline and the git history.
 
