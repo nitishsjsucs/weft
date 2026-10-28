@@ -98,7 +98,7 @@ describe("chat answers hold no record id (am.r3)", () => {
   const chat = frozenPrompt("chat");
   it("says a [res_...] citation is the only id an answer holds, even as a line label, unless task_mode asks", () => {
     // am.r4: a citation ends the bullet or the sentence it supports.
-    expect(chat).toContain("Cite the result id that answers the question as [res_...] at the end of the bullet or sentence it supports");
+    expect(chat).toContain("Cite the result id as [res_...] at the end of the bullet or sentence it supports");
     expect(chat).toContain("Name every other record in words, never by id, even as a line label, unless task_mode asks.");
   });
 
@@ -204,7 +204,8 @@ describe("prompt version and hygiene", () => {
     expect(version).not.toBe("p-9aa24e902c9a");   // am.r2
     expect(version).not.toBe("p-7450325457d5");   // am.r3
     expect(version).not.toBe("p-88e70356578f");   // am.r4
-    expect({ revision: PROMPT_REVISION, version }).toEqual({ revision: "am.r5", version: "p-438cb985c5f2" });
+    expect(version).not.toBe("p-438cb985c5f2");   // am.r5
+    expect({ revision: PROMPT_REVISION, version }).toEqual({ revision: "am.r6", version: "p-2ef7c6367591" });
   });
 
   it("new rules replace text: no prompt is longer than its round 1 (w4.r1) length", () => {
