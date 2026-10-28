@@ -582,10 +582,13 @@ async function seedTimeOffHistory(L: Layer, ws: W[]): Promise<void> {
       const { approver, chain } = await routeOf(w);
       const createdAt = pt(addDays(start, -14 - Math.floor(rnd() * 10)), 10);
       const id = await newId(L.tx, "tor_");
+      // A cancelled request was withdrawn by the requester while it was still pending, as time_off.cancel withdraws one:
+      // nobody decided it, so it has no decider and no decision time.
+      const decided = status !== "cancelled";
       await L.tx.insert(timeOffRequests).values({
         id, companyId: CO, workerId: w.id, policyId: a.policyId, status, startAt: start, endAt: days.at(-1)!.date, rangeType: "date", timeZone: w.timezone,
         requestedMinutes: minutes, daysJson: JSON.stringify(days), reason: isSick ? "Sick day" : reasons[Math.floor(rnd() * reasons.length)]!, approverPrincipalId: approver,
-        routingJson: JSON.stringify(chain), checksJson: "[]", decidedBy: approver, decidedAt: pt(addDays(createdAt.slice(0, 10), 1), 11),
+        routingJson: JSON.stringify(chain), checksJson: "[]", decidedBy: decided ? approver : null, decidedAt: decided ? pt(addDays(createdAt.slice(0, 10), 1), 11) : null,
         decisionNote: status === "denied" ? "Coverage is thin that week; please pick other dates." : "", createdAt,
       });
       L.bump("time_off_requests");
