@@ -21,7 +21,10 @@ export const ASSIST_RECIPE = "assist" as const;
  * under the cap of 16. notices.get gave its slot to records.get, which reads any record by its id (a notice through
  * notices.get, a proposal through proposals.get, an expense, a time-off request, an offer and the rest through their
  * own reads, RECORD_READS), so "explain this" reads what is under the pointer whatever its kind. notices.list stays.
- * A request that needs more is handed to the full agent, which has them all.
+ * A request that needs a list these cannot give (time off, approvals, expenses, benefits, IT, contractors, offers,
+ * integrations, reports, routines, permissions, the compliance calendar, filings, registrations, training, hand-offs,
+ * offboarding cases) is handed to the full agent: the chat reads with proposals.list and records.get, and one area's
+ * own read that code routes in from the words or the page (wave3.ts CHAT_DOMAIN_ROUTES), never every read at once.
  */
 export const ASSIST_READS = [
   "people.search", "people.get", "payroll.list_runs", "payroll.get_run", "tax.get_rates", "notices.list", "records.get",

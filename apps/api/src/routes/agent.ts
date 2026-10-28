@@ -158,7 +158,8 @@ export function createChatContextSource(db: Db, deps: ChatContextDeps = {}): Cha
       const session: HumanSession = { principalId: er.onBehalfOf, companyId: er.companyId, via: mcp ? "api_key" : "ui", keyScope: mcp ? "mcp" : null };
       // Act mode comes from code only: the person's words (chooseTaskTools reads them) or the resolver's change words
       // (a forced handoff with reason change). A model's ui.handoff reason never widens the task's power.
-      const choice = await chooseTaskTools({ db, registry: deps.executor!.registry, liveProvider: deps.liveProvider?.() === true }, session, input.question, { change: input.forced === true && input.reason === "change" });
+      // The page it was asked on picks the domain read when the question's words name none ("Which ones are unassigned?" on IT).
+      const choice = await chooseTaskTools({ db, registry: deps.executor!.registry, liveProvider: deps.liveProvider?.() === true }, session, input.question, { change: input.forced === true && input.reason === "change", page: input.route ?? null });
       const allowlist = choice.allowlist ?? [...CHAT_TASK_READ_TOOLS];
       const handle = await deps.executor!.runs.openChatRun(session, { threadId: input.threadId, surface: mcp ? "mcp" : "human_ui", allowlist: withCodeReads(deps.executor!.registry, allowlist) });
       if (input.taintedBy) await executorInternals(deps.executor as ExecutorBundle)?.taintRun(handle.runId, `run:${input.fromRunId}`);
@@ -311,7 +312,7 @@ export function agentRoutes(weft: Weft): Hono<WeftEnv> {
         // A reply continues a task with the power that task had (proposing only when it could propose, or when the
         // reply's own words ask for a change), however short the answer to its question is.
         const earlierCouldPropose = continues ? await taskCouldPropose(weft.db, continues) : false;
-        const choice = await chooseTaskTools({ db: weft.db, registry: weft.executor.registry, liveProvider: weft.provider?.live === true }, session, body.text, { change: instant?.via === "handoff" || earlierCouldPropose });
+        const choice = await chooseTaskTools({ db: weft.db, registry: weft.executor.registry, liveProvider: weft.provider?.live === true }, session, body.text, { change: instant?.via === "handoff" || earlierCouldPropose, page: input.screen.route });
         const tools = choice.allowlist ?? [...CHAT_TASK_READ_TOOLS];
         const handle = await weft.executor.runs.openChatRun(session, { threadId, surface: "human_ui", allowlist: withCodeReads(registry, tools) });
         // The page's untrusted text taints the task exactly as it would the assist run (screen:*).

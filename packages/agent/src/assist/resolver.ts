@@ -7,7 +7,7 @@
 // something, two equally good matches) goes to the model.
 import type { ModelProvider } from "@weft/contracts";
 import {
-  anchorOn, ASSIST_ANCHORS, ASSIST_HELP, ASSIST_NAV, CHOICE_TEXT_RE, readsShowRequest, routePattern, type AssistInput, type ScreenItem, type ShowTier,
+  anchorOn, ASSIST_ANCHORS, ASSIST_HELP, ASSIST_NAV, CHOICE_TEXT_RE, ENTITY_RE, readsShowRequest, recordReadOf, routePattern, splitRoute, type AssistInput, type ScreenItem, type ShowTier,
 } from "../../../contracts/src/ext/assist";
 
 export interface AssistCall { name: "ui__point" | "ui__navigate" | "ui__show" | "ui__say" | "ui__handoff" | "ui__steps"; args: Record<string, unknown> }
@@ -35,13 +35,88 @@ export function readsAsChange(question: string): boolean {
  * that's important?"): the assist reads cannot list time-off requests, approvals, expenses or offers, so the full
  * agent takes it (Nitish, 2026-10-28: asked on Home, the assist read the four approved requests the page listed and
  * left out the three waiting for a decision). Both an overview word and an area are needed; "what is waiting" alone
- * or a question about one record is not one.
+ * or a question about one record is not one. "decid[e]" matches the word without spelling the approval API's name, which
+ * the brain never does (tests/boundaries.test.ts rule 3).
  */
-const OVERVIEW = /\b(?:everything|anything|all (?:the )?(?:things|items)|what(?:'s| is| are| do| does| should)?)\b[^.?!]{0,80}\b(?:important|attention|(?:look|looking) (?:at|into)|waiting|pending|outstanding|to (?:do|review|decide)|i should know|on my plate)\b/;
+const OVERVIEW = /\b(?:everything|anything|all (?:the )?(?:things|items)|what(?:'s| is| are| do| does| should)?)\b[^.?!]{0,80}\b(?:important|attention|(?:look|looking) (?:at|into)|waiting|pending|outstanding|overdue|due (?:this|next|today|tomorrow|soon)|coming up|to (?:do|review|decid[e])|i should know|on my plate)\b/;
 const AREA = /\b(?:time off|time-off|leave|pto|vacations?|sick|approvals?|inbox|expenses?|payroll|pay runs?|hiring|offers?|onboarding|offboarding|benefits|compliance|taxes|notices|training|contractors?)\b/;
-export function readsAsOverview(question: string): boolean {
+/** Home and the Inbox gather every area: there, what needs attention or what is waiting names them all (contracts ASSIST_NAV). */
+const EVERY_AREA_PAGES: readonly string[] = ["/app", "/app/inbox"];
+/** `route`: the page asked on; on Home or the Inbox an overview needs no area word ("What's waiting for me?"). */
+export function readsAsOverview(question: string, route?: string | null): boolean {
   const t = norm(question);
-  return OVERVIEW.test(t) && AREA.test(t);
+  if (!OVERVIEW.test(t)) return false;
+  return AREA.test(t) || (!!route && EVERY_AREA_PAGES.includes(routePattern(route) ?? ""));
+}
+
+/**
+ * What the assist reads cannot list (contracts ASSIST_READS: people, pay runs, tax rates, notices, the audit log,
+ * memory, and one record by its id). Asked about any of these, the cursor has nothing to read the answer from, so the
+ * full agent takes it: its lists hold time-off requests, approvals and expenses, and code routes in each area's own
+ * read (apps/api chat-allowlist.ts, from the words or the page). Audit 2026-10-28: "Who is out today?", "Which laptops
+ * are still unassigned?" and "What's overdue on the compliance calendar?" stayed with a model that could read none.
+ */
+const BEYOND = new RegExp(`\\b(?:${[
+  // time off and who is out
+  "time off", "time-off", "pto", "vacations?", "sick", "on leave", "leave requests?", "holidays?", "ooo", "out of (?:the )?office", "balances?", "accru\\w*",
+  "(?:who'?s|who is|who are|anyone|anybody) (?:out|off|away)", "(?:is|are) \\w+(?:'s)? (?:out|off|away)",
+  // approvals and the Inbox ("approval" alone may be a pay run's own deadline)
+  "approvals", "(?:needs?|awaiting|waiting (?:for|on)|pending) (?:my |your )?approval", "inbox", "proposals?", "cards?", "my queue",
+  // expenses
+  "expenses?", "claims?", "receipts?", "reimburse\\w*", "mileage",
+  // benefits
+  "benefits?", "open enrollment", "enroll\\w*", "elect(?:ed|ion|ions|ing)?", "waiv(?:e|ed|er|ers|ing)", "medical", "dental", "vision", "carriers?", "premiums?",
+  // IT ("IT" itself only in capitals, below)
+  "laptops?", "devices?", "hardware", "macbooks?", "provision\\w*", "deprovision\\w*", "sso", "github", "google workspace", "(?:it|system|google|github|slack|chat|email) accounts?",
+  // contractors, hiring and integrations
+  "contractors?", "pay-?outs?", "hiring", "offers?", "candidates?", "recruit\\w*", "applicants?", "open roles?",
+  "integrations?", "sync\\w*", "workday", "greenhouse", "checkr", "hireright", "docusign", "conflicts?",
+  // reports, routines and permissions
+  "charts?", "graphs?", "plot", "trends?", "turnover", "break-?downs?", "routines?", "automations?", "permissions?", "who can",
+  // the compliance calendar, filings, registrations, training and hand-offs
+  "compliance", "overdue", "filings?", "filed", "registrations?", "registered", "trainings?", "harassment", "courses?", "hand-?offs?", "escalat\\w*",
+].join("|")})\\b`);
+const BEYOND_CASED = /\bIT\b/;
+/** Offboarding: one person's case steps are in people.get, so only a question that names no one (the list) is beyond. */
+const OFFBOARDING = /\b(?:offboard\w*|terminat\w*|last days?|leaving|cobra)\b/;
+/** Pages the assist reads cannot list (contracts ASSIST_READS): there an ordinary data question is the full agent's. */
+const NO_READ_PAGES: readonly string[] = ["/app/inbox", "/app/time-off", "/app/expenses", "/app/benefits", "/app/it", "/app/contractors", "/app/hiring", "/app/integrations", "/app/reports", "/app/routines", "/app/offboarding", "/app/settings", "/app/settings/permissions"];
+/** Compliance tabs other than rates and notices (the registrations tab is its default) list what the assist cannot read. */
+const COMPLIANCE_READ_TABS: readonly string[] = ["rates", "notices"];
+/** What the assist reads do hold: a person's details, a pay run, a tax rate, a notice, the audit log. */
+const ASSIST_AREA = /\b(?:salary|salaries|pay rates?|title|job title|manager|department|start date|address|bank|w-?4|pay ?runs?|payroll|payday|tax rates?|rates?|sui|suta|futa|notices?|audit)\b/;
+/** A question or a report asked for, not a remark ("thanks", "ok"). */
+const ASKS = /^(?:(?:please|can you|could you|would you|will you)\s+)*(?:who|whose|what|which|when|why|how|is|are|was|were|has|have|had|did|does|do|should|will|any|anything|list|tell me|show me|give me|summari[sz]e|explain|check|find|count)\b/;
+/** A decision asked for ("Approve Ruth's time off", "Approve everything in my Inbox"): the person's own, answered at the pointer. */
+const DECIDES = /^(?:(?:please|can you|could you|would you|will you|go ahead and)\s+)*(?:approve|deny|reject|decline|sign off)\b/;
+/** About the page itself (what it is for, what a word on it means): answered from the screen map, no data needed. */
+const ABOUT_PAGE = /^(?:(?:please|can you|could you)\s+)*(?:(?:what(?:'s| is)|explain) (?:this|the) (?:page|screen|tab|view)\b|what (?:does|can) (?:this|the) (?:page|screen|tab|view) (?:do|show|mean)\b|what (?:does|do) [^.?!]{1,60} mean\b)/;
+/** "this" or "here" means what is under the pointer (the assist prompt rule 3). */
+const DEICTIC = /\b(?:this|these|here)\b/;
+
+/** The record under the pointer (or selected), when records.get has a read for its kind; a paycheck reads as its run. */
+function pointerRecord(input: AssistInput): string | null {
+  const raw = input.cursor.under?.entity ?? input.cursor.selection?.entity ?? null;
+  const id = raw?.split(":")[0] ?? null;
+  return id && ENTITY_RE.test(id) && recordReadOf(id) ? id : null;
+}
+
+/**
+ * A question that needs data the assist reads cannot list: it names such an area, or it is asked on a page whose data
+ * they cannot list and names nothing they hold. The cursor keeps a decision (the person's own), a request to be shown
+ * (it moves the page), a question about the page itself, and "this" or "here" about a record under the pointer that
+ * records.get reads.
+ */
+export function readsBeyondAssist(question: string, input: AssistInput, show: ShowTier = "none"): boolean {
+  const t = norm(question);
+  if (!t || DECIDES.test(t) || show === "show" || show === "walk" || ABOUT_PAGE.test(t)) return false;
+  if (DEICTIC.test(t) && pointerRecord(input)) return false;
+  if (BEYOND.test(t) || BEYOND_CASED.test(question) || (OFFBOARDING.test(t) && namesIn(question.trim()).length === 0)) return true;
+  const { path, query } = splitRoute(input.screen.route);
+  const page = routePattern(path) ?? path;
+  const tab = new URLSearchParams(query ?? "").get("tab") ?? input.screen.tab ?? "";
+  const noRead = NO_READ_PAGES.includes(page) || (page === "/app/compliance" && !COMPLIANCE_READ_TABS.includes(tab));
+  return noRead && (ASKS.test(t) || question.trim().endsWith("?")) && !ASSIST_AREA.test(t);
 }
 /** "Lena Brooks (wrk_0026)": the person picked one of an earlier question's options (contracts choiceText). */
 const CHOICE = CHOICE_TEXT_RE;
@@ -207,7 +282,9 @@ export function resolveAssist(question: string, input: AssistInput, opts: { host
   }
   if (!where) {
     if (readsAsChange(question)) return { via: "handoff", id: "change", calls: [{ name: "ui__handoff", args: { reason: "change", task: question.trim().slice(0, 600) } }] };
-    return readsAsOverview(question) ? { via: "handoff", id: "overview", calls: [{ name: "ui__handoff", args: { reason: "analysis", task: question.trim().slice(0, 600) } }] } : null;
+    const analysis = (id: string): AssistResolution => ({ via: "handoff", id, calls: [{ name: "ui__handoff", args: { reason: "analysis", task: question.trim().slice(0, 600) } }] });
+    if (readsAsOverview(question, input.screen.route)) return analysis("overview");
+    return readsBeyondAssist(question, input, show) ? analysis("beyond") : null;
   }
   const names = namesIn(question.trim());
 

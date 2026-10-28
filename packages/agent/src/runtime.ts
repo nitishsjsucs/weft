@@ -68,9 +68,10 @@ export interface ChatContextSource {
   /**
    * The cursor assistant's handoff: opens a chat run for the person an assist run acted for (the chat tools code picks
    * for the question, the same caps; tainted when `taintedBy` is set), starts it with `start`, and returns its id.
-   * apps/api provides it; absent, an assist run cannot hand off and ends with its own answer.
+   * apps/api provides it; absent, an assist run cannot hand off and ends with its own answer. `route`: the page the
+   * question was asked on (as the registry cleaned it), whose domain read the chat tools take when the words name none.
    */
-  handoff?(input: { companyId: string; fromRunId: string; question: string; threadId: string | null; taintedBy: string | null; reason?: string; /** Code (the resolver's stand-in or the loop's own rule) chose this handoff, not the model. */ forced?: boolean }, start: (handle: RunHandle, allowlist: readonly string[] | null, task?: { canPropose: boolean } | null) => Promise<void>): Promise<string | null>;
+  handoff?(input: { companyId: string; fromRunId: string; question: string; threadId: string | null; taintedBy: string | null; reason?: string; /** Code (the resolver's stand-in or the loop's own rule) chose this handoff, not the model. */ forced?: boolean; route?: string | null }, start: (handle: RunHandle, allowlist: readonly string[] | null, task?: { canPropose: boolean } | null) => Promise<void>): Promise<string | null>;
 }
 
 /** What a task-mode chat run starts with (contracts ext/present.ts): whether code gave it the act list, and the run it continues. */
@@ -464,7 +465,7 @@ export function createAgentRuntime(opts: CreateAgentRuntimeOptions & { scriptSou
     const stopped = () => cancelled.has(run.id);
     if (stopped()) return null;
     let started = null as string | null;
-    const to = await opts.contextSource.handoff({ companyId, fromRunId: run.id, question: text, threadId: run.threadId, taintedBy: state.tainted ? (state.taintedBy ?? "run") : null, reason: h.reason, forced: h.forced }, async (chatHandle, allowlist, task) => {
+    const to = await opts.contextSource.handoff({ companyId, fromRunId: run.id, question: text, threadId: run.threadId, taintedBy: state.tainted ? (state.taintedBy ?? "run") : null, reason: h.reason, forced: h.forced, route: setup?.brief?.route ?? null }, async (chatHandle, allowlist, task) => {
       if (stopped()) return;
       started = chatHandle.runId;
       await runtime.startChat(chatHandle, {

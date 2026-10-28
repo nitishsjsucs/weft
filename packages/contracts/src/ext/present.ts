@@ -180,6 +180,11 @@ export const SCENES: Readonly<Record<string, SceneSpec>> = Object.freeze({
   "time_off.get_balance": stay, "time_off.team_calendar": stay, "benefits.list_findings": stay, "integrations.list_sync_items": stay,
   "integrations.status": stay, "contractors.list_payouts": stay, "agent.read_artifact": stay, "actions.get_run": stay, "comms.post_update": stay,
   "tasks.brief": stay,
+  // the reads routed by domain or page (wave3.ts CHAT_DOMAIN_ROUTES)
+  "offboarding.list_cases": stay, "payroll.get_paycheck": stay, "time_off.list_policies": stay, "benefits.list_open_enrollment": stay,
+  "benefits.list_windows": stay, "training.list_assignments": stay, "it.list_devices": stay, "it.list_accounts": stay, "offers.list": stay,
+  "handoffs.list": stay, "routines.list": stay, "routines.gallery": stay, "settings.permission_matrix": stay, "compliance.calendar": stay,
+  "tax.list_filings": stay, "reports.breakdown": stay,
   "ui.point": stay, "ui.navigate": stay, "ui.show": stay, "ui.say": stay, "ui.handoff": stay, "ui.steps": stay,
   // proposal tools: their outcome plays (proposed or refused); a done write would stay
   "payroll.propose_off_cycle": stay, "expenses.decide": stay, "time_off.decide": stay,
@@ -227,6 +232,22 @@ export const CAPTIONS: Readonly<Record<string, { text: string; plain: string }>>
   "agent.read_artifact": { text: "Paging through a saved result", plain: "Paging through a saved result" },
   "actions.get_run": { text: "Reading what an agent run did", plain: "Reading what an agent run did" },
   "tasks.brief": { text: "Picking up: {approved} approved, {denied} denied", plain: "Picking up the task" },
+  "offboarding.list_cases": { text: "Listing offboarding cases", plain: "Listing offboarding cases" },
+  "payroll.get_paycheck": { text: "Reading a paycheck's lines", plain: "Reading a paycheck's lines" },
+  "time_off.list_policies": { text: "Reading the time-off policies", plain: "Reading the time-off policies" },
+  "benefits.list_open_enrollment": { text: "Reading open enrollment", plain: "Reading open enrollment" },
+  "benefits.list_windows": { text: "Reading the enrollment windows", plain: "Reading the enrollment windows" },
+  "training.list_assignments": { text: "Reading the training assignments", plain: "Reading the training assignments" },
+  "it.list_devices": { text: "Reading the company devices", plain: "Reading the company devices" },
+  "it.list_accounts": { text: "Reading the IT accounts", plain: "Reading the IT accounts" },
+  "offers.list": { text: "Listing offers", plain: "Listing offers" },
+  "handoffs.list": { text: "Reading the hand-off cases", plain: "Reading the hand-off cases" },
+  "routines.list": { text: "Listing the routines", plain: "Listing the routines" },
+  "routines.gallery": { text: "Reading the routine gallery", plain: "Reading the routine gallery" },
+  "settings.permission_matrix": { text: "Reading the permissions", plain: "Reading the permissions" },
+  "compliance.calendar": { text: "Reading the compliance calendar", plain: "Reading the compliance calendar" },
+  "tax.list_filings": { text: "Reading the tax filings", plain: "Reading the tax filings" },
+  "reports.breakdown": { text: "Running a report breakdown", plain: "Running a report breakdown" },
 });
 
 /**

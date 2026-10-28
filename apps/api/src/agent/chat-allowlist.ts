@@ -14,9 +14,12 @@
 // and a domain with a second read (integrations: the status read) takes the tax registrations slot too, unless the
 // request names tax words or the list has no such slot (act mode). The choice is made here once, before the run opens,
 // so it is frozen in the run's allowlist. Only a registered read is ever routed in, and the list never grows.
+// Data lanes (2026-10-28): every screen's own reads have a route (wave3.ts CHAT_DOMAIN_ROUTES), and a narrated task or
+// the cursor's hand-off whose words name no domain takes the domain of the page it was asked on (pageDomain).
 import { eq } from "drizzle-orm";
 import { CHAT_ACT_TOOLS, CHAT_DOMAIN_ROUTES, CHAT_ROUTE_SLOT, CHAT_ROUTE_SPARE, CHAT_TASK_ACT_TOOLS, CHAT_TASK_READ_TOOLS, CHAT_TOOLS_W3, W3_SETTINGS, type ChatDomainRoute, type HumanSession } from "@weft/contracts";
 import { settings, type Db } from "@weft/db";
+import { routePattern, splitRoute } from "../../../../packages/contracts/src/ext/assist";
 
 export type ChatMode = "read" | "act";
 export interface ChatToolChoice {
@@ -31,7 +34,23 @@ const ROUTE_WORDS: Record<ChatDomainRoute, RegExp> = {
   integrations_sync: /\b(workday|greenhouse|checkr|hireright|docusign|integrations?|sync\w*|hris|ats)\b/i,
   team_calendar: /\b(who'?s|who is|who are|anyone|anybody)\s+(out|off|away|on leave|on vacation|on pto)\b|\b(team calendar|time-?off calendar|out of (the )?office|ooo|coverage)\b/i,
   contractor_payouts: /\b(contractors?|pay-?outs?|owe|owed|owing)\b/i,
+  offboarding: /\b(offboard\w*|terminat\w*|last days?|leaving|departing|resign\w*|quit|quitting|cobra|final (?:pay\w*|checks?|wages?))\b/i,
+  // A paycheck's lines: what was deducted or withheld, or why a check, net or gross moved.
+  paycheck_lines: /\b(paychecks?|pay ?stubs?|pay ?slips?|net pay|take-?home|deduct\w*|withheld|garnish\w*)\b|\b(net|gross|pay|check)\b[^.?!]{0,40}\b(chang\w*|drop\w*|smaller|lower|less|higher|bigger|larger|more|differ\w*|went (?:up|down)|go(?:es)? (?:up|down)|rose|fell|jump\w*)\b/i,
+  time_off_balance: /\b(balances?|accru\w*|carry-?over|holidays?)\b|\b(?:time-?off|pto|vacation|sick|leave) polic(?:y|ies)\b|\b(?:days?|hours?|pto|vacation|sick (?:days?|time|leave))\b[^.?!]{0,40}\b(?:left|remaining|available)\b/i,
+  open_enrollment: /\b(open enrollment|enroll\w*|elect(?:ed|ion|ions|ing|s)?|waiv(?:e|ed|er|ers|ing)|benefits?|medical|dental|vision|hsa|fsa|health plans?|plan year)\b/i,
+  training: /\b(trainings?|harassment|courses?|certifications?)\b/i,
+  // "IT" itself counts only in capitals (CASED_WORDS): "it" is everyday English.
+  it_assets: /\b(laptops?|devices?|hardware|macbooks?|monitors?|provision\w*|deprovision\w*|sso|okta|github|google workspace|(?:it|system|google|github|slack|chat|email|sso) accounts?)\b/i,
+  hiring: /\b(offers?|offer letters?|hiring|candidates?|recruit\w*|applicants?|open roles?|job (?:openings?|postings?))\b/i,
+  handoffs: /\b(hand-?offs?|handed (?:it )?off|escalat\w*|specialists?)\b/i,
+  routines: /\b(routines?|automations?|automat(?:ed|ically))\b/i,
+  permissions: /\b(permissions?|who can|access levels?|grants?)\b/i,
+  compliance_calendar: /\b(compliance|deadlines?|due dates?|overdue|filings?|filed|file by|(?<!direct )deposits?|quarterly|941|940|w-?2s?|w-?3|1099s?|de ?9c?|nys-?45|calendar)\b/i,
+  report_breakdowns: /\b(break-?downs?|by state|per state|state by state|contractors? (?:vs\.?|versus|against) employees?|employees? (?:vs\.?|versus|against) contractors?)\b/i,
 };
+/** Words that name a domain only as written: "What is pending in IT?" (never "is it done?"). */
+const CASED_WORDS: Partial<Record<ChatDomainRoute, RegExp>> = { it_assets: /\bIT\b/ };
 /** A request that names the tax domain keeps the tax registrations read: the spare slot is not taken. */
 const TAX_WORDS = /\b(tax|taxes|registrations?|registered|register|agency|agencies|withholding|unemployment|sui|ein)\b/i;
 
@@ -39,7 +58,54 @@ const TAX_WORDS = /\b(tax|taxes|registrations?|registered|register|agency|agenci
 export function routedDomain(text: string): (typeof CHAT_DOMAIN_ROUTES)[number] | null {
   const t = text.trim();
   if (!t) return null;
-  return CHAT_DOMAIN_ROUTES.find((r) => ROUTE_WORDS[r.domain].test(t)) ?? null;
+  return CHAT_DOMAIN_ROUTES.find((r) => ROUTE_WORDS[r.domain].test(t) || CASED_WORDS[r.domain]?.test(t) === true) ?? null;
+}
+
+/**
+ * The domain of the page a cursor question was asked on (its route as the registry cleaned it, with its tab), for the
+ * narrated task lane and the cursor's hand-off: a question asked at the pointer often leaves its area unsaid ("Which
+ * ones are still unassigned?" on IT). The person's words win over the page. A page whose data the default lists
+ * already read (Home, the Inbox, People, Payroll, Expenses) adds none. The first row that matches wins, so a tab row
+ * comes before its page's own.
+ */
+const PAGE_DOMAINS: readonly { page: string; tab?: string; domain: ChatDomainRoute }[] = [
+  { page: "/app/benefits", tab: "reconciliation", domain: "benefits_reconcile" },
+  { page: "/app/benefits", domain: "open_enrollment" },
+  { page: "/app/integrations", domain: "integrations_sync" },
+  { page: "/app/time-off", tab: "balances", domain: "time_off_balance" },
+  { page: "/app/time-off", tab: "policies", domain: "time_off_balance" },
+  { page: "/app/time-off", tab: "holidays", domain: "time_off_balance" },
+  { page: "/app/time-off", domain: "team_calendar" },
+  { page: "/app/contractors", domain: "contractor_payouts" },
+  { page: "/app/offboarding", domain: "offboarding" },
+  { page: "/app/offboarding/:id", domain: "offboarding" },
+  { page: "/app/payroll/:id", domain: "paycheck_lines" },
+  { page: "/app/people/:id", tab: "pay", domain: "paycheck_lines" },
+  { page: "/app/people/:id", tab: "time-off", domain: "time_off_balance" },
+  { page: "/app/people/:id", tab: "benefits", domain: "open_enrollment" },
+  { page: "/app/people/:id", tab: "it", domain: "it_assets" },
+  { page: "/app/people", tab: "offers", domain: "hiring" },
+  { page: "/app/hiring", domain: "hiring" },
+  { page: "/app/it", domain: "it_assets" },
+  { page: "/app/inbox", tab: "handoffs", domain: "handoffs" },
+  { page: "/app/compliance", tab: "calendar", domain: "compliance_calendar" },
+  { page: "/app/compliance", tab: "filings", domain: "compliance_calendar" },
+  { page: "/app/compliance", tab: "handoffs", domain: "handoffs" },
+  { page: "/app/compliance", tab: "training", domain: "training" },
+  { page: "/app/routines", domain: "routines" },
+  { page: "/app/routines/:id", domain: "routines" },
+  { page: "/app/settings", domain: "permissions" },
+  { page: "/app/settings/permissions", domain: "permissions" },
+  { page: "/app/reports", domain: "report_breakdowns" },
+];
+export function pageDomain(route: string | null | undefined): (typeof CHAT_DOMAIN_ROUTES)[number] | null {
+  if (!route) return null;
+  const { path, query } = splitRoute(route.trim());
+  const page = routePattern(path, { hosted: true });
+  if (!page) return null;
+  const tab = new URLSearchParams(query ?? "").get("tab");
+  const row = PAGE_DOMAINS.find((p) => p.page === page && (!p.tab || p.tab === tab));
+  return row ? CHAT_DOMAIN_ROUTES.find((r) => r.domain === row.domain) ?? null : null;
 }
 
 /** A registered read the main agent can use, by the full definition when the registry has it. */
@@ -54,9 +120,10 @@ function routableRead(registry: RegistryLike, tool: string): boolean {
  * Swaps the routed domain's reads into their slots. Fails closed per read: no registry, an unregistered name, a name
  * the main agent cannot use, anything that is not a read, a name already listed or a slot the list lacks leaves that
  * slot unchanged. The spare slot is never taken when the request names tax words. The list never grows.
+ * `page`: the route a cursor question was asked on; its domain (pageDomain) counts only when the words name none.
  */
-export function routeInto(registry: RegistryLike | undefined, names: readonly string[], text: string): { names: string[]; routed: ChatToolChoice["routed"] } {
-  const r = routedDomain(text);
+export function routeInto(registry: RegistryLike | undefined, names: readonly string[], text: string, page?: string | null): { names: string[]; routed: ChatToolChoice["routed"] } {
+  const r = routedDomain(text) ?? pageDomain(page);
   if (!r || !registry) return { names: [...names], routed: null };
   const out = [...names];
   const tools: string[] = [];
@@ -208,13 +275,13 @@ export function registered(registry: RegistryLike | undefined, names: readonly s
  * shows, and says the change is left to the person. Domain routing, the proposal-only rule and the strict-schema rule
  * are chat's. Grants are unchanged (the executor's agent and person intersection, reads under the person's scope).
  */
-export async function chooseTaskTools(deps: { db: Db; registry?: RegistryLike; liveProvider?: boolean; route?: boolean }, session: Pick<HumanSession, "keyScope" | "via">, text: string, opts: { change?: boolean } = {}): Promise<ChatToolChoice> {
+export async function chooseTaskTools(deps: { db: Db; registry?: RegistryLike; liveProvider?: boolean; route?: boolean }, session: Pick<HumanSession, "keyScope" | "via">, text: string, opts: { change?: boolean; page?: string | null } = {}): Promise<ChatToolChoice> {
   const intent = readsActionIntent(text) || opts.change === true || readsTaskIntent(text);
   const ui = session.via === "ui" && session.keyScope === null;
   const canPropose = intent && ui ? await chatCanPropose(deps.db) : false;
   const mode: ChatMode = intent && canPropose && ui ? "act" : "read";
   const listed = registered(deps.registry, mode === "act" ? CHAT_TASK_ACT_TOOLS : CHAT_TASK_READ_TOOLS);
-  const { names, routed } = listed && deps.route !== false ? routeInto(deps.registry, listed, text) : { names: listed, routed: null };
+  const { names, routed } = listed && deps.route !== false ? routeInto(deps.registry, listed, text, opts.page) : { names: listed, routed: null };
   const loose = names && mode === "act" ? notProposalOnly(deps.registry, names, CHAT_TASK_READ_TOOLS) : [];
   const dropped = [...loose, ...(names && deps.liveProvider ? strictUnsafe(deps.registry, names.filter((n) => !loose.includes(n))) : [])];
   const kept = routed ? routed.tools.filter((n) => !dropped.includes(n)) : [];
