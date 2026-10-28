@@ -423,7 +423,7 @@ export function AgentPanel({ id, className, overlay = false, phone = false }: { 
             </>
           )}
           start={micMode !== "none" ? (
-            <InputGroupButton data-testid={CONVERSATION_TID.mic} data-mode={micMode} aria-label={C.panelMic} aria-pressed={voice === "listening"} title={micTitle} size="icon-sm"
+            <InputGroupButton data-testid={CONVERSATION_TID.mic} data-tour="agent-mic" data-mode={micMode} aria-label={C.panelMic} aria-pressed={voice === "listening"} title={micTitle} size="icon-sm"
               onClick={() => (listening.current ? sendHeard() : startListening())}
               className={cn("rounded-full text-gray-11", voice === "listening" && "bg-red-3 text-red-11 hover:bg-red-3")}>
               {voice === "listening" ? <Square className="size-3" /> : <Mic className="size-3.5" />}

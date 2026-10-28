@@ -16,7 +16,7 @@ export default function SettingsPage() {
       <PageHeader title="Settings" subtitle="Company settings for the agent, and where the rest of the configuration lives." />
       <AgentSettingsCard />
       {HOSTED ? (
-        <div className="mt-6 flex flex-wrap items-center gap-3 rounded-lg border border-[var(--app-border)] p-4" data-testid="settings-mcp">
+        <div className="mt-6 flex flex-wrap items-center gap-3 rounded-lg border border-[var(--app-border)] p-4" data-testid="settings-mcp" data-tour="settings-mcp">
           <div className="min-w-0 flex-1"><div className="text-2 font-medium">MCP</div><div className="mt-1 text-1 text-gray-10">Use Weft's tools on your company from an MCP client, over Streamable HTTP.</div></div>
           <McpConnectButton />
         </div>

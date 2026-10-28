@@ -78,7 +78,7 @@ export function ApprovalCard({ card, status, taintedBy = null, known = true, com
   // The frame is shadcn's outline Item (small): the chips in its header, the headline as its title with who it is for
   // beneath, the changes table and outcome across its width, and the buttons in its actions.
   return (
-    <Item ref={box} tabIndex={-1} variant="outline" size="sm" data-testid={W3_CHAT_TID.card(card.proposalId)} data-status={live} className={cn("gap-2 rounded-xl border-gray-a4", compact && "px-2.5 py-2")}>
+    <Item ref={box} tabIndex={-1} variant="outline" size="sm" data-testid={W3_CHAT_TID.card(card.proposalId)} data-tour="agent-proposal" data-proposal-id={card.proposalId} data-status={live} className={cn("gap-2 rounded-xl border-gray-a4", compact && "px-2.5 py-2")}>
       <ItemHeader className="flex-wrap justify-start gap-1.5">
         <span data-tour="proposal-risk" className="inline-flex"><RiskLevelChip risk={card.risk} kind={row?.kind} /></span>
         {/* A return or a decline moves nothing: no "Moves money" chip for $0. */}

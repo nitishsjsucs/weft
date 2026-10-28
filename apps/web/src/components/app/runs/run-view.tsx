@@ -68,6 +68,16 @@ function StepDetail({ s }: { s: RunStepRow }) {
   );
 }
 
+/**
+ * The check that held the answer's words against what the run read (the agent loop's verify row on an answer's words:
+ * presentation "grounded"). The guided tour rings it.
+ */
+const CHECKED_ANSWER = "Answer checked against what it read";
+function checkedAnswer(s: RunStepRow): boolean {
+  const r = s.result as { presentation?: unknown } | null;
+  return s.kind === "verify" && !!r && typeof r === "object" && r.presentation === "grounded";
+}
+
 /** Run view (SPEC 11.3): stages, tool calls, outcomes, tokens, cache-hit ratio, USD and model time, checklist, proposals. */
 export function RunView({ id }: { id: string }) {
   const [w, setW] = useState<RunWatch>({ run: null, steps: [], trace: null, mode: "idle" });
@@ -138,16 +148,16 @@ export function RunView({ id }: { id: string }) {
       ) : null}
       <section className="mb-6">
         <h2 className="mb-2 text-2 font-medium">Steps</h2>
-        <div data-testid="run-steps-card" className="@container min-w-0 overflow-hidden rounded-xl border border-[var(--app-border)] bg-card shadow-xs">
+        <div data-testid="run-steps-card" data-tour="run-steps" className="@container min-w-0 overflow-hidden rounded-xl border border-[var(--app-border)] bg-card shadow-xs">
           <Table className="text-[13px]">
             <THead><TR><TH>#</TH><TH className={STEP_WIDE}>Stage</TH><TH className="w-full">Step</TH><TH>Outcome</TH><TH numeric className={cn("whitespace-nowrap", STEP_WIDE)}>Tokens in / cached / out</TH><TH numeric className={STEP_OPTIONAL}>Cache hit</TH><TH numeric className={STEP_WIDE}>USD</TH><TH numeric className={STEP_OPTIONAL}>Model time</TH></TR></THead>
             <TBody>
               {w.steps.map((s) => (
-                <TR key={s.n} id={resultIdOf(s) ?? undefined} data-testid={TID.runStep} data-stage={s.stage} data-kind={s.kind}>
+                <TR key={s.n} id={resultIdOf(s) ?? undefined} data-testid={TID.runStep} data-stage={s.stage} data-kind={s.kind} data-tour={checkedAnswer(s) ? "run-check" : undefined}>
                   <TD className="h-10 tabular text-gray-10">{s.n}</TD>
                   <TD className={cn("h-10", STEP_WIDE)}><code className="font-mono text-0">{s.stage}</code></TD>
                   <TD className="h-10 py-1.5">
-                    <div className="min-w-0 break-words">{s.toolName ? stepSummary(s) : STEP_KIND[s.kind] ?? stepSummary(s)}</div>
+                    <div className="min-w-0 break-words">{s.toolName ? stepSummary(s) : checkedAnswer(s) ? CHECKED_ANSWER : STEP_KIND[s.kind] ?? stepSummary(s)}</div>
                     <StepDetail s={s} />
                   </TD>
                   <TD className="h-10"><OutcomeBadge o={s.outcome} statusOf={(pid) => w.trace?.proposals.find((p) => p.id === pid)?.status} /></TD>

@@ -17,7 +17,7 @@ export function AgentSettingsCard() {
   const q = useGet("/v1/settings/agent") as { data: AgentSettings | undefined; error: Error | null };
   const save = useMutation((patch: Partial<AgentSettings>) => client.put("/v1/settings/agent", { body: patch }));
   return (
-    <Card className="p-0" data-testid={W3_ROUTINES_TID.settingsAgent}>
+    <Card className="p-0" data-testid={W3_ROUTINES_TID.settingsAgent} data-tour="settings-agent">
       <div className="border-b border-[var(--app-border)] px-4 py-3">
         <h2 className="text-3 font-medium">Agent</h2>
         <p className="text-[13px] text-gray-11">How far the agent may go on its own. Both start off.</p>

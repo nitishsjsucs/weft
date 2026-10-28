@@ -266,7 +266,7 @@ function ConversationList({ conversations, background, routineName, selectedKey,
   const empty = sections.needsYou.length === 0 && sections.groups.length === 0;
   const busy = mine ? loading.threads : loading.background;
   return (
-    <div data-testid={T.list} className="flex h-full min-h-0 w-full flex-col">
+    <div data-testid={T.list} data-tour="agent-list" className="flex h-full min-h-0 w-full flex-col">
       <div className="flex flex-col gap-2 px-3 pt-3 pb-2">
         <Button data-testid={T.newChat} variant="secondary" className="w-full justify-start" onClick={onNewChat} aria-keyshortcuts="Meta+Shift+O Control+Shift+O">
           <SquarePen strokeWidth={1.5} /> <span className="flex-1 text-left">{C.newConversation}</span> <Kbd aria-hidden className="max-tablet:hidden">{newChatKey}</Kbd>
@@ -284,7 +284,7 @@ function ConversationList({ conversations, background, routineName, selectedKey,
           <Tabs value={tab} onValueChange={(v) => setTabParam(v === "threads" ? null : v)}>
             <TabsList aria-label="Show" className="w-full gap-0 rounded-lg border-0 bg-gray-a3 p-0.5 max-tablet:flex-nowrap">
               {(["threads", "background"] as const).map((v) => (
-                <TabsTrigger key={v} value={v} data-testid={v === "threads" ? T.threadsTab : T.backgroundTab}
+                <TabsTrigger key={v} value={v} data-testid={v === "threads" ? T.threadsTab : T.backgroundTab} data-tour={v === "background" ? "agent-background-tab" : undefined}
                   className="mb-0 h-7 flex-1 justify-center rounded-md border-0 px-2 text-[13px] data-[state=active]:bg-card data-[state=active]:shadow-[var(--shadow-border)]">
                   {v === "threads" ? C.conversations : C.background}
                 </TabsTrigger>
@@ -295,7 +295,7 @@ function ConversationList({ conversations, background, routineName, selectedKey,
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
         {sections.needsYou.length ? (
-          <section data-testid={L.needsYou} aria-label={C.needsYou} data-folded={isFolded(NEEDS_YOU) ? "" : undefined}>
+          <section data-testid={L.needsYou} data-tour="agent-needs-you" aria-label={C.needsYou} data-folded={isFolded(NEEDS_YOU) ? "" : undefined}>
             <GroupLabel count={sections.needsYou.length} testId={L.needsYouCount} folded={isFolded(NEEDS_YOU)} onToggle={() => toggleFold(NEEDS_YOU)} controls="agent-list-needs-you">{C.needsYou}</GroupLabel>
             <ul id="agent-list-needs-you" hidden={isFolded(NEEDS_YOU)} className="flex flex-col gap-0.5">{sections.needsYou.map((x) => row(x, true))}</ul>
           </section>
