@@ -100,7 +100,7 @@ type GetInput = z.infer<typeof GetInput>;
 const getCmd = readCommand({
   name: "expenses.get", domain: "payroll",
   summary: "Get one expense with its policy checks, allowed decisions and the engine's suggestion.",
-  description: "Get one expense: claim fields, receipt presence, policy checks, the decisions the approver may make, the engine's suggested decision with its note, and where it is paid. Concise leaves out employee-entered text; detailed adds merchant, purpose, attendees and the receipt extraction (untrusted). Example: {\"expense_id\": \"exp_0101\"}.",
+  description: "Get one expense: claim fields, receipt presence, policy checks, the decisions the approver may make, the engine's suggested decision with its note, and where it is paid. Concise leaves out employee-entered text; detailed adds merchant, purpose, attendees and the receipt extraction (untrusted). Only admins read others' claims. Example: {\"expense_id\": \"exp_0101\"}.",
   input: GetInput, untrustedFields: UNTRUSTED_ONE,
   async run(i: GetInput, ctx, deps) {
     const r = await getExpenseRow(deps.tx, ctx.companyId, i.expense_id);
