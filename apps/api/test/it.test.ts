@@ -34,6 +34,22 @@ describe("IT (SPEC 5.6)", () => {
     expect(acc.data.by_system).toMatchObject({ google_ws: 48, chat: 48 });
     expect(JSON.stringify(acc.data).length).toBeLessThan(8000);
   });
+  it("a cut list says so and keeps what is not done first: a device not yet assigned is never past row 40", async () => {
+    const deps = directDeps(weft.db, weft.clock, createSimulators({ db: weft.db, clock: weft.clock }));
+    const [last] = await weft.db.all<{ id: string; status: string }>(sql`SELECT id, status FROM devices ORDER BY id DESC LIMIT 1`);
+    await weft.db.run(sql`UPDATE devices SET status = 'shipped' WHERE id = ${last!.id}`);
+    try {
+      const out = await runDirect("it.list_devices", {}, directCtx(weft.clock), deps);
+      const d = out.data as { total: number; count: number; truncated: boolean; truncated_note: string; by_status: Record<string, number>; devices: { id: string; status: string; worker: string }[] };
+      expect(d.total).toBeGreaterThan(40);
+      expect(d).toMatchObject({ count: 40, truncated: true });
+      expect(d.truncated_note).toBe(`Listed 40 of ${d.total} devices, the ones not yet assigned first; filter by worker_id or status for the rest`);
+      expect(d.devices[0]).toMatchObject({ id: last!.id, status: "shipped", worker: expect.stringMatching(/ \(wrk_\d{4}\)$/) });
+      expect(d.by_status.shipped).toBe(1);
+      const shipped = await runDirect("it.list_devices", { status: "shipped" }, directCtx(weft.clock), deps);
+      expect((shipped.data as { devices: { id: string }[]; truncated: boolean })).toMatchObject({ devices: [{ id: last!.id }], truncated: false });
+    } finally { await weft.db.run(sql`UPDATE devices SET status = ${last!.status} WHERE id = ${last!.id}`); }
+  });
 });
 
 describe("it and comms writes", () => {
