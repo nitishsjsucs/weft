@@ -29,9 +29,9 @@ describe("GET /v1/tax/accounts and /v1/tax/rates", () => {
 });
 
 describe("tax read commands", () => {
-  it("tax.list_registrations reports CO incomplete", async () => {
+  it("tax.list_registrations reports each state's least advanced status: CO not registered", async () => {
     const out = await runDirect("tax.list_registrations", {}, directCtx(weft.clock), deps());
-    expect(out.data.by_state).toEqual({ US: "active", CA: "active", NY: "active", TX: "active", CO: "incomplete" });
+    expect(out.data.by_state).toEqual({ US: "active", CA: "active", NY: "active", TX: "active", CO: "not_registered" });
     expect(nonEmptyUntrusted(findCommand("tax.list_registrations"), out.data)).toEqual([]);
   });
   it("tax.get_rates shows rate displays; detailed adds the FUTA facts with the CA credit reduction labeled", async () => {

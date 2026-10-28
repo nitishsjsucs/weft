@@ -50,7 +50,7 @@ describe("GP3 new hire in a new state (asserts tainted === false)", () => {
     const checklist = done<{ tasks: { kind: string; status: string }[] }>(track("onboarding.get_checklist", await agent.exec("onboarding.get_checklist", { worker_id: noor })));
     expect(checklist.tasks.filter((t) => t.status === "pending").map((t) => t.kind)).toEqual(["i9_sim", "benefits_selection", "it_accounts", "device", "state_registration"]);
     const regs = done<{ by_state: Record<string, string> }>(track("tax.list_registrations", await agent.exec("tax.list_registrations", { jurisdiction: "CO" })));
-    expect(regs.by_state).toEqual({ CO: "incomplete" });
+    expect(regs.by_state).toEqual({ CO: "not_registered" });
 
     for (const system of ["chat", "google_ws", "github"]) track("it.create_account", await agent.exec("it.create_account", { worker_id: noor, system }));
     track("comms.send_message", await agent.exec("comms.send_message", { channel: "#new-hires", text: "Please welcome our new Senior Firmware Engineer joining the Hardware team in Colorado. Say hello here!" }));
