@@ -154,12 +154,12 @@ Where the answer goes (agent mode, Nitish's decisions of 2026-10-26):
   action row with **Copy** (the whole answer) and **Read aloud** (its spoken line; a Stop square while it speaks);
   and a follow-up field ("Ask a follow-up...") that
   continues the same conversation. Every answer opens with a short grounded summary whose dates come from the
-  records, not the request: the prompt asks for one (prompt revision am.r3, assist as.r8), and code takes the card's
+  records, not the request: the prompt asks for one (prompt revision am.r5, assist as.r8), and code takes the card's
   summary from the grounded answer itself (its opening sentences, or a list's items) and adds what
   waits for a decision from the stored approval cards, so its figures are ones the grounding check saw (the trace's
   `brief`, `packages/contracts/src/ext/agent-mode.ts`). The card shows as many whole sentences of it as fit in three
   lines at its own width, always keeping the line about what waits for approval (`fitDialogue`), so a sentence is
-  never cut mid-way. Spoken answers read this summary, never the full answer. Approval cards and Open run are the
+  never cut mid-way. Spoken answers say the run's spoken summary (below), never the full answer. Approval cards and Open run are the
   panel's. An answer that asks which of a few candidates you mean keeps its own words and adds a line under them
   that names the candidates ("Which one did you mean: Avery Chen or Jordan Lee? Type or say it."): you type or say
   the name. A yes or no follow-up question gets no such line. **Speak answers** and, while it is on, **Keep listening after a spoken answer**
@@ -204,7 +204,13 @@ Where the answer goes (agent mode, Nitish's decisions of 2026-10-26):
   error state. The line opens to the run's tool steps (never the assistant's own ui calls), one row for each thing it
   showed ("Opened People"), and Open full run. Then the answer, unframed and full width, fading in, with each cited
   result as a gray chip named for the thing its line is about ("Ruth Okoro's time off", "CA EDD response", "Oct 16 to
-  31 payroll"; a line about a whole list says what the list is, "8 approvals"). Pressed, a chip opens that thing's own
+  31 payroll"; a line about a whole list says what the list is, "8 approvals"), one chip a line at most. When the
+  agent writes several items as bullets, each starting with a bold label naming the item, that label is the link to
+  the bullet's source instead (Nitish, 2026-10-27): it reads as the bold text it is, with a quiet underline on hover
+  and a focus ring from the keyboard, goes where the chip would with the same hover card, and the bullet shows no
+  chip; a label whose item has no page to open stays plain bold. Prose and list items read at a line height of 1.5
+  with 0.75em between paragraphs and between items, in a column near 68 characters, and a group label (a bold line
+  that heads a list) has a little more room above it. Pressed, a chip or a label opens that thing's own
   page in the same tab, the panel staying open on the conversation and Back returning, with the thing outlined in the
   agent red-orange ring (no arrow, no label) until you click or scroll; a list's page opens with nothing outlined, a
   report opens on the Reports page and a memory note on the Memory page at that note. A source with no page to open (a
@@ -225,6 +231,31 @@ Where the answer goes (agent mode, Nitish's decisions of 2026-10-26):
   paychecks flagged"); any other id reads as its record's name from the run's results ("the CA EDD benefit charge
   notice", "Ruth Okoro's time-off request"), or a generic word ("the proposal") when no result names it. A run of
   short lines that each give one item, after a line that introduces them, reads as a list, labelled or not.
+- **The answer comes first, then the details** (Nitish, 2026-10-27; prompt revision am.r5). The first sentence
+  answers the question: for "explain the approvals waiting for me", how many and the earliest deadline. The agent
+  never corrects or comments on a figure you did not say, and covers everything it counts, or says "plus 3 more".
+  Several parallel items are bullets, one each, by deadline (most urgent first when there is none), each starting
+  with a short bold label (a person, a pay run, a request, a notice) and then the two or three facts you need to
+  decide; a citation ends the bullet it supports. Amounts are quoted as their display strings, people are named as
+  the tools show them, never by a row id or a pay rate id, and code checks every number in the answer against the
+  run's results. The label links to the bullet's source, which code finds from the label and the whole bullet, so a
+  bullet of two sentences whose citation sits on the second still opens the record its label names. The approvals
+  count the agent starts from is yours: the approvals waiting for you, as your own Inbox's Pending tab shows them,
+  never a company count that also took in suggestions.
+- **Every answer has a spoken summary** (Nitish, 2026-10-27). The same model call that writes the answer ends it with
+  a few sentences written to be heard (two to four sentences, at most 60 words: the count and the most urgent item,
+  the top two or three, then "plus N more", with dates, times and money in words). The server cuts it off before the
+  answer is stored or shown, so you never see it in the answer, and checks that every number, date and amount in it
+  is one the answer shows (number words read back as digits, money allowed its rounding, a day only as part of its
+  date, and "plus N more" exactly the answer's count less the items it names), and that it keeps to four sentences
+  and 60 words. The run ends at once either way, and the run trace returns the summary as `spoken` when it passed,
+  else null. Only when voice is about to say an answer with none does the app ask `POST
+  /v1/agent/runs/:id/spoken` (the person it acted for, from the app): one small model call writes it from the
+  finished answer, reserved against the run's cap and the day's (a failed or timed-out call settles at its input
+  estimate), call kind `spoken` on the AI Gateway; with the scripted provider, or when that fails too, code uses the
+  answer's first one or two sentences, cleaned for the ear (money rounded once to two significant figures, an
+  abbreviated month read as its date). The words are kept on the run, so a second ask and the trace read the same
+  ones; MCP, the evals and an answer nobody hears never pay for the call.
 - **A chart only when you ask for one.** A `reports.query` result draws its chart in the turn only when the question
   asks for a chart or graph, a trend, or a breakdown by month, state, department or over time ("Show payroll cost by
   month"); otherwise the report is an ordinary source of the answer, like any other read. A routine's run, which
@@ -301,8 +332,8 @@ expense and Hollis Grey's bonus ready for payday", "Sort out...", "Take care of.
 off-cycle bonus...") opens a task with the chat agent's own tools; an analysis ("Compare the last three pay runs") is
 handed to one too. At 1280 px and wider the cursor shows the status pill with the task's live line and Stop while the
 panel stays as you have it, and once the task is done or waits on your decision the pill flies into the panel, which
-opens on it (on the Agent page, its feed takes it); voice out says "Working on it in the panel." Below that
-width the card says "Working on “...”" and its Open in panel opens it. The task's row in the panel has a quiet caption line
+opens on it (on the Agent page, its feed takes it); voice out says nothing while it works, then its spoken summary
+or what waits for your decision. Below that width the card says "Working on “...”" and its Open in panel opens it. The task's row in the panel has a quiet caption line
 for each record it reads (People, the expense, the pay run), each with the agent's one-line reason when that line
 checks out against what it read, the round, Continue now and Stop task. Every change is a proposal whose card waits in
 the panel with Approve and Deny ("Waiting for your decision. Approve or Deny on each card."), and in the Inbox. Decide
@@ -355,25 +386,45 @@ Voice:
 - **Out.** Off by default; the Speak answers switch in the Viewing as menu turns it on, and the card's Read aloud says
   one answer when pressed (a Stop square while it speaks). Its progress line, and "Spoken answers are not available
   in this browser." where nothing can speak, show under the card's answer, or, for an answer the pill flew into the
-  panel with, on its turn there. A short answer is said whole. A long one says
-  one grounded lead sentence, the first sentence of the answer of 20 characters or more (cut at 140), then "The rest is
-  in the panel."; code picks the sentence and never rewrites it. Filed cards say their count ("I filed one change for
-  your approval. It is in the panel. Nothing changes until you approve."), a task says "Working on it in the panel.",
-  and an answer that read untrusted text is never read out ("Its answer is in the panel, marked as untrusted."). The
-  microphone is closed while Weft speaks. The first choice is Chatterbox Nano in the
+  panel with, on its turn there. Short or long, what it says is the run's spoken summary (the trace's `spoken`, a few
+  plain sentences written to be heard), never the full answer; without one, the dialogue's summary of the answer's
+  opening (Nitish, 2026-10-27). The cursor's voice out, the card's Read aloud and the panel's spoken answers all say
+  that line, asking for the spoken summary first when the trace has none yet. Filed cards with neither say their
+  count ("I filed one change for your approval. Nothing changes until you approve."), an answer with no words of its
+  own says "Done.", and an answer that read untrusted text is never read out ("This answer read untrusted text, so I
+  won't read it aloud."). Nothing it says announces that the agent is working on it or where the answer is: a task
+  or a hand-off is quiet until it settles, then says its own line. The microphone is closed while
+  Weft speaks. The first choice is the server voice: OpenAI `gpt-4o-mini-tts` in the voice
+  `marin`, told to speak as a warm, friendly colleague helping with payroll (natural intonation, light emphasis on
+  names, numbers and deadlines, a relaxed clear pace, short pauses between sentences; Nitish chose it from samples on
+  2026-10-27), through Weft's own `POST /api/_hosted/speak` on both apps. The hosted app's extras call it through AI
+  Gateway with weft-core's OpenAI key; the local API calls it with the key it already holds when it runs
+  `WEFT_LLM=openai`, and `/v1/health` then says `speech: true`. The route takes `{ text }` of at most 600 characters
+  once cleaned (the client cuts the summary at a sentence near that), answers one MP3 as `audio/mpeg`, reserves and
+  settles its cost in USD in the spend ledger against the day and live caps (and on the hosted app the visitor and IP
+  caps and RL_RUN): $0.60 per million text tokens and $12 per million audio tokens, the audio measured from the MP3's
+  own frames, about $0.006 for a 300-character summary. It never logs the text or the audio; with the scripted
+  provider or no key the local route answers 503 `SPEECH_UNAVAILABLE`. A Stop cancels the call and settles at what
+  it made: only the text's input before the audio started, the audio that had arrived after. On the hosted app the
+  call goes away with the person too (the front passes its request's signal on, `enable_request_signal`), and while
+  KV `aig.collect_log` is false it asks the gateway to keep no log, as the agent's own calls do, so no spoken text is
+  in the gateway's logs. OpenAI retires `gpt-4o-mini-tts` on
+  2027-01-06, so spoken answers must move to its successor before then. Next comes Chatterbox Nano in the
   browser on WebGPU with `shader-f16` (Chrome or Edge), in Resemble AI's built-in default voice (MIT; the speaker is
   not documented), with no label and no audio watermark. The model is the MIT community ONNX build
   `owensong/chatterbox-nano-ONNX` at a pinned revision: three of its four graphs, 395,879,052 bytes (about 396 MB),
-  fetched once from Hugging Face when spoken answers are first used, with a progress line, and kept in the browser's
-  Cache Storage; the speech encoder (177 MB) is never fetched. The voice is a 1.3 MB file Weft serves itself
+  kept in the browser's Cache Storage; the speech encoder (177 MB) is never fetched. Where the app has a server voice
+  (the hosted app, or the local one when health says `speech`), Chatterbox speaks only once its model is already
+  cached, even after the server voice refused (that falls to the browser's own voice), so no download starts just to
+  speak; without a server voice it is fetched once from Hugging Face when spoken answers are first used, with a
+  progress line. The voice is a 1.3 MB file Weft serves itself
   (`apps/web/public/assist/voice/weft-voice.bin`, made by `pnpm voice:build` from `conds.pt` in
   `ResembleAI/chatterbox-nano` and two byte ranges of the pinned ONNX files, with its sources in
   `weft-voice.provenance.json`; conds.pt stores the voice's mel prompt bin by bin, so the build reads each tensor by
   the stride its pickle gives and checks the prompt reads as a spectrogram), and ONNX Runtime Web's JSPI WebAssembly (about 17 MB) is served from Weft too. An
-  answer longer than about 120 characters is said in sentence-sized utterances, the next made while one plays. Where
-  the browser cannot run it, or a download fails, spoken answers use Deepgram Aura-2 on the hosted app
-  (`POST /api/_hosted/speak`, Workers AI, inside a 500-neuron share and RL_RUN) and the browser's own speech synthesis
-  on the local app, with a voice the device provides, so no text leaves the machine. Escape stops speech.
+  answer longer than about 120 characters is said in sentence-sized utterances, the next made while one plays. Last,
+  the browser's own speech synthesis with a voice the device provides, so no text leaves the machine. Escape stops
+  speech.
 - Dependencies, pinned exactly: `onnxruntime-web` 1.30.0 (MIT) and `@huggingface/tokenizers` 0.2.0 (Apache-2.0), both
   loaded only when spoken answers are turned on.
 
@@ -398,7 +449,9 @@ short at the pointer, long in the panel, follow-ups from both, nothing moved wit
 spoken approve refused, live words from a stubbed recognizer) and `e2e/gp30-agent-mode.spec.ts` (agent mode, the
 answer card with Copy and Read aloud, the status pill and its Stop, its flight into the panel and the press that
 opens the panel early, the morph between them, keep listening into the panel, and the Viewing as switches),
-`e2e/gp33-answer-actions.spec.ts` (no action buttons under an answer with the switch off), the task scenarios
+`e2e/gp33-answer-actions.spec.ts` (no action buttons under an answer with the switch off),
+`e2e/gp34-answer-labels.spec.ts` (a bold label as its bullet's source link, the answer's spacing, and voice saying
+the run's spoken summary and never that it is working), the task scenarios
 `pnpm eval:task` and the capped live gate `evals/live/l7-assist-task.ts`, and the hosted check
 `e2e/cf/cf-assist.spec.ts`.
 Screenshots: `42-assist-point`, `43-assist-navigate`, `44-assist-answer`, `45-assist-handoff`, `46-assist-walkthrough`,
@@ -864,11 +917,12 @@ question asked at the pointer by pointing at an element, opening a page, showing
 that only moves the view, playing a short walkthrough, or a grounded answer for the popover. Where and how questions
 take an instant path with no model call. A change, an analysis or several asks at once go to the full agent in the
 same conversation, and code (not the model) adds the closing approval card and "Show me" chips. No presentation tool
-can approve, submit, save, delete, send or run anything; a change is a proposal a person approves. On the hosted app,
-spoken answers fall back to Deepgram Aura-2 through `/api/_hosted/speak` inside a 500-neuron share
+can approve, submit, save, delete, send or run anything; a change is a proposal a person approves. Spoken answers
+come first from OpenAI `gpt-4o-mini-tts` in `marin` through `/api/_hosted/speak` on both apps, charged in USD
 ([docs/cloudflare/design.md](docs/cloudflare/design.md) 5.4). Tests: `packages/contracts`, `packages/executor` and
-`packages/agent` `test/assist.test.ts`, `apps/api/test/assist.test.ts`, and the speech, ledger and gate tests in
-`packages/cf-extras` and `apps/cf`.
+`packages/agent` `test/assist.test.ts`, `apps/api/test/assist.test.ts` and `apps/api/test/speech.test.ts`, the voice
+order in `apps/web/test/assist-voice*.test.ts`, and the speech, ledger and gate tests in `packages/cf-extras` and
+`apps/cf`.
 
 Every agent run can be traced into a local Arize Phoenix (`WEFT_TRACE=phoenix`, `pnpm phoenix:up`; secrets are
 redacted at the source and a canary test proves it, see [docs/telemetry.md](docs/telemetry.md)), and the eval suite
