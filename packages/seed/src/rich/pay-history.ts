@@ -39,6 +39,11 @@ export function finalPay(w: Pick<W, "workState" | "endDate">): { payday: string;
 
 export interface ImportedCheck { index: number; spec: payroll.PeriodSpec; dismissal: boolean; cp: Check }
 
+/** A claim paid as taxable wages: submitted past the 60-day accountable window (the policy engine's ACCOUNTABLE_WINDOW
+ * check), which expenses.decide can only approve as taxable or decline. Like an approve_taxable decision, it carries no
+ * reason code (those name why a claim was declined). */
+export const paidAsTaxable = (e: { checksJson: string }): boolean => (JSON.parse(e.checksJson) as { rule?: string }[]).some((c) => c.rule === "ACCOUNTABLE_WINDOW");
+
 /**
  * The imported paychecks of `ws`, period by period, as the engine computes them from the world as it stood at the
  * import: an enrollment ended since (Owen Mercer's, the leavers') still covers the periods inside its dates, no Weft
@@ -59,7 +64,7 @@ export async function importedChecks(tx: DbTx, ws: readonly W[]): Promise<Map<st
       return [{ index, dismissal: last, spec: { companyId: CO, payScheduleId: SCHEDULE, periodStart: p.periodStart, periodEnd: p.periodEnd, payday: last ? fin.payday : p.payday } }];
     }));
   }
-  const late = (await tx.select().from(expenses).where(and(eq(expenses.companyId, CO), eq(expenses.status, "paid"), eq(expenses.decisionReasonCode, "taxable_late"), isNull(expenses.payrollRunId))))
+  const late = (await tx.select().from(expenses).where(and(eq(expenses.companyId, CO), eq(expenses.status, "paid"), isNull(expenses.payrollRunId)))).filter(paidAsTaxable)
     .sort((a, b) => (a.id < b.id ? -1 : 1));
   const scheduled: expenseRules.ScheduledExpense[] = [];
   for (const e of late) {
@@ -149,7 +154,7 @@ export async function seedImportedPayHistory(tx: DbTx, bump: (t: string, n?: num
     for (const { w, c } of s.items) {
       const cp = c.cp;
       const mine = claims.get(`${c.index}:${w.id}`) ?? [];
-      const plain = mine.filter((e) => e.decisionReasonCode !== "taxable_late");
+      const plain = mine.filter((e) => !paidAsTaxable(e));
       const id = await newId(tx, "pyc_");
       await tx.insert(paychecks).values({
         id, payrollRunId: s.id, workerId: w.id, status: "processed", reviewGroup: "ready", hoursX100: cp.hoursX100, grossCents: cp.calc.gross_cents, netCents: cp.calc.net_cents,

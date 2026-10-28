@@ -424,11 +424,13 @@ describe("seed profiles", () => {
         const [step] = await db.all<{ d: string }>(sql`SELECT s.detail AS d FROM offboarding_steps s JOIN offboarding_cases c ON c.id = s.case_id WHERE c.worker_id = ${l.id} AND s.kind = 'final_pay'`);
         expect(step!.d, l.id).toMatch(last.subtype === "dismissal" ? /^Final pay on a dismissal run on the last day/ : /regular run$/);
       }
-      // The claim paid as taxable wages is an earning on top of the salary of the paycheck it rode, and that paycheck's
-      // gross is in the claimant's imported year-to-date.
-      const late = await db.all<{ w: string; a: number; e: string; g: number }>(sql`SELECT e.worker_id AS w, e.amount_cents AS a, p.earnings_json AS e, p.gross_cents AS g FROM expenses e JOIN paychecks p ON p.id = e.paycheck_id
-        WHERE e.decision_reason_code = 'taxable_late'`);
+      // The claim paid as taxable wages (past the 60-day window, so approved as taxable, with no reason code: those name
+      // a decline) is an earning on top of the salary of the paycheck it rode, and that paycheck's gross is in the
+      // claimant's imported year-to-date.
+      const late = await db.all<{ w: string; a: number; e: string; g: number; code: string | null }>(sql`SELECT e.worker_id AS w, e.amount_cents AS a, p.earnings_json AS e, p.gross_cents AS g,
+        e.decision_reason_code AS code FROM expenses e JOIN paychecks p ON p.id = e.paycheck_id WHERE e.checks_json LIKE '%"ACCOUNTABLE_WINDOW"%'`);
       expect(late).toHaveLength(1);
+      expect(late[0]!.code).toBeNull();
       const lines = JSON.parse(late[0]!.e) as { type: string; amountCents: number }[];
       expect(lines.find((x) => x.type === "taxable_reimbursement")?.amountCents).toBe(late[0]!.a);
       expect(lines.reduce((a, x) => a + x.amountCents, 0)).toBe(late[0]!.g);

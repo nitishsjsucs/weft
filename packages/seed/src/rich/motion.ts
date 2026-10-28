@@ -220,7 +220,7 @@ async function seedExpenseHistory(L: MotionApi, ws: W[]): Promise<void> {
     await L.tx.insert(expenses).values({ id, companyId: CO, workerId: w.id, category, merchant, amountCents: cents, transactionDate: date, submittedAt: pt(submitted, 9), businessPurpose: purpose,
       attendees: who, milesX10: miles, receiptUploadId, receiptExtractJson: extract ? JSON.stringify(extract) : null, status: "paid",
       checksJson: JSON.stringify(checks),
-      approverPrincipalId: decider, decidedBy: decider, decidedAt: pt(decided, 11), decisionReasonCode: late ? "taxable_late" : null,
+      approverPrincipalId: decider, decidedBy: decider, decidedAt: pt(decided, 11), decisionReasonCode: null,
       decisionNote: late ? "Paid as taxable wages (accountable plan window passed). Reimbursed on the previous provider's payroll." : "Reimbursed on the previous provider's payroll.", policyVersion: 1, source: i % 5 === 0 ? "email" : "portal" });
     L.action({ ts: pt(decided, 11), actorKind: "human", actorId: decider, command: "expenses.decide", args: { expense_id: id, decision: late ? "approve_taxable" : "approve" }, summary: `Approved expense ${id} for ${w.firstName} ${w.lastName}${late ? " as taxable wages" : ""}`, reversible: "no" });
     L.bump("expenses");
