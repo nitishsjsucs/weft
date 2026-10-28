@@ -41,16 +41,17 @@ describe("time-off forms", () => {
       { workerId: "wrk_1", policyId: "top_sick", requestedMinutes: 480, status: "pending" },
     ];
     const name = (id: string) => `W ${id}`, policy = (id: string) => `P ${id}`;
-    const status = (s: string, minutes: number, count = 1) => ({ [s]: { count, requested_minutes: minutes, requested_hours: minutes / 60, requested_days: minutes / 480 } });
+    const status = (s: string, minutes: number, count = 1) => ({ [s]: { count, requested_hours: minutes / 60, requested_days: minutes / 480 } });
     expect(requestTotals(rows, [], name, policy)).toEqual({ totals: { count: 3, requested_minutes: 2_160, requested_hours: 36, requested_days: 4.5, by_status: { ...status("pending", 480), ...status("approved", 1_440), ...status("taken", 240) } } });
     const t = requestTotals(rows, [...REQUEST_TOTALS_BY], name, policy);
+    // A worker's or policy's total splits only when it left a denied or cancelled request out.
     expect(t.by_worker).toEqual([
-      { worker: "W wrk_1", count: 2, requested_minutes: 1_920, requested_hours: 32, requested_days: 4, by_status: { ...status("pending", 480), ...status("approved", 1_440) } },
-      { worker: "W wrk_2", count: 1, requested_minutes: 240, requested_hours: 4, requested_days: 0.5, by_status: status("taken", 240) },
+      { worker: "W wrk_1", count: 2, requested_minutes: 1_920, requested_hours: 32, requested_days: 4 },
+      { worker: "W wrk_2", count: 1, requested_minutes: 240, requested_hours: 4, requested_days: 0.5 },
     ]);
     expect(t.by_policy).toEqual([
-      { policy: "P top_vac", count: 1, requested_minutes: 1_440, requested_hours: 24, requested_days: 3, by_status: status("approved", 1_440) },
-      { policy: "P top_sick", count: 2, requested_minutes: 720, requested_hours: 12, requested_days: 1.5, by_status: { ...status("pending", 480), ...status("taken", 240) } },
+      { policy: "P top_vac", count: 1, requested_minutes: 1_440, requested_hours: 24, requested_days: 3 },
+      { policy: "P top_sick", count: 2, requested_minutes: 720, requested_hours: 12, requested_days: 1.5 },
     ]);
   });
 
@@ -62,11 +63,10 @@ describe("time-off forms", () => {
       { workerId: "wrk_9", policyId: "top_vac", requestedMinutes: 480, status: "denied" },
     ];
     const t = requestTotals(rows, ["worker"], (id) => id, (id) => id) as { totals: Record<string, unknown>; by_worker: Record<string, unknown>[] };
-    expect(t.totals).toMatchObject({ count: 2, requested_hours: 48, note: "count and hours leave out 1 denied or cancelled requests; by_status lists every status" });
+    expect(t.totals).toMatchObject({ count: 2, requested_hours: 48, note: "count and hours leave out 1 denied or cancelled requests; by_status splits every status" });
     expect(t.by_worker[0]).toMatchObject({ count: 2, requested_hours: 48, by_status: { denied: { count: 1, requested_hours: 8 } } });
     const denied = requestTotals(rows.slice(2), [], (id) => id, (id) => id, { oneStatus: true }) as { totals: Record<string, unknown> };
-    expect(denied.totals).toMatchObject({ count: 1, requested_hours: 8 });
-    expect(denied.totals).not.toHaveProperty("note");
+    expect(denied.totals).toEqual({ count: 1, requested_minutes: 480, requested_hours: 8, requested_days: 1 });
   });
 
   it("shows available never below the policy's floor, with what open requests hold beyond it apart", () => {

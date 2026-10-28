@@ -114,9 +114,10 @@ describe("dates in the company time zone", () => {
     expect(out.ok && out.status === "done", JSON.stringify(out).slice(0, 300)).toBe(true);
     const r = (await read<{ requests: Req[] }>("time_off.list_requests", { request_id: "tor_0005" })).requests[0]!;
     expect(r.decided_date).toBe("2026-10-26");
-    // A denied request holds nothing, so the balance without it is the balance now.
+    // A denied request holds nothing: it shows the balance now, and no what-if without it (fix group data-tools).
     expect(r.status).toBe("denied");
-    expect(r.balance_without_this_request).toEqual(r.balance_now);
+    expect(r.balance_now).not.toBeNull();
+    expect(r).not.toHaveProperty("balance_without_this_request");
   });
 });
 
