@@ -9,6 +9,7 @@ import { listTaxForms } from "../parity/contractor-forms";
 import { listOpenEnrollment, OPEN_ENROLLMENT_DEADLINE, OPEN_ENROLLMENT_PLAN_YEAR } from "../benefits/enrollment";
 import { displayName } from "../people/names";
 import { hasDomain, inScope, type ReadScope } from "../people/scope";
+import { necExpected } from "./prepare";
 import { daysBetween, dueOn, FILING_RULES, monthlyDepositDueOn, periodBounds, periodOf, previousPeriod, RULE_BY_FORM } from "./rules";
 
 export type CalendarRow = typeof complianceItems.$inferSelect;
@@ -183,8 +184,17 @@ export async function derivedCalendarRows(tx: DbTx, companyId: string, today: st
   return out;
 }
 
+/** A stored 1099-NEC row with no one to report (necExpected) reads waived, with the reason in its title. */
+async function withNecWaived(tx: DbTx, companyId: string, rows: CalendarRow[]): Promise<CalendarRow[]> {
+  const nec = rows.filter((r) => r.kind === "filing" && r.form === "1099_nec" && !TERMINAL.has(r.status) && r.period);
+  if (!nec.length) return rows;
+  const waive = new Set<string>();
+  for (const r of nec) if (!(await necExpected(tx, companyId, Number(r.period)))) waive.add(r.id);
+  return rows.map((r) => (waive.has(r.id) ? { ...r, status: "waived", title: `${r.title} (not required: no US contractors)` } : r));
+}
+
 export async function listCalendar(tx: DbTx, companyId: string, today: string, f: CalendarFilter = {}): Promise<CalendarDto[]> {
-  const stored = await tx.select().from(complianceItems).where(eq(complianceItems.companyId, companyId));
+  const stored = await withNecWaived(tx, companyId, await tx.select().from(complianceItems).where(eq(complianceItems.companyId, companyId)));
   const rows = [...stored, ...await derivedCalendarRows(tx, companyId, today, stored)].filter((r) => !f.kind || r.kind === f.kind);
   return rows.map((r) => toCalendarDto(r, today))
     .filter((r) => (!f.from || r.dueOn >= f.from) && (!f.to || r.dueOn <= f.to) && (!f.status || r.status === f.status))

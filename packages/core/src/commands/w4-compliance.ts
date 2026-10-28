@@ -20,7 +20,7 @@ import { ratesAlreadyInEffect } from "../tax/writes";
 import { parseExtract } from "../notices/queries";
 import { listCalendar, refreshCalendar, scopeCalendar } from "../compliance/calendar";
 import { evidenceFor, getHandoff, HANDOFF_ASSIGNEE, handoffEmail, listHandoffs, openCaseFor, scopeHandoffs, toHandoffDto } from "../compliance/handoffs";
-import { isPreparable, prepareFiling, type PreparedFiling } from "../compliance/prepare";
+import { isPreparable, NEC_NOT_REQUIRED, necExpected, prepareFiling, type PreparedFiling } from "../compliance/prepare";
 import { periodBounds, RULE_BY_FORM } from "../compliance/rules";
 import { addDays, ensureCourses, getAssignment, listAssignments, missingAssignments, RULE_BY_CODE } from "../compliance/training";
 import { MIN_EXTRACT_CONFIDENCE, planNotice } from "../../../contracts/src/ext/w4-parity-compliance";
@@ -55,9 +55,13 @@ async function pendingFileProposal(tx: DbTx, companyId: string, filingId: string
   return rows.find((p) => p.command === "tax.file_return" && p.status === "pending")?.id ?? null;
 }
 
+/** False for an open 1099-NEC with no one to report (no US contractor in the year); every other filing is required. */
+async function filingRequired(tx: DbTx, companyId: string, f: FilingRow): Promise<boolean> {
+  return f.form !== "1099_nec" || f.status === "filed" || f.status === "accepted" || necExpected(tx, companyId, Number(f.period));
+}
 const label = (form: string) => RULE_BY_FORM[form as FilingForm]?.label ?? form;
 
-function filingSummary(f: FilingRow & { agency: string; accountNumber: string | null }, today: string, pendingProposalId: string | null = null) {
+function filingSummary(f: FilingRow & { agency: string; accountNumber: string | null }, today: string, pendingProposalId: string | null = null, required = true) {
   const p = preparedOf(f);
   return {
     id: f.id, form: f.form, form_label: label(f.form), period: f.period, agency: f.agency, agency_label: AGENCY_LABELS[f.agency] ?? f.agency,
@@ -65,6 +69,7 @@ function filingSummary(f: FilingRow & { agency: string; accountNumber: string | 
     total_due_cents: p?.total_due_cents ?? null, total_due_display: p ? formatCents(p.total_due_cents) : null,
     balance_due_cents: p?.balance_due_cents ?? null, pending_proposal_id: pendingProposalId ?? f.proposalId,
     source_url: RULE_BY_FORM[f.form as FilingForm]?.sourceUrl ?? null,
+    ...(required ? {} : { required: false, not_required_reason: NEC_NOT_REQUIRED }),
   };
 }
 
@@ -112,13 +117,13 @@ type ListFilingsInput = z.infer<typeof ListFilingsInput>;
 const listFilingsCmd = readCommand({
   name: "tax.list_filings", domain: "tax",
   summary: "List quarterly and annual filings with due dates and status.",
-  description: "List the company's filings (Form 941, 940, W-2 and W-3, 1099-NEC and the state wage reports) with form, period (2026-Q3 or 2026), agency, status (draft, filed, accepted), due date, whether it is prepared, the prepared total and any pending tax.file_return proposal. Filter by form, period or status.",
+  description: "List the company's filings (Form 941, 940, W-2 and W-3, 1099-NEC and the state wage reports) with form, period (2026-Q3 or 2026), agency, status (draft, filed, accepted), due date, whether it is prepared, the prepared total and any pending tax.file_return proposal; required false marks a 1099-NEC with no US contractor to report. Filter by form, period or status.",
   input: ListFilingsInput,
   async run(i: ListFilingsInput, ctx, deps) {
     const today = ptDateOf(ctx.now);
     const rows = (await filingsOf(deps.tx, ctx.companyId)).filter((f) => (!i.form || f.form === i.form) && (!i.period || f.period === i.period) && (!i.status || f.status === i.status));
     const out = [];
-    for (const f of rows) out.push(filingSummary(f, today, await pendingFileProposal(deps.tx, ctx.companyId, f.id)));
+    for (const f of rows) out.push(filingSummary(f, today, await pendingFileProposal(deps.tx, ctx.companyId, f.id), await filingRequired(deps.tx, ctx.companyId, f)));
     return { data: { count: out.length, filings: out }, summary: `Listed ${out.length} filings` };
   },
 });
@@ -138,7 +143,7 @@ const getFilingCmd = readCommand({
       total_due_cents: p.total_due_cents, deposits_cents: p.deposits_cents, balance_due_cents: p.balance_due_cents, employee_count: p.employees.length,
       ...(isDetailed(i) ? { employees: p.employees } : {}),
     } : null;
-    return { data: { filing: { ...filingSummary(f, ptDateOf(ctx.now), await pendingFileProposal(deps.tx, ctx.companyId, f.id)), prepared } }, summary: `Read ${label(f.form)} for ${f.period}` };
+    return { data: { filing: { ...filingSummary(f, ptDateOf(ctx.now), await pendingFileProposal(deps.tx, ctx.companyId, f.id), await filingRequired(deps.tx, ctx.companyId, f)), prepared } }, summary: `Read ${label(f.form)} for ${f.period}` };
   },
 });
 

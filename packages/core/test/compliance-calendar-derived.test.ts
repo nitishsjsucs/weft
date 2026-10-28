@@ -36,6 +36,12 @@ describe("derived calendar rows", () => {
     expect(replies[0]!.id).toMatch(/^cal_\d{4}$/);
     expect(replies[0]).toMatchObject({ subjectRef: "ntc_0009", dueOn: "2026-11-20" });
   });
+  it("a 1099-NEC with no US contractor to report reads waived, and comes back once a US contractor is engaged", async () => {
+    const nec = async () => (await listCalendar(db, CO, TODAY, { kind: "filing" })).find((r) => r.form === "1099_nec");
+    expect(await nec()).toMatchObject({ status: "waived", title: "Form 1099-NEC for 2026 (not required: no US contractors)" });
+    await db.insert(workers).values({ id: "wrk_0950", companyId: CO, employeeNumber: "CTR-0950", type: "contractor", workerType: "us_contractor", status: "active", firstName: "Dana", lastName: "Example", workEmail: "dana@larkspur.example", title: "Designer", timezone: "America/Los_Angeles", country: "US", startDate: "2026-03-01", endDate: null, createdAt: TS, updatedAt: TS });
+    expect(await nec()).toMatchObject({ status: "upcoming", title: "Form 1099-NEC for 2026" });
+  });
   it("the open enrollment close reads done once everyone has chosen, or once it has passed", async () => {
     expect((await listCalendar(db, CO, "2026-11-14", { kind: "benefits_window_close" }))[0]).toMatchObject({ status: "done" });
   });

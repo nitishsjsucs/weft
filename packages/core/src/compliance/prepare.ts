@@ -260,6 +260,20 @@ export async function prepareW2W3(tx: DbTx, companyId: string, period: string): 
 /** Payments made in 2026 and later are reported at $2,000 or more (the threshold rose from $600; confirm each year). */
 export const NEC_THRESHOLD_CENTS = 200_000;
 
+/**
+ * Whether a year's Form 1099-NEC has anyone to report: a US contractor (who files a W-9) is active or had a payout
+ * scheduled in the year. Contractors abroad file a W-8 and get no 1099-NEC, so a company whose only contractors are
+ * abroad has no 1099-NEC to file, though the filing row exists for every active IRS account.
+ */
+export async function necExpected(tx: DbTx, companyId: string, year: number): Promise<boolean> {
+  const us = (await tx.select().from(workers).where(and(eq(workers.companyId, companyId), eq(workers.type, "contractor")))).filter((w) => w.country === "US");
+  if (us.some((w) => w.status === "active")) return true;
+  if (!us.length) return false;
+  const pays = await tx.select({ at: contractorPayments.scheduledFor }).from(contractorPayments).where(inArray(contractorPayments.workerId, us.map((w) => w.id)));
+  return pays.some((p) => p.at.startsWith(String(year)));
+}
+export const NEC_NOT_REQUIRED = "No US contractor (W-9) was engaged or paid in the year; contractors abroad file a W-8 and get no 1099-NEC, so there is nothing to file";
+
 export async function prepare1099Nec(tx: DbTx, companyId: string, period: string): Promise<PreparedFiling> {
   const year = Number(period);
   const people = (await tx.select().from(workers).where(and(eq(workers.companyId, companyId), eq(workers.type, "contractor")))).filter((w) => w.country === "US");
