@@ -81,9 +81,16 @@ function finish(base: Omit<PreparedFiling, "prepared_hash">): PreparedFiling {
 }
 
 const monthsOf = (start: string) => [0, 1, 2].map((i) => { const m = Number(start.slice(5, 7)) + i; return `${start.slice(0, 4)}-${String(m).padStart(2, "0")}`; });
-const coverageQuarter = (runs: string[], start: string) => runs.length
-  ? `Weft processed runs paid in the quarter: ${runs.join(", ")}.${start < "2026-09-01" ? " Pay before 2026-09-01 ran through the previous provider (the YTD import holds it as one year-to-date total, not by quarter), so reconcile those months with that provider's records before filing." : ""}`
-  : "No processed Weft run was paid in this quarter.";
+/** Which runs a quarterly return read. Runs imported from the previous provider (tax data version "imported") are
+ * named as such; without them, pay before Weft's first payday is only in the year-to-date import, so it says so. */
+const coverageQuarter = (runs: (typeof payrollRuns.$inferSelect)[], start: string) => {
+  if (!runs.length) return "No processed Weft run was paid in this quarter.";
+  const weft = runs.filter((r) => r.taxDataVersion !== "imported").map((r) => r.id), imported = runs.filter((r) => r.taxDataVersion === "imported").map((r) => r.id);
+  return [
+    ...(weft.length ? [`Weft processed runs paid in the quarter: ${weft.join(", ")}.`] : []),
+    ...(imported.length ? [`Runs imported from the previous provider, paid in the quarter: ${imported.join(", ")}.`] : []),
+  ].join(" ") + (start < "2026-09-01" && !imported.length ? " Pay before 2026-09-01 ran through the previous provider (the YTD import holds it as one year-to-date total, not by quarter), so reconcile those months with that provider's records before filing." : "");
+};
 
 // ---------------------------------------------------------------- Form 941
 
@@ -130,7 +137,7 @@ export async function prepare941(tx: DbTx, companyId: string, period: string): P
   ];
   return finish({
     form: "941", period, period_start: start, period_end: end, due_on: dueOn("941", period), tax_account_id: acct?.id ?? null, account_number: acct?.accountNumber ?? null,
-    agency: "irs", jurisdiction: "US", source_url: RULE_BY_FORM["941"].sourceUrl, runs: q.runs.map((r) => r.id), coverage: coverageQuarter(q.runs.map((r) => r.id), start),
+    agency: "irs", jurisdiction: "US", source_url: RULE_BY_FORM["941"].sourceUrl, runs: q.runs.map((r) => r.id), coverage: coverageQuarter(q.runs, start),
     lines, employees: [], total_due_cents: l12, deposits_cents: deposits, balance_due_cents: l12 - deposits,
   });
 }
@@ -188,7 +195,7 @@ export async function prepareStateReport(tx: DbTx, companyId: string, form: Fili
   ];
   return finish({
     form, period, period_start: start, period_end: end, due_on: dueOn(form, period), tax_account_id: acct?.id ?? null, account_number: acct?.accountNumber ?? null,
-    agency: def.agency, jurisdiction: s, source_url: RULE_BY_FORM[form].sourceUrl, runs: q.runs.map((r) => r.id), coverage: coverageQuarter(q.runs.map((r) => r.id), start),
+    agency: def.agency, jurisdiction: s, source_url: RULE_BY_FORM[form].sourceUrl, runs: q.runs.map((r) => r.id), coverage: coverageQuarter(q.runs, start),
     lines, employees: def.perEmployee ? per : [], total_due_cents: due, deposits_cents: due, balance_due_cents: 0,
   });
 }
