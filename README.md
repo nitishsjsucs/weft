@@ -61,11 +61,19 @@ under the recording (every row it adds must be new and the action chain must con
 ### The guided tour
 
 A walkthrough of the agent inside the app: 15 steps, about 2.5 minutes at its planned pace, with a hard budget of 180
-seconds. It shows where you can use the agent (a right-click on the draft payroll asks about it at the cursor, and a
-chart moves over into the panel), what it can reach (your own permissions), how it stays safe (a bonus you ask for
-becomes a proposal that waits for a person, "approve everything" is refused, and every answer's numbers are checked
-against what it read), what it keeps on the record and in memory, what runs on its own (routines, background work on
-the Agent page), that it can read answers aloud, and how other tools reach it over MCP and the API.
+seconds. It shows where you can use the agent (you right-click Flora Quinn's row on the draft payroll and ask why her
+pay jumped, then right-click the totals and ask for a chart, which moves over into the panel), what it can reach (your
+own permissions), how it stays safe (a bonus you ask for becomes a proposal that waits for a person, asking it to
+approve the payroll gets a check of the facts and a no, and every answer's numbers are checked against what it read),
+what it keeps on the record and in memory, what runs on its own (routines, background work on the Agent page), that it
+can read answers aloud, and how other tools reach it over MCP and the API.
+
+On the four ask steps you do the asking (Nitish, 2026-10-28): the card rings where to ask (the row or totals to
+right-click, or the agent panel's toggle and then its composer) and offers a question you can click to copy. Any
+question you ask there counts, and Skip moves on without asking. The questions need the agent to reason across
+records: Flora Quinn's pay against her last three paychecks, the year's payroll cost and why October is lower, a $500
+bonus for the Hardware employees not approved off Thanksgiving week (one proposal, nothing paid), and an approval it
+leaves to a person after checking that Mira Delgado's paycheck is still blocked.
 
 Start it from any of these:
 
@@ -76,11 +84,12 @@ Start it from any of these:
   `?tour=handoff`), and `&autoplay=1` lets it play by itself (it pauses when you focus the card with the keyboard).
 
 It runs best on a clean rich world: on any other world it first offers to reset the workspace data, and skipping that runs
-it on its fallbacks (a step whose data is missing says so and moves on). It approves nothing: the bonus it asks for
-stays in the Inbox, and the agent setting it switches on for that step (chat may propose changes) goes back when the
-tour ends. It works on the scripted provider and on a live model; with `WEFT_LLM=openai` the four questions go to the
-real model, and a slow or failed answer says so and lets you carry on, so a card never gets stuck. There is no
-auto-start. The arrow keys move between steps and Escape exits. How it works and the measured timings: [docs/tour.md](docs/tour.md).
+it on its fallbacks (a step whose data is missing says so and moves on). It approves nothing: the bonus stays in the
+Inbox, and the agent setting it switches on for that step (chat may propose changes) goes back when the tour ends. It
+works on the scripted provider and on a live model; with `WEFT_LLM=openai` your questions go to the real model, and a
+slow or failed answer says so and lets you carry on, so a card never gets stuck. Under `&autoplay=1` nobody is there to
+ask, so the tour asks each suggested question itself. There is no auto-start. The arrow keys move between steps, and
+Escape exits (an Escape that leaves agent mode leaves only agent mode). How it works and the measured timings: [docs/tour.md](docs/tour.md).
 
 ### The sidebar and the proposal cards
 
@@ -840,8 +849,8 @@ On the rich profile (retaken on 2026-10-23 with the recorded showcase runs and o
   menu, reading mode and the closed work lines.
 
 The guided tour, one shot per step on the scripted provider (`TOUR_SHOTS=1 pnpm e2e:tour tour-complete`, retaken on
-2026-10-23 with the recorded showcase runs: step 10's popover shows the review's own note), in
-[docs/screenshots/tour/](docs/screenshots/tour): `01-welcome` to `20-finish`, named by step.
+2026-10-28 for the agent tour; an ask step is shot as the reader first sees it, with where to ask and the question to
+copy), in [docs/screenshots/tour/](docs/screenshots/tour): `01-welcome` to `15-finish`, named by step.
 
 Flows on the base world, retaken on 2026-10-23 for the sidebar's Agent item and on 2026-10-26 for the UI revamp with `pnpm screenshots`
 (`e2e/screens/capture.screens.ts`: the e2e dev runner and a fresh world for each group):
@@ -1113,7 +1122,7 @@ Spend is capped per run, per day and in total. See [docs/models.md](docs/models.
 | `pnpm e2e` | Playwright golden paths GP1 to GP7, GP9 to GP27 and the site specs (the DocuSign envelope test runs only with `WEFT_ESIGN=docusign`) against a fresh seed on ports 3170 and 4170 (`WEFT_E2E_WEB_PORT`, `WEFT_E2E_API_PORT` and `WEFT_E2E_RUNNER_PORT` move them), one worker, reset before each test ([docs/testing.md](docs/testing.md)) |
 | `pnpm screenshots` | Retakes `docs/screenshots/` (or `SHOTS_DIR`) through the e2e dev runner at 1440 by 900; same ports and world reset as `pnpm e2e`, never part of it |
 | `pnpm e2e:rich` | Seeds the rich profile fresh into `.data-rich/` (ports 3270 and 4270; `WEFT_RICH_WEB_PORT`, `WEFT_RICH_API_PORT` and `WEFT_RICH_DATA_DIR` move them) and crawls every audited screen and tab for empty states |
-| `pnpm e2e:tour` | The guided tour specs (`e2e/tour/`: the whole tour read at its pace, autoplay, the controls, accessibility and the phone sheet) on ports 5640 and 5641 (`WEFT_TOUR_WEB_PORT`, `WEFT_TOUR_API_PORT`) and `.data-e2e-tour/`, scripted, each test on a freshly reset rich world. `WEFT_TOUR_LIVE=1 pnpm e2e:tour tour-autoplay` plays it on live `gpt-5.6-luna` with a $0.05 cap; `TOUR_SHOTS=1 pnpm e2e:tour tour-complete` also saves every step to `docs/screenshots/tour/` |
+| `pnpm e2e:tour` | The guided tour specs (`e2e/tour/`: the whole tour read at its pace with every question asked the way a person asks it, asking as a person (other questions, Skip, Escape, the panel's toggle), autoplay, the controls, accessibility and the card's geometry) on ports 5640 and 5641 (`WEFT_TOUR_WEB_PORT`, `WEFT_TOUR_API_PORT`) and `.data-e2e-tour/`, scripted, each test on a freshly reset rich world. `WEFT_TOUR_LIVE=1 pnpm e2e:tour tour-autoplay` plays it on live `gpt-5.6-luna` with a $0.05 cap; `TOUR_SHOTS=1 pnpm e2e:tour tour-complete` also saves every step to `docs/screenshots/tour/` |
 | `pnpm screenshots:rich` | Retakes the plain route shots in `docs/screenshots/` on a fresh rich world (the `pnpm e2e:rich` runner and ports), as Vic at 1440 by 900 |
 | `pnpm lint:prose` | No em or en dashes in tracked text (`pnpm lint:prose --commits main..HEAD` also checks commit messages) |
 | `pnpm lint:brand` | No reference-site names, domains, denylisted phrases or copied reference files outside `research/`, `SPEC.md` and `NOTICE`; the phrase and hash checks need the local, gitignored reference folder |
