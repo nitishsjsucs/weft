@@ -133,20 +133,24 @@ export interface RightPressInfo {
   button: number; ctrlKey: boolean; shiftKey: boolean;
   /** The browser runs on macOS (isMacPlatform). */
   mac: boolean;
-  /** The press was in a page field (an input, a text area, a select, editable text), in the assistant's own UI, or with the tour on. */
-  inField: boolean; inOwnUi: boolean; tour: boolean;
+  /**
+   * The press was in a page field (an input, a text area, a select, editable text), or in the assistant's own UI (the
+   * guided tour's card counts: its clicks are the tour's). A running tour leaves right-clicks to the assistant, so a
+   * person taking the tour asks the agent themselves.
+   */
+  inField: boolean; inOwnUi: boolean;
   /** Hands-free listening is on (its second double right-click may land anywhere, the dialogue too). */
   handsFree: boolean;
 }
 /** A press of the right button (or, on macOS, a Control-click). */
 export const isRightPress = (e: Pick<RightPressInfo, "button" | "ctrlKey" | "mac">): boolean => e.button === 2 || isControlClick(e);
 /**
- * Whether a right press is the assistant's: never with Shift (the browser's own menu), never while the tour runs or in
+ * Whether a right press is the assistant's: never with Shift (the browser's own menu), never in
  * a page field (the browser's menu has paste and spelling there), and in the assistant's own surfaces only while
  * hands-free listens.
  */
 export function rightPressIsOurs(e: RightPressInfo): boolean {
-  if (!isRightPress(e) || e.shiftKey || e.tour) return false;
+  if (!isRightPress(e) || e.shiftKey) return false;
   if (e.handsFree) return true;
   return !e.inField && !e.inOwnUi;
 }

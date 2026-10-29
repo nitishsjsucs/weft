@@ -76,8 +76,8 @@ describe("the right button", () => {
     expect(b.press(at(DOUBLE_RIGHT_MS + 100, 400, 400), { handsFree: false })).toBe("enter");
   });
 
-  it("is the assistant's except with Shift (the browser's menu), in a page field, in its own surfaces, or with the tour on", () => {
-    const base: RightPressInfo = { button: 2, ctrlKey: false, shiftKey: false, mac: true, inField: false, inOwnUi: false, tour: false, handsFree: false };
+  it("is the assistant's except with Shift (the browser's menu), in a page field, or in its own surfaces (the tour card counts as one), and the tour leaves it on", () => {
+    const base: RightPressInfo = { button: 2, ctrlKey: false, shiftKey: false, mac: true, inField: false, inOwnUi: false, handsFree: false };
     expect(rightPressIsOurs(base)).toBe(true);
     expect(rightPressIsOurs({ ...base, mac: false }), "the right button on Windows and Linux").toBe(true);
     expect(rightPressIsOurs({ ...base, button: 0, ctrlKey: true }), "a Control-click on macOS").toBe(true);
@@ -85,7 +85,6 @@ describe("the right button", () => {
     expect(rightPressIsOurs({ ...base, shiftKey: true }), "Shift and right-click: the browser's own menu").toBe(false);
     expect(rightPressIsOurs({ ...base, inField: true })).toBe(false);
     expect(rightPressIsOurs({ ...base, inOwnUi: true })).toBe(false);
-    expect(rightPressIsOurs({ ...base, tour: true })).toBe(false);
     expect(rightPressIsOurs({ ...base, button: 0 })).toBe(false);
     // While hands-free listens, its sending double right-click may land on the composer itself; Shift still opts out.
     expect(rightPressIsOurs({ ...base, inOwnUi: true, handsFree: true })).toBe(true);

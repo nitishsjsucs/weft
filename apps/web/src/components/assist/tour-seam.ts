@@ -1,8 +1,8 @@
-// The one way the guided tour drives the cursor agent (owner: assist, used by tour). While a tour runs the assistant
-// keeps agent mode off and a right-click stays the browser's own (rightPressIsOurs), so a stray right-click never
-// starts agent mode mid-tour. A tour step that shows the agent at the cursor opens it here instead, at a point the step
-// picks, and leaves it when the step ends. The cursor assistant registers these once; outside the app shell (a test
-// render, the portal) there is no seam and the tour step falls back to its plain card.
+// The one way the guided tour drives the cursor agent (owner: assist, used by tour). A person taking the tour
+// right-clicks and asks the agent themselves, as they would any day (the tour card's own clicks stay the tour's). Under
+// autoplay nobody is there to ask, so the tour opens agent mode here instead, at a point the step picks, and leaves it
+// when the step ends. The cursor assistant registers these once; outside the app shell (a test render, the portal)
+// there is no seam and an autoplayed cursor step falls back to its plain card.
 
 export interface TourAgentSeam {
   /** Opens agent mode with its composer at `point`, about what is under it (as a right-click there would). */

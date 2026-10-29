@@ -93,13 +93,13 @@ import { cardTitleFor,
 
 /** Open layers that close on Escape themselves (a drawer, the command menu, a menu, a popover, a listbox). */
 const OPEN_LAYER = "[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[data-radix-popper-content-wrapper]";
-/** The guided tour's card: agent mode, which the tour opens on some steps, leaves its clicks to it (Next, Back, Exit). */
+/** The guided tour's card: agent mode leaves its clicks and right-clicks to it (Next, Back, Exit, the question to copy). */
 const TOUR_CARD = "[data-tour-card]";
 /** Fields, whose own Escape (a rename that is cancelled, a search that is cleared) is theirs. */
 const FIELD = "input,textarea,select,[contenteditable]:not([contenteditable='false'])";
 /** The key's target or focus is in an open layer or a field on the page, not in the assistant's own surfaces. */
 const onPageLayer = (e: KeyboardEvent): boolean =>
-  [e.target, document.activeElement].some((el) => el instanceof Element && !el.closest("[data-assist-ui]") && !!el.closest(`${OPEN_LAYER},${FIELD}`));
+  [e.target, document.activeElement].some((el) => el instanceof Element && !el.closest(`[data-assist-ui],${TOUR_CARD}`) && !!el.closest(`${OPEN_LAYER},${FIELD}`));
 /** In agent mode a press on these is cancelled (no focus, no drag, no action); on anything else it may select text. */
 const PRESS_KEEPS_NO_DEFAULT = "a[href],button,input,select,textarea,label,summary,img,[role=button],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=option],[contenteditable]:not([contenteditable='false']),[draggable='true']";
 
@@ -1351,7 +1351,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
   // A chip pressed in the panel notes on its own turn there (the card is closed): a missing target is said where it was pressed.
   const panelNote = (key: string | undefined) => (key ? (t: string) => addPanelNote(key, t) : addNote);
   useRegisterAssistOwner({ ask: askPanel, playChip: (c, key) => playChip(c, panelNote(key)), playPlace: (pl, key) => playPlace(pl, panelNote(key)), openSource: (src, key) => openSource(src, panelNote(key)), replay: (id) => replay(id), stopSpeech: () => quiet() });
-  // The guided tour's seam (tour-seam.ts): the one way agent mode opens while a tour runs, at the point a step picks.
+  // The guided tour's seam (tour-seam.ts): under autoplay the tour opens agent mode itself, at the point a step picks.
   const seam = useRef({ openComposer, leaveAgentMode, say, quiet });
   seam.current = { openComposer, leaveAgentMode, say, quiet };
   useEffect(() => registerTourAgent({
@@ -1472,7 +1472,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
   };
 
   // ---- the hotkey, Escape, the right button and agent mode -----------------------------------------------------
-  const live = useRef({ phase, walk, pointer, tourActive: tour.active, answered: false });
+  const live = useRef({ phase, walk, pointer, answered: false });
   useEffect(() => {
     /** An Escape the capture phase left to the page first (onKey): the bubble phase closes the cursor's if it is still unhandled. */
     let pageFirst: KeyboardEvent | null = null;
@@ -1481,7 +1481,6 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
       // An input method's composition keeps its keys: its Escape cancels a candidate, not the composer.
       if (composing(e)) return;
       if (isAssistHotkey(e)) {
-        if (l.tourActive) return;
         e.preventDefault();
         // A held key repeats about 30 times a second: only the press itself toggles.
         if (e.repeat) return;
@@ -1524,7 +1523,8 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
       const deferred = pageFirst === e;
       pageFirst = null;
       if (!deferred && !agentModeRef.current) return;
-      const inLayer = [e.target, document.activeElement].some((el) => el instanceof Element && !el.closest("[data-assist-ui]") && !!el.closest(OPEN_LAYER));
+      // The guided tour's card is a dialog too, but not one Escape closes: agent mode's Escape is still agent mode's there.
+      const inLayer = [e.target, document.activeElement].some((el) => el instanceof Element && !el.closest(`[data-assist-ui],${TOUR_CARD}`) && !!el.closest(OPEN_LAYER));
       if (!escapeLeavesAgentMode({ handled: e.defaultPrevented, inLayer, panelListening: !!document.querySelector(MIC_LISTENING) })) return;
       e.preventDefault();
       leaveAgentMode();
@@ -1568,8 +1568,8 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
       if (touch) return false;
       const t = e.target instanceof Element ? e.target : null;
       return rightPressIsOurs({
-        button, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, mac, tour: live.current.tourActive, handsFree: listenKindRef.current === "hands-free",
-        inField: !!t?.closest("input,textarea,select,[contenteditable]:not([contenteditable='false'])"), inOwnUi: !t || !!t.closest("[data-assist-ui]"),
+        button, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, mac, handsFree: listenKindRef.current === "hands-free",
+        inField: !!t?.closest("input,textarea,select,[contenteditable]:not([contenteditable='false'])"), inOwnUi: !t || !!t.closest(`[data-assist-ui],${TOUR_CARD}`),
       });
     };
     /** A press the assistant took: agent mode at once, push-to-talk if it is held, hands-free on a second press. */
@@ -1792,7 +1792,7 @@ export function CursorAssistant({ pathname }: { pathname: string }) {
   const atDesk = !sheet && (docks || agentPage);
   const pill = phase === "card" && (view === "held" || (view === "working" && atDesk));
   const answered = phase === "card" && (view === "answer" || view === "notice" || view === "stopped" || view === "failed" || (view === "held" && !!heldNow));
-  live.current = { phase, walk, pointer, tourActive: tour.active, answered };
+  live.current = { phase, walk, pointer, answered };
   // The working card's Stop goes with the Working block when the turn stops or its answer arrives: focus that fell to
   // the page body with it moves to the reply field the new view shows, or to the card.
   const viewSeen = useRef(view);
