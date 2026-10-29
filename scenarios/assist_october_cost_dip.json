@@ -1,0 +1,19 @@
+{
+  "match": "why (is )?october (is )?(so much )?lower",
+  "agents": {
+    "main": [
+      {
+        "output": [
+          {
+            "type": "function_call",
+            "name": "ui__handoff",
+            "arguments": {
+              "reason": "analysis",
+              "task": "Chart payroll cost by month this year, and say why October is lower."
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

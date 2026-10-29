@@ -1,0 +1,33 @@
+{
+  "match": "why did flora quinn'?s pay (jump|go up|rise)",
+  "agents": {
+    "main": [
+      {
+        "output": [
+          {
+            "type": "function_call",
+            "name": "payroll__get_run",
+            "arguments": {
+              "run_id": "pay_2026_10_30",
+              "flagged_only": false,
+              "worker_id": "wrk_0048",
+              "state": null,
+              "response_format": "concise"
+            }
+          }
+        ]
+      },
+      {
+        "output": [
+          {
+            "type": "function_call",
+            "name": "ui__say",
+            "arguments": {
+              "text": "Flora Quinn's gross pay rose {{last.payroll__get_run.data.flagged.0.flags.0.evidence.change_pct}}%, from {{last.payroll__get_run.data.flagged.0.flags.0.evidence.previous_gross_display}} to {{last.payroll__get_run.data.flagged.0.flags.0.evidence.gross_display}}, because she logged {{last.payroll__get_run.data.flagged.0.flags.1.evidence.hours_display}} hours against an average of {{last.payroll__get_run.data.flagged.0.flags.1.evidence.average_hours_display}} over the last {{last.payroll__get_run.data.flagged.0.flags.1.evidence.runs_compared}} runs [{{last.payroll__get_run.resultId}}]."
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "match": "why (is )?october (is )?(so much )?lower",
+  "agents": {
+    "main": [
+      {
+        "output": [
+          {
+            "type": "function_call",
+            "name": "reports__query",
+            "arguments": {
+              "metric": "payroll_cost_by_month",
+              "from": null,
+              "to": null,
+              "group_by": null
+            }
+          }
+        ]
+      },
+      {
+        "expect": {
+          "lastResults": [
+            {
+              "tool": "reports__query",
+              "ok": true,
+              "status": "done"
+            }
+          ]
+        },
+        "output": [
+          {
+            "type": "text",
+            "text": "October is lower because it is only part of a month: {{last.reports__query.data.rows.-1.period_label}} is {{last.reports__query.data.rows.-1.total_display}}, against {{last.reports__query.data.rows.-2.total_display}} for all of {{last.reports__query.data.rows.-2.period_label}}. No contractor payouts have gone out yet this month ({{last.reports__query.data.rows.-1.contractor_display}}, against {{last.reports__query.data.rows.-2.contractor_display}} in {{last.reports__query.data.rows.-2.period_label}}).\n\nThe chart shows payroll cost by month, {{last.reports__query.data.source_phrase}}. Each month splits into gross pay, employer taxes, employer benefits, reimbursements and contractor payouts; the table has every value."
+          }
+        ]
+      }
+    ]
+  }
+}

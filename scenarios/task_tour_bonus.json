@@ -1,19 +1,52 @@
 {
-  "match": "^please (pay|propose)[^.]*\\$1,000 bonus[^.]*\\belise navarro|^please (pay|propose)[^.]*\\belise navarro\\b[^.]*\\$1,000 bonus",
+  "match": "^hardware is short-handed thanksgiving week\\.",
   "agents": {
     "main": [
       {
         "output": [
           {
             "type": "text",
-            "text": "Reading Elise Navarro's record first."
+            "text": "Checking Hardware's people, Thanksgiving-week time off and the Oct 30 payroll first."
           },
           {
             "type": "function_call",
-            "name": "people__get",
+            "name": "people__search",
             "arguments": {
-              "worker_id": "wrk_0017",
-              "response_format": null
+              "department_id": null,
+              "limit": 50,
+              "query": "Hardware",
+              "response_format": "concise",
+              "start_from": null,
+              "start_to": null,
+              "state": null,
+              "status": null
+            }
+          },
+          {
+            "type": "function_call",
+            "name": "time_off__list_requests",
+            "arguments": {
+              "request_id": null,
+              "status": null,
+              "worker_id": null,
+              "department_id": null,
+              "approver": null,
+              "from": "2026-11-23",
+              "to": "2026-11-27",
+              "totals_by": [
+                "worker"
+              ]
+            }
+          },
+          {
+            "type": "function_call",
+            "name": "payroll__get_run",
+            "arguments": {
+              "run_id": "pay_2026_10_30",
+              "flagged_only": true,
+              "worker_id": null,
+              "state": null,
+              "response_format": "concise"
             }
           }
         ]
@@ -22,14 +55,18 @@
         "output": [
           {
             "type": "text",
-            "text": "Proposing the bonus for approval."
+            "text": "Grace Adeyemi and Oscar Lindqvist are approved off that week, and Mira Delgado's pay is blocked with no bank account. Proposing one bonus for the other five."
           },
           {
             "type": "function_call",
             "name": "payroll__propose_off_cycle",
             "arguments": {
               "worker_ids": [
-                "wrk_0017"
+                "wrk_0004",
+                "wrk_0010",
+                "wrk_0011",
+                "wrk_0018",
+                "wrk_0021"
               ],
               "period_start": "2026-10-16",
               "period_end": "2026-10-31",
@@ -37,11 +74,27 @@
               "reason": "bonus",
               "bonuses": [
                 {
-                  "worker_id": "wrk_0017",
-                  "cents": 100000
+                  "worker_id": "wrk_0004",
+                  "cents": 50000
+                },
+                {
+                  "worker_id": "wrk_0010",
+                  "cents": 50000
+                },
+                {
+                  "worker_id": "wrk_0011",
+                  "cents": 50000
+                },
+                {
+                  "worker_id": "wrk_0018",
+                  "cents": 50000
+                },
+                {
+                  "worker_id": "wrk_0021",
+                  "cents": 50000
                 }
               ],
-              "agent_note": null
+              "agent_note": "Thanksgiving-week staffing bonus for Hardware employees not approved off Nov 23 to 27. Mira Delgado is left out: her pay is blocked with no active bank account."
             }
           }
         ]
@@ -50,7 +103,7 @@
         "output": [
           {
             "type": "text",
-            "text": "I read Elise Navarro's record and filed one card.\n[{{last.payroll__propose_off_cycle.proposalId}}] Pays Elise Navarro a $1,000 bonus off-cycle on Friday, Oct 30.\nNext: nothing is paid until a person approves it."
+            "text": "I read Hardware's people, the time off for Nov 23 to 27 and the Oct 30 payroll, and filed one card.\nGrace Adeyemi and Oscar Lindqvist are approved off that week, so they are left out. Ruth Okoro's request is still pending, so she is in.\nMira Delgado is left out for now: her pay is blocked with no active bank account.\n[{{last.payroll__propose_off_cycle.proposalId}}] Pays Imani Ferreira, Ruth Okoro, Samir Haddad, Kofi Mensah and Ben Ashdown a $500 bonus each off-cycle on Friday, Oct 30.\nNext: nothing is paid until a person approves it."
           }
         ]
       },
