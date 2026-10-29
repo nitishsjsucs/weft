@@ -162,7 +162,7 @@ for (const [width, height] of [[1280, 800], [1440, 900]] as const) {
       test.setTimeout(240_000);
       await openStep(page, "cursor-ask");
       await probe(page);
-      for (const id of ["cursor-ask", "handoff", "agent-run", "permissions", "propose", "refuse", "checks", "audit", "memory", "routines", "agent-page", "voice", "platform"]) {
+      for (const id of ["cursor-ask", "handoff", "agent-run", "permissions", "propose", "refuse", "checks", "audit", "memory", "routines", "agent-page", "platform"]) {
         const c = readyCard(page, id);
         await expect(c).toBeVisible({ timeout: 30_000 });
         const step = TOUR_STEPS.find((x) => x.id === id)!;

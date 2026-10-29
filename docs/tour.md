@@ -1,6 +1,6 @@
 # The guided tour
 
-A walkthrough of the agent inside the app (15 steps, 139 s planned, 180 s hard budget): where you can use it, what
+A walkthrough of the agent inside the app (14 steps, 131 s planned, 180 s hard budget): where you can use it, what
 it can reach, how it stays safe, what it remembers and what runs on its own. On four steps the person asks the agent
 a real question themselves (Nitish, 2026-10-28: "let me do the right clicks on my own and ask the questions on my
 own"), live on a real model when the server runs with `WEFT_LLM=openai` and scripted in tests. Under autoplay the tour
@@ -33,9 +33,8 @@ built for the desk (1280 px and wider); narrower windows still get a plain card,
 | 10 | memory | Memory, the tax letter procedure | Memory you can read | Rings the note, with its links and history marked |
 | 11 | routines | Routines | Work that runs itself | Rings the gallery |
 | 12 | agent-page | Agent | All your conversations | Rings the list, with Needs you and Background marked |
-| 13 | voice | Home, panel open | Talk to it | Rings the panel's mic; the card offers Read aloud, which reads an answer from this tour |
-| 14 | platform | Settings | Works with your other tools | Rings the MCP card (hosted), else the agent settings card |
-| 15 | finish | same | That's the tour | Replay, Reset workspace data, Finish |
+| 13 | platform | Settings | Works with your other tools | Rings the MCP card: on the hosted build it connects a client, locally it names `pnpm mcp:config` (Nitish, 2026-10-28: the voice step went, and the card says only what both builds show) |
+| 14 | finish | same | That's the tour | Replay, Reset workspace data, Finish |
 
 The copy is conversational on purpose (Nitish, 2026-10-28): second person, plain words, one idea per card, no jargon,
 no hype, no exclamation marks. The unit test checks titles stay a few words, bodies stay at two short sentences, and
@@ -64,7 +63,7 @@ record, are under Measured.
 
 | File | What it holds |
 |---|---|
-| `steps.ts` | The 15 steps as pure data (route, target, fallbacks, copy, action, seconds, timeouts, the ask), the prompts and the budget math |
+| `steps.ts` | The 14 steps as pure data (route, target, fallbacks, copy, action, seconds, timeouts, the ask), the prompts and the budget math |
 | `engine.ts` | The state machine (idle, preflight, reset, resume, running, done), sessionStorage persistence, preflight, what the end restores |
 | `tour-provider.tsx` | Runs each step: navigate, set the panel, locate (MutationObserver plus rAF, 5 s), ring, then Next or the ask |
 | `shell-bridge.tsx`, `bridge.ts` | The agent panel and its thread (run ids, the run a hand-off moved to) the app shell hands to the tour |
@@ -114,7 +113,7 @@ tour runs (`rightPressIsOurs` has no tour rule). The tour card stays the tour's:
 never a question about the card. Escape that the agent holds (agent mode on, or a card of the cursor assistant open)
 is the agent's: it leaves agent mode, a layer at a time, and the tour stays on its step (`agentHoldsEscape`); with
 nothing of the agent's open, Escape exits the tour as before. The step leaves agent mode when it ends (`leave()`), and
-the voice step reads a line aloud through the seam (`readAloud(text)`, never the microphone).
+`readAloud(text)` stays on the seam for a step that reads a line aloud (no step does since the voice step went).
 
 The tour never approves, denies or undoes anything and never moves the clock. The one setting it changes,
 `chatCanPropose`, goes back to what it was on finish or exit (`restorePlan`); a replay keeps what it was, a reset
@@ -180,5 +179,5 @@ step's start, when each question was answered, and every note and status line a 
 ## Screenshots
 
 `TOUR_SHOTS=1 pnpm e2e:tour tour-complete` saves the screen at every step, once its card is ready, to
-`docs/screenshots/tour/` (or `SHOTS_DIR`), named by step number and id (`01-welcome.png` to `15-finish.png`). An ask
+`docs/screenshots/tour/` (or `SHOTS_DIR`), named by step number and id (`01-welcome.png` to `14-finish.png`). An ask
 step is shot before the reader asks: what it rings, where to ask, and the question to copy.

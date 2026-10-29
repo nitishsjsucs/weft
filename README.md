@@ -60,13 +60,13 @@ under the recording (every row it adds must be new and the action chain must con
 
 ### The guided tour
 
-A walkthrough of the agent inside the app: 15 steps, about 2.5 minutes at its planned pace, with a hard budget of 180
+A walkthrough of the agent inside the app: 14 steps, a little over 2 minutes at its planned pace, with a hard budget of 180
 seconds. It shows where you can use the agent (you right-click Flora Quinn's row on the draft payroll and ask why her
 pay jumped, then right-click the totals and ask for a chart, which moves over into the panel), what it can reach (your
 own permissions), how it stays safe (a bonus you ask for becomes a proposal that waits for a person, asking it to
 approve the payroll gets a check of the facts and a no, and every answer's numbers are checked against what it read),
-what it keeps on the record and in memory, what runs on its own (routines, background work on the Agent page), that it
-can read answers aloud, and how other tools reach it over MCP and the API.
+what it keeps on the record and in memory, what runs on its own (routines, background work on the Agent page), and how other AI tools reach it over MCP, where
+anything they ask to change still waits for a person.
 
 On the four ask steps you do the asking (Nitish, 2026-10-28): the card rings where to ask (the row or totals to
 right-click, or the agent panel's toggle and then its composer) and offers a question you can click to copy. Any
@@ -850,7 +850,7 @@ On the rich profile (retaken on 2026-10-23 with the recorded showcase runs and o
 
 The guided tour, one shot per step on the scripted provider (`TOUR_SHOTS=1 pnpm e2e:tour tour-complete`, retaken on
 2026-10-28 for the agent tour; an ask step is shot as the reader first sees it, with where to ask and the question to
-copy), in [docs/screenshots/tour/](docs/screenshots/tour): `01-welcome` to `15-finish`, named by step.
+copy), in [docs/screenshots/tour/](docs/screenshots/tour): `01-welcome` to `14-finish`, named by step.
 
 Flows on the base world, retaken on 2026-10-23 for the sidebar's Agent item and on 2026-10-26 for the UI revamp with `pnpm screenshots`
 (`e2e/screens/capture.screens.ts`: the e2e dev runner and a fresh world for each group):

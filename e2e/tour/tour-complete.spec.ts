@@ -9,8 +9,6 @@ import { fileURLToPath } from "node:url";
 // TOUR_SHOTS=1 also saves the screen at every step (once its card is ready) to docs/screenshots/tour/ (or SHOTS_DIR),
 // named by step number and id. The shot is taken inside the step's reading time, so the pace is unchanged.
 const SHOTS = process.env.TOUR_SHOTS === "1" ? (process.env.SHOTS_DIR ?? fileURLToPath(new URL("../../docs/screenshots/tour", import.meta.url))) : null;
-/** Steps whose own target exists only on the hosted build (the MCP card in Settings): locally they ring their fallback. */
-const HOSTED_ONLY = new Set(["platform"]);
 
 test("completes the whole tour on the scripted provider in 180 s or less", async ({ page, weft, world, consoleErrors }, info) => {
   test.setTimeout(240_000);
@@ -46,7 +44,7 @@ test("completes the whole tour on the scripted provider in 180 s or less", async
       if (world.rich) {
         expect(found, `${step.id} target found on the rich world`).toBe(true);
         // The step's own selector, not a fallback: the rich world carries everything the tour points at.
-        if (!HOSTED_ONLY.has(step.id)) expect.soft(await c.getAttribute("data-target-match"), `${step.id} matched its own target`).toBe("primary");
+        expect.soft(await c.getAttribute("data-target-match"), `${step.id} matched its own target`).toBe("primary");
       }
       if (found) {
         await expect(page.locator('[data-tour-ring][data-target-found="true"]')).toBeVisible();
@@ -99,10 +97,6 @@ test("completes the whole tour on the scripted provider in 180 s or less", async
     }
     if (step.id === "checks" && world.rich) {
       await expect(page.locator('[data-tour~="run-check"]').first(), "the first answer's check").toContainText("Answer checked against what it read");
-    }
-    if (step.id === "voice") {
-      // Read aloud is offered and never needs the microphone; the tour does not press it here.
-      await expect(readyCard(page, step.id).getByRole("button", { name: "Read aloud" })).toBeVisible();
     }
 
     if (step.action !== "ask" || !found) await shoot();

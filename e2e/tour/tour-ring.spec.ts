@@ -39,15 +39,6 @@ test.describe("laptop, agent panel docked", () => {
     await page.addInitScript(() => { try { localStorage.setItem("weft.agentOpen", "1"); } catch { /* blocked */ } });
   });
 
-  test("the mic at the bottom of the docked agent panel", async ({ page, world }) => {
-    void world;
-    const r = await openStep(page, "voice");
-    expectComplete(r, "voice");
-    const ring = r.rings.find((x) => x.kind === "ring")!;
-    const vp = page.viewportSize()!;
-    expect(ring.box.bottom).toBeLessThanOrEqual(vp.height);
-    expect(ring.box.right).toBeLessThanOrEqual(vp.width);
-  });
 
   test("the agent's permissions row at the matrix's edges", async ({ page, world }) => {
     void world;

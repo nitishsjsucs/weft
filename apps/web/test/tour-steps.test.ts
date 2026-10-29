@@ -27,9 +27,9 @@ const DASH = new RegExp(`[${String.fromCharCode(0x2013)}${String.fromCharCode(0x
 const sentences = (t: string) => t.split(/(?<=[.!?])\s+/).filter(Boolean).length;
 
 describe("tour steps", () => {
-  it("has 15 steps about the agent, with unique ids in order, from the welcome to the finish", () => {
+  it("has 14 steps about the agent, with unique ids in order, from the welcome to the finish", () => {
     expect(TOUR_STEPS.map((s) => s.id)).toEqual([
-      "welcome", "cursor-ask", "handoff", "agent-run", "permissions", "propose", "refuse", "checks", "audit", "memory", "routines", "agent-page", "voice", "platform", "finish",
+      "welcome", "cursor-ask", "handoff", "agent-run", "permissions", "propose", "refuse", "checks", "audit", "memory", "routines", "agent-page", "platform", "finish",
     ]);
     TOUR_STEPS.forEach((s, i) => expect(s.n).toBe(i + 1));
     expect(TOUR_STEPS[0]!.target).toBeNull();
@@ -76,9 +76,9 @@ describe("tour steps", () => {
     expect(TOUR_STEPS.filter((s) => /\byou(r|'re|'ll)?\b/i.test(s.body)).length).toBeGreaterThanOrEqual(10);
   });
 
-  it("plans about 2.5 minutes, and at most 180 s with every hard timeout spent in full", () => {
+  it("plans about 2 minutes, and at most 180 s with every hard timeout spent in full", () => {
     const planned = TOUR_STEPS.reduce((t, s) => t + s.seconds, 0);
-    expect(planned).toBe(139);
+    expect(planned).toBe(131);
     const worst = planned + TOUR_STEPS.reduce((t, s) => t + (s.hardMs ? s.hardMs / 1000 - s.seconds : 0), 0);
     expect(worst).toBeLessThanOrEqual(180);
   });

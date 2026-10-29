@@ -256,19 +256,13 @@ export const TOUR_STEPS: readonly TourStep[] = [
     action: "next", seconds: 9,
   },
   {
-    id: "voice", n: 13, route: { kind: "path", path: "/app" }, target: '[data-tour~="agent-mic"]', fallbacks: ['[data-tour~="agent-composer"]'], panel: "open", readAloud: true,
-    title: "Talk to it",
-    body: "You can ask out loud with the mic, and it can read answers back. Press Read aloud to hear one.",
-    action: "next", seconds: 8,
-  },
-  {
-    id: "platform", n: 14, route: { kind: "path", path: "/app/settings" }, target: '[data-tour~="settings-mcp"]', fallbacks: ['[data-tour~="settings-agent"]'],
+    id: "platform", n: 13, route: { kind: "path", path: "/app/settings" }, target: '[data-tour~="settings-mcp"]', fallbacks: ['[data-tour~="settings-agent"]'],
     title: "Works with your other tools",
-    body: "Other apps and AI tools can use Weft too, through MCP and the API. Daily spending limits keep the costs in check.",
+    body: "Other AI tools can use Weft too, through MCP. Anything they want to change still waits for a person to approve it.",
     action: "next", seconds: 8,
   },
   {
-    id: "finish", n: 15, route: { kind: "same" }, target: null,
+    id: "finish", n: 14, route: { kind: "same" }, target: null,
     title: "That's the tour",
     body: "Right-click anywhere or open the panel to ask the agent something. You can replay the tour or reset the workspace data.",
     action: "finish", seconds: 8,

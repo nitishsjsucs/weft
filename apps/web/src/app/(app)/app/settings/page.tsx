@@ -20,7 +20,12 @@ export default function SettingsPage() {
           <div className="min-w-0 flex-1"><div className="text-2 font-medium">MCP</div><div className="mt-1 text-1 text-gray-10">Use Weft's tools on your company from an MCP client, over Streamable HTTP.</div></div>
           <McpConnectButton />
         </div>
-      ) : null}
+      ) : (
+        <div className="mt-6 rounded-lg border border-[var(--app-border)] p-4" data-testid="settings-mcp" data-tour="settings-mcp">
+          <div className="text-2 font-medium">MCP</div>
+          <div className="mt-1 text-1 text-gray-10">Use Weft's tools on your company from an MCP client such as Claude Desktop. Run <code className="rounded bg-gray-3 px-1">pnpm mcp:config</code> in this checkout for a config to paste. Write tools only create proposals that a person approves here.</div>
+        </div>
+      )}
       <div className="mt-6 grid gap-3 tablet:grid-cols-3" data-testid="settings-more">
         {MORE.map((m) => (
           <Link key={m.href} href={m.href} className="rounded-lg border border-[var(--app-border)] p-4 hover:bg-gray-2">

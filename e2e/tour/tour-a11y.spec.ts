@@ -42,5 +42,5 @@ test("screen readers: the card is a named dialog with a progressbar and named bu
   const ask = page.getByRole("dialog", { name: "Only people approve" });
   await expect(ask.getByRole("button", { name: `${TOUR_COPY.copy}: ${TOUR_REFUSE_PROMPT}` })).toBeVisible({ timeout: 10_000 });
   await expect(ask.getByRole("button", { name: TOUR_COPY.skip })).toBeVisible();
-  await expect(page.locator("[data-tour-live]")).toContainText("Step 7 of 15: Only people approve");
+  await expect(page.locator("[data-tour-live]")).toContainText("Step 7 of 14: Only people approve");
 });
