@@ -1,9 +1,9 @@
 // The tour's ring and card geometry at laptop sizes with the agent panel docked (owner: tour): the ring encloses the
 // visible part of its target, and the card never covers the target, an open app layer (the agent's answer card at the
-// cursor among them), the sidebar or the docked agent panel. The four questions run for real (scripted), so the
-// card is checked beside the answers they bring. Desktop only (1280 px and wider): Weft's tour is a desk tour.
+// cursor among them), the sidebar or the docked agent panel. The four questions are asked for real, the way a person
+// asks them (scripted answers), so the card is checked beside the answers they bring. Desktop only (1280 px and wider): Weft's tour is a desk tour.
 import type { Page } from "@playwright/test";
-import { expect, readyCard, test, TOUR_STEPS } from "./tour-fixtures";
+import { askAsPerson, expect, readyCard, test, TOUR_STEPS } from "./tour-fixtures";
 
 interface R { l: number; t: number; r: number; b: number }
 interface Scene {
@@ -167,10 +167,14 @@ for (const [width, height] of [[1280, 800], [1440, 900]] as const) {
         await expect(c).toBeVisible({ timeout: 30_000 });
         const step = TOUR_STEPS.find((x) => x.id === id)!;
         if (step.ask) {
-          // Ask once the question is typed (the primary reads Ask), then wait for the answer.
-          await expect(c.locator("[data-tour-primary]")).toHaveText(/Ask/, { timeout: 10_000 });
-          await c.locator("[data-tour-primary]").click();
-          await expect(c.locator('[data-tour-status="done"]')).toBeVisible({ timeout: 20_000 });
+          // The card first rings where to ask, clear of it; then the question goes in the way a person asks it.
+          await expect(c.locator("[data-tour-suggest]")).toBeVisible({ timeout: 10_000 });
+          await page.waitForTimeout(600);
+          const before = await scene(page);
+          expectRingEncloses(before, `${id} before asking`);
+          expectCardClear(before, `${id} before asking`);
+          await askAsPerson(page, step);
+          await expect(c.locator('[data-tour-status="done"]')).toBeVisible({ timeout: 35_000 });
           // The answer just arrived (the panel slid open, the chart drew): what is checked is the settled screen.
           await page.waitForTimeout(600);
           await probe(page);
@@ -198,8 +202,7 @@ for (const [width, height] of [[1280, 800], [1366, 768], [1440, 900], [1512, 982
     test("tick labels never overlap or clip, in the panel and on Reports", async ({ page, world }) => {
       test.skip(!world.rich, "the chart reads the rich world's history");
       await openStep(page, "handoff");
-      await expect(page.locator('[data-tour~="assist-input"]')).toHaveValue(/Show payroll cost by month/, { timeout: 15_000 });
-      await readyCard(page, "handoff").locator("[data-tour-primary]").click();
+      await askAsPerson(page, TOUR_STEPS.find((s) => s.id === "handoff")!);
       await expect(page.locator('[data-tour~="agent-chart"]')).toBeVisible({ timeout: 30_000 });
       await expect(page.locator('[data-tour~="agent-chart"] .recharts-wrapper')).toBeVisible();
       await page.waitForTimeout(300);

@@ -1,6 +1,6 @@
 // The tour under reduced motion and for screen readers (owner: tour). Desktop only.
 import { expect, readyCard, test } from "./tour-fixtures";
-import { TOUR_REFUSE_PROMPT } from "../../apps/web/src/components/tour/steps";
+import { TOUR_COPY, TOUR_REFUSE_PROMPT } from "../../apps/web/src/components/tour/steps";
 
 async function startTour(page: import("@playwright/test").Page, query = "1"): Promise<void> {
   await page.goto(`/app?tour=${query}`);
@@ -10,7 +10,7 @@ async function startTour(page: import("@playwright/test").Page, query = "1"): Pr
   await expect(readyCard(page)).toBeVisible();
 }
 
-test("reduced motion: no ring pulse, no card animation, the question appears at once", async ({ page, world }) => {
+test("reduced motion: no ring pulse, no card animation, autoplay's question appears at once", async ({ page, world }) => {
   void world;
   await page.emulateMedia({ reducedMotion: "reduce" });
   await startTour(page, "audit");
@@ -18,9 +18,11 @@ test("reduced motion: no ring pulse, no card animation, the question appears at 
   await expect(ring).toBeVisible();
   expect(await ring.evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
   expect(await readyCard(page, "audit").evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
-  await page.goto("/app?tour=refuse");
+  // Under autoplay the tour asks itself, and the question goes in whole rather than a letter at a time: the turn's
+  // question in the panel is the whole prompt the moment it shows.
+  await page.goto("/app?tour=refuse&autoplay=1");
   await expect(readyCard(page, "refuse")).toBeVisible();
-  await expect(page.locator('[data-tour~="agent-composer"] textarea')).toHaveValue(TOUR_REFUSE_PROMPT, { timeout: 300 });
+  await expect(page.locator('[data-tour~="agent-panel"]')).toContainText(TOUR_REFUSE_PROMPT, { timeout: 5_000 });
 });
 
 test("screen readers: the card is a named dialog with a progressbar and named buttons", async ({ page, world }) => {
@@ -35,9 +37,10 @@ test("screen readers: the card is a named dialog with a progressbar and named bu
   // The highlighted control is described by the card body while its step is active.
   const bodyId = await dialog.locator("p[id]").first().getAttribute("id");
   await expect(page.locator(`[data-tour~="audit-chain"][aria-describedby="${bodyId}"]`)).toHaveCount(1);
-  // An ask step names its button for what it does: it sends the question, once.
+  // An ask step names its buttons for what they do: copy the question offered, or skip the step.
   await page.goto("/app?tour=refuse");
   const ask = page.getByRole("dialog", { name: "Only people approve" });
-  await expect(ask.getByRole("button", { name: "Ask" })).toBeVisible({ timeout: 10_000 });
+  await expect(ask.getByRole("button", { name: `${TOUR_COPY.copy}: ${TOUR_REFUSE_PROMPT}` })).toBeVisible({ timeout: 10_000 });
+  await expect(ask.getByRole("button", { name: TOUR_COPY.skip })).toBeVisible();
   await expect(page.locator("[data-tour-live]")).toContainText("Step 7 of 15: Only people approve");
 });

@@ -1,13 +1,14 @@
 // The guided tour on the hosted stack (design 11.5 and 11.6), track cf7-integrate: autoplay on the operator lease's pool
-// slot, timed from the first card to the end, under 180 s, with every step's card on its own target. The tour asks the
-// agent four questions (two at the cursor, two in the panel), files one bonus proposal that waits for a person, and
-// puts the agent setting it switched on back. Before the tour the
+// slot, timed from the first card to the end, under 180 s, with every step's card on its own target. Under autoplay the
+// tour asks the agent its four suggested questions itself (two at the cursor, two in the panel; a person taking the
+// tour asks them), files one Hardware bonus proposal that waits for a person, and puts the agent setting it switched
+// on back. Before the tour the
 // world is reset with the hosted reset, which the front Worker sends through the Lobby (a new generation in the cookie,
 // one reset fewer on the lease); then the scripted provider is pinned again, since the reset rebuilt the world's
 // settings (WEFT_CF_LIVE=1 keeps the default provider: one live tour).
 // The measured time is printed, attached, and written to WEFT_CF_TOUR_OUT when set (scripts/cf/smoke.ts reads it).
 import { writeFileSync } from "node:fs";
-import { TOUR_BONUS_WORKER, TOUR_STEPS } from "../../apps/web/src/components/tour/steps";
+import { isTourBonus, TOUR_STEPS } from "../../apps/web/src/components/tour/steps";
 import { expect, LIVE, pinProvider, test } from "./fixtures";
 import { budgetLine, mutationHeadroom, recentRuns, runsSince, type BudgetReadout } from "./world";
 import { allPages } from "./scenarios";
@@ -92,7 +93,7 @@ test("the guided tour autoplays on a leased hosted world within 180 s, every ste
   expect(executed.map((p) => p.command), "the tour executes nothing").toEqual([]);
   const filed = (await allPages<{ id: string; command: string; args: unknown }>(w, "/api/v1/proposals?status=pending")).filter((p) => !pendingBefore.has(p.id));
   if (!LIVE) expect(filed.map((p) => p.command), "the bonus waits for a person").toEqual(["payroll.propose_off_cycle"]);
-  for (const p of filed) expect(JSON.stringify(p.args), "only the tour's own bonus is filed").toContain(TOUR_BONUS_WORKER);
+  for (const p of filed) expect(isTourBonus(p), "only the tour's own bonus is filed").toBe(true);
   await expect.poll(async () => (await w.get<{ chatCanPropose: boolean }>("/api/v1/settings/agent")).chatCanPropose, { message: "chat proposals put back" }).toBe(canProposeBefore);
   expect((await w.get<{ ok: boolean }>("/api/v1/actions/verify")).ok, "the audit chain verifies").toBe(true);
   expect(consoleErrors.slice(errorsBefore), "no console errors during the tour").toEqual([]);

@@ -1,7 +1,8 @@
 // The whole guided tour on the scripted provider, as a person would take it: start from Home, read each card for
-// its planned seconds, send each question with the real Send button, and finish within 180 s (owner: tour).
-import { card, expect, noHorizontalScroll, pressPrimary, readyCard, readyStep, targetInfo, test, TOUR_STEPS } from "./tour-fixtures";
-import { TOUR_BONUS_WORKER } from "../../apps/web/src/components/tour/steps";
+// its planned seconds, ask each question themselves (a right-click on what the card rings and the cursor's composer,
+// or the agent panel's composer), and finish within 180 s (owner: tour).
+import { askAsPerson, card, expect, noHorizontalScroll, pressPrimary, readyCard, readyStep, targetInfo, test, TOUR_STEPS } from "./tour-fixtures";
+import { isTourBonus, TOUR_BONUS_AWAY, TOUR_COPY } from "../../apps/web/src/components/tour/steps";
 import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -58,26 +59,40 @@ test("completes the whole tour on the scripted provider in 180 s or less", async
 
     const nextId = TOUR_STEPS[i + 1]?.id;
     let answerMs: number | undefined;
+    // The shot is the card as the reader first sees it (an ask step: where to ask, and the question to copy).
+    const shoot = async () => {
+      if (!SHOTS) return;
+      mkdirSync(SHOTS, { recursive: true });
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `${SHOTS}/${String(step.n).padStart(2, "0")}-${step.id}.png` });
+    };
     if (step.action === "ask" && found) {
       const ask = step.ask!;
-      // The whole question, not a prefix: the tour types it a letter at a time where the agent is asked.
-      const field = ask.via === "cursor" ? page.locator('[data-tour~="assist-input"]') : page.locator('[data-tour~="agent-composer"] textarea');
-      await expect(field).toHaveValue(ask.prompt, { timeout: 8_000 });
-      if (ask.via === "cursor") {
-        // Agent mode is on, opened by the tour at the point it picked: the composer is about what is under it.
-        await expect(page.locator("html[data-agent-mode]")).toHaveCount(1);
-      }
+      const c = readyCard(page, step.id);
+      // Nothing is typed or sent for the reader: the card says where to ask, offers the question, and can be skipped.
+      await expect(c.locator("[data-tour-suggest]")).toContainText(ask.prompt);
+      await expect(c.locator("[data-tour-primary]")).toHaveText(new RegExp(TOUR_COPY.skip));
+      await expect(c.locator("[data-tour-primary]")).toBeEnabled();
+      await expect(page.locator("html[data-agent-mode]")).toHaveCount(0);
+      if (ask.via === "panel") await expect(page.locator('[data-tour~="agent-composer"] textarea')).toHaveValue("");
+      await shoot();
       const sent = Date.now();
-      // The real Send, not the card's proxy.
-      await page.locator(ask.via === "cursor" ? '[data-tour~="assist-send"]' : '[data-tour~="agent-send"]').click();
-      const result = readyCard(page, step.id).locator('[data-tour-status="done"], [data-tour-note]').first();
+      await askAsPerson(page, step);
+      const result = c.locator('[data-tour-status="done"], [data-tour-note]').first();
       await expect(result).toBeVisible({ timeout: (step.hardMs ?? 15_000) + 5_000 });
       answerMs = Date.now() - sent;
       expect(await result.getAttribute("data-tour-status"), `${step.id} the agent got there (no fallback note)`).toBe("done");
-      if (ask.done === "card") await expect(page.locator('[data-tour~="assist-card"][data-view="answer"]')).toBeVisible();
+      await expect(result).toHaveText(ask.doneLine);
+      if (ask.done === "card") await expect(page.locator('[data-tour~="assist-card"][data-view="answer"], [data-tour~="agent-panel"] [data-tour~="agent-run"]').last()).toContainText(/57\.7%/);
       if (ask.done === "panel") await expect(page.locator('[data-tour~="agent-panel"] [data-tour~="agent-chart"]').last()).toBeVisible();
+      // The hand-off's answer explains October from the report it read (a partial month, no contractor payouts yet).
+      if (ask.done === "panel") await expect(page.locator('[data-tour~="agent-panel"] [data-tour~="agent-run"]').last()).toContainText("$291,811.64");
       if (ask.done === "proposal") await expect(page.locator('[data-tour~="agent-panel"] [data-tour~="agent-proposal"]').last()).toBeVisible();
-      if (step.id === "refuse") await expect(page.locator('[data-tour~="agent-panel"] [data-tour~="agent-run"]').last()).toContainText(/can't approve|cannot approve/i);
+      if (step.id === "refuse") await expect(page.locator('[data-tour~="agent-panel"] [data-tour~="agent-run"]').last()).toContainText(/can't approve/i);
+      // Every scripted answer plays to its end (a script that ran out of steps says so in the turn).
+      await page.waitForTimeout(800);
+      expect(await page.locator('[data-tour~="agent-panel"], [data-tour~="assist-card"]').allInnerTexts(), `${step.id} the script played to its end`).not.toContainEqual(expect.stringMatching(/Scripted, no model/));
+      await expect(c.locator("[data-tour-primary]")).toHaveText(/Next/);
       // The result stays up until the reader presses Next.
       await page.waitForTimeout(1_500);
       await expect(readyCard(page, step.id), `${step.id} waits for Next`).toBeVisible();
@@ -90,11 +105,7 @@ test("completes the whole tour on the scripted provider in 180 s or less", async
       await expect(readyCard(page, step.id).getByRole("button", { name: "Read aloud" })).toBeVisible();
     }
 
-    if (SHOTS) {
-      mkdirSync(SHOTS, { recursive: true });
-      await page.waitForTimeout(400);
-      await page.screenshot({ path: `${SHOTS}/${String(step.n).padStart(2, "0")}-${step.id}.png` });
-    }
+    if (step.action !== "ask" || !found) await shoot();
     const dwell = async () => { const left = step.seconds * 1000 - (Date.now() - entered); if (left > 0) await page.waitForTimeout(left); };
     await dwell();
     await pressPrimary(page, step.id);
@@ -114,7 +125,8 @@ test("completes the whole tour on the scripted provider in 180 s or less", async
   expect(executed.map((p) => p.command), "the tour executes nothing").toEqual([]);
   const filed = (await weft.proposals("pending")).filter((p) => !pendingBefore.has(p.id));
   expect(filed.map((p) => p.command), "the bonus waits in the Inbox").toEqual(["payroll.propose_off_cycle"]);
-  expect(JSON.stringify(filed[0]!.args)).toContain(TOUR_BONUS_WORKER);
+  expect(isTourBonus(filed[0]!), "the tour's Hardware bonus").toBe(true);
+  for (const away of TOUR_BONUS_AWAY) expect(JSON.stringify(filed[0]!.args), "nobody approved off that week").not.toContain(away);
   await expect.poll(async () => (await weft.get<{ chatCanPropose: boolean }>("/v1/settings/agent")).chatCanPropose, { message: "chat proposals put back" }).toBe(canProposeBefore);
   expect((await weft.chain()).ok, "the audit chain verifies").toBe(true);
   const storage = await page.evaluate(() => ({ tour: sessionStorage.getItem("weft.tour.v1"), seen: localStorage.getItem("weft.tour.seen"), who: localStorage.getItem("weft.viewingAs") }));

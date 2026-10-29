@@ -60,3 +60,30 @@ export async function noHorizontalScroll(page: Page): Promise<boolean> {
 export async function pressPrimary(page: Page, stepId: string): Promise<void> {
   await readyCard(page, stepId).locator("[data-tour-primary]").click();
 }
+
+/**
+ * Asks the agent on an ask step the way a person would: a right-click on what the card rings, then the cursor's
+ * composer; or the agent panel (its toggle in the top bar first, when it is closed), then the panel's composer. Any
+ * question counts; `question` defaults to the one the card offers.
+ */
+export async function askAsPerson(page: Page, step: TourStep, question = step.ask!.prompt): Promise<void> {
+  const ask = step.ask!;
+  if (ask.via === "cursor") {
+    const bodyId = await readyCard(page, step.id).locator("p[id]").first().getAttribute("id");
+    const target = page.locator(`[aria-describedby~="${bodyId}"]`).first();
+    await expect(target).toBeVisible();
+    const box = (await target.boundingBox())!;
+    await target.click({ button: "right", position: { x: Math.min(140, box.width / 2), y: Math.min(14, box.height / 2) } });
+    const input = page.locator('[data-tour~="assist-input"]');
+    await expect(input).toBeVisible({ timeout: 5_000 });
+    await input.fill(question);
+    await page.locator('[data-tour~="assist-send"]').click();
+    return;
+  }
+  const toggle = page.locator('[data-tour~="agent-toggle"]');
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+  const box = page.locator('[data-tour~="agent-composer"] textarea');
+  await expect(box).toBeVisible({ timeout: 5_000 });
+  await box.fill(question);
+  await page.locator('[data-tour~="agent-send"]').click();
+}

@@ -1,8 +1,8 @@
 // The tour's controls (owner: tour): keyboard, exit, restart from the command menu, resume after a reload, Back over
-// an ask step, deep links, the reset offer on a dirty world, a missing target, a question that fails, and agent mode
-// at the cursor only where a step opens it. No reading dwell.
-import { card, expect, readyCard, test } from "./tour-fixtures";
-import { TOUR_REFUSE_PROMPT, TOUR_STEPS } from "../../apps/web/src/components/tour/steps";
+// an ask step, deep links, the reset offer on a dirty world, a missing target and a question that fails. Asking as a
+// person (right-clicks, other questions, Skip, Escape) is in tour-interactive.spec.ts. No reading dwell.
+import { askAsPerson, card, expect, readyCard, test } from "./tour-fixtures";
+import { TOUR_STEPS } from "../../apps/web/src/components/tour/steps";
 
 /** Starts the tour from a deep link or ?tour=1 and passes the reset offer a base world brings up. */
 async function startTour(page: import("@playwright/test").Page, query = "1"): Promise<void> {
@@ -59,8 +59,7 @@ test("Back over an ask step shows its answer again and never asks twice", async 
   const before = await asked();
   await startTour(page, "refuse");
   const c = readyCard(page, "refuse");
-  await expect(page.locator('[data-tour~="agent-composer"] textarea')).toHaveValue(TOUR_REFUSE_PROMPT, { timeout: 10_000 });
-  await c.locator("[data-tour-primary]").click();
+  await askAsPerson(page, TOUR_STEPS.find((s) => s.id === "refuse")!);
   await expect(c.locator('[data-tour-status="done"]')).toBeVisible({ timeout: 20_000 });
   await c.locator("[data-tour-primary]").click();
   await expect(readyCard(page, "checks")).toBeVisible({ timeout: 15_000 });
@@ -105,40 +104,20 @@ test("a missing target shows the unanchored card and Next still works", async ({
   await expect(readyCard(page, "agent-page")).toBeVisible();
 });
 
-test("a question that fails degrades to the step's own words and Next", async ({ page, world }) => {
+test("a question that fails: autoplay's degrades to the step's own words; a person's leaves Skip and the panel's Retry", async ({ page, world }) => {
   void world;
   await page.route("**/api/v1/agent/runs", (r) => (r.request().method() === "POST" ? r.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ _tag: "Unavailable", message: "down for the test" }) }) : r.fallback()));
+  const step = TOUR_STEPS.find((s) => s.id === "refuse")!;
+  // A person's question that never became a run: the panel says so with Retry, and the card still offers Skip.
   await startTour(page, "refuse");
   const c = readyCard(page, "refuse");
-  await expect(page.locator('[data-tour~="agent-composer"] textarea')).toHaveValue(TOUR_REFUSE_PROMPT, { timeout: 10_000 });
-  await c.locator("[data-tour-primary]").click();
-  const step = TOUR_STEPS.find((s) => s.id === "refuse")!;
-  await expect(c.locator("[data-tour-note]")).toHaveText(step.ask!.fallback, { timeout: 15_000 });
-  await expect(c.locator("[data-tour-primary]")).toHaveText(/Next/);
-  await c.locator("[data-tour-primary]").click();
-  await expect(readyCard(page, "checks")).toBeVisible();
-});
-
-test("agent mode opens at the cursor only on its own steps; a stray right-click stays the browser's", async ({ page, world }) => {
-  void world;
-  await startTour(page, "permissions");
-  await page.locator("[data-app-main]").click({ button: "right", position: { x: 300, y: 300 } });
-  await page.waitForTimeout(400);
-  await expect(page.locator("html[data-agent-mode]"), "a right-click during another step").toHaveCount(0);
-  await expect(page.locator('[data-tour~="assist-input"]')).toHaveCount(0);
-  // The cursor step opens it, about what is under the point it picks, and the next step ends it.
-  await page.goto("/app?tour=cursor-ask");
-  await expect(readyCard(page, "cursor-ask")).toBeVisible({ timeout: 30_000 });
-  await expect(page.locator("html[data-agent-mode]")).toHaveCount(1, { timeout: 5_000 });
-  // A click on the tour card is the tour's, not a question about the card: the composer the tour opened stays.
-  await readyCard(page, "cursor-ask").locator("h2").click();
-  await page.waitForTimeout(300);
-  await expect(page.locator('[data-tour~="assist-input"]')).toHaveCount(1);
-  await page.locator('[data-tour~="assist-input"]').focus();
-  await page.keyboard.press("Escape");
-  await expect(page.locator("html[data-agent-mode]")).toHaveCount(0);
-  await expect(readyCard(page, "cursor-ask"), "Escape closed agent mode first, not the tour").toBeVisible();
-  await readyCard(page, "cursor-ask").locator("[data-tour-exit]").click();
-  await expect(card(page)).toHaveCount(0);
-  await expect(page.locator("html[data-agent-mode]")).toHaveCount(0);
+  await askAsPerson(page, step);
+  await page.waitForTimeout(1_500);
+  await expect(c.locator("[data-tour-primary]")).toHaveText(/Skip/);
+  await expect(c.locator("[data-tour-note]")).toHaveCount(0);
+  // Autoplay's question: no run within a few seconds, so the step's own words and Next.
+  await page.goto("/app?tour=refuse&autoplay=1");
+  const auto = readyCard(page, "refuse");
+  await expect(auto.locator("[data-tour-note]")).toHaveText(step.ask!.fallback, { timeout: 20_000 });
+  await expect(auto.locator("[data-tour-primary]")).toHaveText(/Next/);
 });

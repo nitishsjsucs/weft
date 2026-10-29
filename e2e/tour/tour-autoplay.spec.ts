@@ -1,9 +1,9 @@
 // Autoplay paces the whole tour by itself: open /app?tour=1&autoplay=1, touch nothing, and it finishes within
-// 180 s (owner: tour). On a world that is not a clean rich one, the reset offer is the one thing the test answers.
+// 180 s (owner: tour). Nobody is there to ask, so the tour asks each suggested question itself. On a world that is not a clean rich one, the reset offer is the one thing the test answers.
 // Each step's start, and every note and status line a card showed, is printed, so a live pass (WEFT_TOUR_LIVE=1)
 // shows where the agent was slow or fell back.
 import { card, expect, readyCard, test } from "./tour-fixtures";
-import { TOUR_BONUS_WORKER, TOUR_STEPS } from "../../apps/web/src/components/tour/steps";
+import { isTourBonus, TOUR_STEPS } from "../../apps/web/src/components/tour/steps";
 
 test("autoplay finishes the tour by itself within 180 s", async ({ page, weft, world, consoleErrors }, info) => {
   test.setTimeout(240_000);
@@ -71,13 +71,14 @@ test("autoplay finishes the tour by itself within 180 s", async ({ page, weft, w
   const executed = (await weft.proposals("executed")).filter((p) => !executedBefore.has(p.id));
   expect(executed.map((p) => p.command), "the tour executes nothing").toEqual([]);
   const filed = (await weft.proposals("pending")).filter((p) => !pendingBefore.has(p.id));
-  for (const p of filed) expect(JSON.stringify(p.args), "only the tour's own bonus is filed").toContain(TOUR_BONUS_WORKER);
+  for (const p of filed) expect(isTourBonus(p), "only the tour's own bonus is filed").toBe(true);
   if (!after.provider.live) expect(filed.length, "one proposal, the bonus").toBe(1);
   await expect.poll(async () => (await weft.get<{ chatCanPropose: boolean }>("/v1/settings/agent")).chatCanPropose, { message: "chat proposals put back" }).toBe(canProposeBefore);
-  // Each question is asked once: four questions, the chart's own hand-off the one extra run.
+  // Each question is asked once: four questions, the chart's own hand-off one extra run (a live model may hand the
+  // payroll question over too).
   const runs = (await weft.agentRuns()).filter((r) => !runsBefore.has(r.id) && r.trigger === "chat");
   const answered = runs.filter((r) => r.terminalReason !== "HANDED_OFF");
   expect(answered.length, "one run per question").toBeLessThanOrEqual(4);
-  expect(runs.length - answered.length, "at most the chart question's own hand-off").toBeLessThanOrEqual(1);
+  expect(runs.length - answered.length, "the hand-offs").toBeLessThanOrEqual(after.provider.live ? 2 : 1);
   expect(consoleErrors, "no console errors").toEqual([]);
 });

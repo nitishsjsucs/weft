@@ -28,7 +28,7 @@ import { join } from "node:path";
 import { HOSTED_RATE_LIMITS } from "../../packages/contracts/src/ext/cf-hosted";
 import { HIDDEN_SERVICE_COMMANDS } from "../../packages/contracts/src/ext/cf-extras";
 import { ROUTES } from "../../packages/contracts/src/api";
-import { TOUR_BONUS_WORKER } from "../../apps/web/src/components/tour/steps";
+import { isTourBonus } from "../../apps/web/src/components/tour/steps";
 import { LOCAL, REPO_ROOT, signers, targetKind, tokensFile, type Signers, type TargetKind } from "../../e2e/cf/auth";
 import { pending, resetWorld, SCENARIOS, type ScenarioContext } from "../../e2e/cf/scenarios";
 import { adminFetch, AnonWorld, OperatorWorld, SmokeWorld, sleep, until, type WorldApi } from "../../e2e/cf/world";
@@ -94,7 +94,7 @@ async function freshWorld(w: WorldApi): Promise<boolean> {
   const [clock, notices, props] = await Promise.all([
     w.get<{ now: string }>("/api/v1/sim/clock"), w.get<{ data: { formCode?: string }[] }>("/api/v1/notices?limit=100"), pending(w),
   ]);
-  const tourBonus = props.some((p) => p.command === "payroll.propose_off_cycle" && JSON.stringify(p.args ?? null).includes(TOUR_BONUS_WORKER));
+  const tourBonus = props.some(isTourBonus);
   return clock.now === "2026-10-26T15:30:00.000Z" && !notices.data.some((n) => /DE ?2088/i.test(n.formCode ?? "")) && !props.some((p) => p.command === "tax.update_rate") && !tourBonus;
 }
 
