@@ -274,7 +274,14 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     aliases.current.set(from, to);
     setBackground((b) => b.filter((x) => x.runId !== to));
     setThread((t) => {
-      if (t.some((x) => x.runId === to)) return t.filter((x) => x.runId !== from);
+      // The follower can add the task before the handoff names it (it polls for the conversation's own tasks, and
+      // the task exists on the server a moment before the assist run reads as handed off). The handoff's own turn
+      // wins then: the cursor card follows it, so its answer is spoken and the pill settles; the follower's copy,
+      // which reads as a task a decision woke, goes.
+      if (t.some((x) => x.runId === to)) {
+        if (!t.some((x) => x.runId === from)) return t;
+        t = t.filter((x) => x.runId !== to);
+      }
       // A handoff's task row is titled with the question the assist run answered (the user turn before it).
       const at = t.findIndex((x) => x.runId === from);
       const question = t.slice(0, Math.max(0, at)).reverse().find((x) => x.kind === "user")?.text;
