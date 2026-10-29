@@ -18,7 +18,7 @@ import { getBridge } from "./bridge";
 import { activate, agentHoldsEscape, copyText, findFirst, isTypingTarget, reducedMotion, scrollToView, sleep, typeInto, waitForAny } from "./dom";
 import { clearNavigation, clearTour, hasSeen, IDLE, loadTour, markNavigation, markSeen, preflightReasons, readPreflight, reduce, resetErrorText, restorePlan, saveTour, takeOwnNavigation } from "./engine";
 import {
-  askedAlready, askedHere, budgetHardMs, budgetSoftMs, fill, lingerMs, resultSelectors, stepIndex, targetCandidates, TOUR_COPY, TOUR_PANEL_TOGGLE, TOUR_PRINCIPAL, TOUR_RESET_COPY, TOUR_STEPS,
+  askedAlready, askedHere, budgetHardMs, budgetSoftMs, fill, lingerMs, resultSelectors, stepIndex, targetCandidates, TOUR_COPY, TOUR_PANEL_TOGGLE, TOUR_PERSON_HARD_MS, TOUR_PRINCIPAL, TOUR_RESET_COPY, TOUR_STEPS,
   type TourAsk, type TourMemo, type TourStep,
 } from "./steps";
 import { TourCard, type CardView, type StatusTone } from "./tour-card";
@@ -510,6 +510,13 @@ export function TourProvider({ children }: { children: ReactNode }) {
       let settledAt = 0;
       /** When a hand-off step's answer was first seen on the card at the cursor instead of in the panel. */
       let cardAt = 0;
+      /** The run the turn is tracked under: a hand-off moves it to the chat run, and a settled look starts over. */
+      let lastTracked: string | null = null;
+      /**
+       * A turn counts as settled once it has looked settled for a moment under the same run: an assist run that hands
+       * off reads "done" for a beat before the panel knows the chat run it handed to.
+       */
+      const settledFor = (ms: number) => { if (!settledAt) settledAt = Date.now(); return Date.now() - settledAt > ms; };
       /**
        * The turn settled without what the step shows (the answer stayed at the cursor, no proposal came): say so gently,
        * ring what did come, and keep watching for another question. Under autoplay, the step's fallback and Next.
@@ -534,9 +541,9 @@ export function TourProvider({ children }: { children: ReactNode }) {
           if (fresh) {
             runId = fresh.runId;
             sentAt = Date.now();
-            // A person's question gets the step's own timeouts; autoplay's are capped by the tour's budget.
+            // A person's question gets the step's soft timeout and a patient hard one; autoplay's are capped by the budget.
             soft = autoplayRef.current ? budgetSoftMs(index, elapsed()) : step.softMs ?? step.seconds * 1000;
-            hard = autoplayRef.current ? budgetHardMs(index, elapsed()) : step.hardMs ?? step.seconds * 1000;
+            hard = autoplayRef.current ? budgetHardMs(index, elapsed()) : Math.max(step.hardMs ?? 0, TOUR_PERSON_HARD_MS);
             const asked = memo().asked ?? [];
             patchMemo({ [ask.memo]: fresh.runId, asked: asked.includes(step.id) ? asked : [...asked, step.id] } as Partial<TourMemo>);
             setUi({ mode: "next", nextEnabled: true, note: null, suggest: null });
@@ -558,13 +565,14 @@ export function TourProvider({ children }: { children: ReactNode }) {
         const turn = document.querySelector<HTMLElement>(turnSel);
         const turnStatus = turn?.dataset.terminalReason === "HANDED_OFF" ? "running" : turn?.dataset.status ?? null;
         const settled = !!turnStatus && SETTLED.has(turnStatus);
+        if (tracked !== lastTracked || !settled) { lastTracked = tracked; settledAt = 0; }
         const keepRun = { key: ask.memo, runId: tracked };
         if (ask.done === "card") {
           // The answer card at the cursor, or the panel's turn when the answer was too long for the card.
           const onCard = findFirst([resultSelectors(ask, tracked)[0]!]);
           if (onCard) { await showResult(onCard.el, true, keepRun); return; }
           const inPanel = settled ? findFirst([turnSel]) : null;
-          if (inPanel) { await showResult(inPanel.el, true, keepRun); return; }
+          if (inPanel && settledFor(1_200)) { await showResult(inPanel.el, true, keepRun); return; }
           if (view === "failed" || view === "error" || view === "stopped") { fallBack(ask, { text: TOUR_COPY.stillWorking, tone: "muted" }); return; }
         } else if (ask.done === "panel") {
           const open = getBridge()?.agentOpen() ?? false;
@@ -582,22 +590,16 @@ export function TourProvider({ children }: { children: ReactNode }) {
           if (chart) { await showResult(chart.el, true, keepRun); return; }
           const done = open && settled ? findFirst([turnSel]) : null;
           // A turn settled with no chart (a chart can land a moment after the turn says it is done).
-          if (done) {
-            if (!settledAt) settledAt = Date.now();
-            else if (Date.now() - settledAt > 2_500) { await showResult(done.el, true, keepRun); return; }
-          }
+          if (done && settledFor(2_500)) { await showResult(done.el, true, keepRun); return; }
           if (turnStatus && RUN_TERMINAL_BAD.has(turnStatus)) { fallBack(ask, { text: TOUR_COPY.stillWorking, tone: "muted" }); return; }
         } else if (ask.done === "proposal") {
           const result = findFirst(resultSelectors(ask, tracked));
           if (result) { await showResult(result.el, true, keepRun); return; }
-          if (settled) {
-            if (!settledAt) settledAt = Date.now();
-            else if (Date.now() - settledAt > 2_500) { if (missed(turn)) return; continue; }
-          }
+          if (settled && settledFor(2_500)) { if (missed(turn)) return; continue; }
           if (turnStatus && RUN_TERMINAL_BAD.has(turnStatus)) { fallBack(ask); return; }
         } else {
           const result = findFirst(resultSelectors(ask, tracked));
-          if (result && settled) { await showResult(result.el, true, keepRun); return; }
+          if (result && settled && settledFor(1_200)) { await showResult(result.el, true, keepRun); return; }
           if (turnStatus && RUN_TERMINAL_BAD.has(turnStatus)) { fallBack(ask); return; }
         }
         if (!softShown && waited >= soft) { softShown = true; statusLine(TOUR_COPY.stillWorking, "working"); }

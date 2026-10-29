@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   askedAlready, askedHere, budgetHardMs, budgetSoftMs, fill, lingerMs, plannedAfterMs, resultSelectors, targetCandidates, tourTokens, TOUR_BUDGET_MS, TOUR_COPY, TOUR_CURSOR_PROMPT,
-  TOUR_HANDOFF_PROMPT, TOUR_PROPOSE_PROMPT, TOUR_REFUSE_PROMPT, TOUR_RESET_COPY, TOUR_STEPS, isTourBonus, TOUR_BONUS_AWAY, TOUR_BONUS_TEAM, TOUR_PANEL_TOGGLE,
+  TOUR_HANDOFF_PROMPT, TOUR_OVERHEAD_MS, TOUR_PROPOSE_PROMPT, TOUR_REFUSE_PROMPT, TOUR_RESET_COPY, TOUR_STEPS, isTourBonus, TOUR_BONUS_AWAY, TOUR_BONUS_TEAM, TOUR_PANEL_TOGGLE,
 } from "../src/components/tour/steps";
 import { acceptHit, PRIMARY_GRACE_MS } from "../src/components/tour/dom";
 
@@ -208,8 +208,8 @@ describe("the scripted provider answers every question the tour asks", () => {
 describe("budget-aware timeouts", () => {
   it("caps a hard timeout by what the steps left need, never below the step's own seconds", () => {
     const i = TOUR_STEPS.findIndex((s) => s.id === "propose");
-    expect(budgetHardMs(i, 0)).toBe(30_000);
-    const late = TOUR_BUDGET_MS - plannedAfterMs(i) - 15_000;
+    expect(budgetHardMs(i, 0)).toBe(28_000);
+    const late = TOUR_BUDGET_MS - TOUR_OVERHEAD_MS - plannedAfterMs(i) - 15_000;
     expect(budgetHardMs(i, late)).toBe(15_000);
     expect(budgetHardMs(i, TOUR_BUDGET_MS)).toBe(13_000);
     expect(budgetSoftMs(i, 0)).toBe(20_000);

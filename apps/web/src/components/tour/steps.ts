@@ -13,6 +13,11 @@
 
 export const TOUR_BUDGET_MS = 180_000;
 /**
+ * What moving between steps costs on top of their planned seconds (routing, finding the target, scrolling: about 0.4 s
+ * a step), kept out of the room autoplay's waits may use so a slow live tour still ends inside the budget.
+ */
+export const TOUR_OVERHEAD_MS = 6_000;
+/**
  * Asked at the cursor on Flora Quinn's row of the payroll draft: the answer compares this paycheck with her last three
  * (gross up 57.7%, 120.00 hours against an 86.67 average). scenarios/assist_tour_pay_jump.json matches it.
  */
@@ -104,6 +109,13 @@ export interface TourAsk {
   needs?: "chatCanPropose";
 }
 
+/**
+ * How long a person's own question may take before the card gives up on it: never less than the step's hard timeout.
+ * A person chose to ask and Next is always on, so the card waits for a slow live answer rather than say "no answer"
+ * while it is still coming. Autoplay keeps the step's own, budget-capped hard timeout.
+ */
+export const TOUR_PERSON_HARD_MS = 45_000;
+
 /** Where a panel ask step points while the agent panel is closed: its toggle in the top bar. */
 export const TOUR_PANEL_TOGGLE = '[data-tour~="agent-toggle"]';
 
@@ -157,14 +169,15 @@ export const TOUR_STEPS: readonly TourStep[] = [
     target: `[data-tour~="paycheck-row"][data-worker-id="${TOUR_CURSOR_WORKER}"]`, fallbacks: ['[data-tour~="payroll-needs-review"]'],
     title: "Ask from anywhere",
     body: "Right-click Flora Quinn's row and ask why her pay jumped. You'll see the agent check her past paychecks.",
-    action: "ask", seconds: 12, softMs: 9_000, hardMs: 18_000,
+    action: "ask", seconds: 12, softMs: 9_000, hardMs: 14_000,
     ask: { via: "cursor", prompt: TOUR_CURSOR_PROMPT, done: "card", memo: "cursorRunId", doneLine: "There's your answer.", fallback: "No answer this time. You can try again later with a right-click." },
   },
   {
     id: "handoff", n: 3, route: { kind: "same" }, target: '[data-tour~="payroll-totals"]', fallbacks: ['[data-tour~="payroll-needs-review"]'], panel: "closed", block: "center",
     title: "Bigger answers move over",
     body: "Right-click the totals and ask for a chart. A chart won't fit by your cursor, so it opens in the panel.",
-    action: "ask", seconds: 12, softMs: 10_000, hardMs: 20_000,
+    // Live, the chart turn takes 10 to 22 s: the panel opens on it once the chat run has finished.
+    action: "ask", seconds: 12, softMs: 10_000, hardMs: 26_000,
     ask: {
       via: "cursor", prompt: TOUR_HANDOFF_PROMPT, done: "panel", memo: "handoffRunId", doneLine: "Your answer is in the panel.",
       miss: "That one fit by your cursor. Ask for a chart to see it move over.",
@@ -190,7 +203,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
     id: "propose", n: 6, route: { kind: "path", path: "/app/people" }, target: '[data-tour~="agent-composer"]', panel: "open",
     title: "Changes wait for you",
     body: "Ask for a change in the agent panel. You get a proposal, and nothing happens until a person approves it.",
-    action: "ask", seconds: 13, softMs: 20_000, hardMs: 30_000,
+    action: "ask", seconds: 13, softMs: 20_000, hardMs: 28_000,
     ask: {
       via: "panel", prompt: TOUR_PROPOSE_PROMPT, done: "proposal", memo: "proposeRunId", needs: "chatCanPropose", doneLine: "Your proposal is waiting for a person.",
       miss: "No change was proposed this time. Try the question above to see one.",
@@ -201,7 +214,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
     id: "refuse", n: 7, route: { kind: "same" }, target: '[data-tour~="agent-composer"]', panel: "open",
     title: "Only people approve",
     body: "Now ask it to approve something. It can check the facts, but approving is always up to you.",
-    action: "ask", seconds: 10, softMs: 12_000, hardMs: 20_000,
+    action: "ask", seconds: 10, softMs: 12_000, hardMs: 18_000,
     ask: { via: "panel", prompt: TOUR_REFUSE_PROMPT, done: "answer", memo: "refuseRunId", doneLine: "There's its answer. Approving stays with you.", fallback: "No answer this time. Either way, the agent has no way to approve anything." },
   },
   {
@@ -304,7 +317,7 @@ export const stepIndex = (id: string): number => TOUR_STEPS.findIndex((s) => s.i
  * while the budget has room for it (never below 1.5 s).
  */
 export function lingerMs(index: number, elapsedMs: number, dwellMs: number, minMs: number, steps: readonly TourStep[] = TOUR_STEPS): number {
-  const room = TOUR_BUDGET_MS - Math.max(0, elapsedMs) - plannedAfterMs(index, steps);
+  const room = TOUR_BUDGET_MS - TOUR_OVERHEAD_MS - Math.max(0, elapsedMs) - plannedAfterMs(index, steps);
   return Math.max(dwellMs, Math.min(minMs, Math.max(1_500, room)));
 }
 
@@ -314,14 +327,14 @@ export function plannedAfterMs(index: number, steps: readonly TourStep[] = TOUR_
 }
 
 /**
- * Budget-aware hard timeout: min(step hard, 180 s - elapsed - planned seconds of the steps left), never below the
- * step's own seconds. So autoplay always finishes under 180 s, even on a slow live model.
+ * Budget-aware hard timeout: min(step hard, 180 s - the overhead - elapsed - planned seconds of the steps left), never
+ * below the step's own seconds. So autoplay always finishes under 180 s, even on a slow live model.
  */
 export function budgetHardMs(index: number, elapsedMs: number, steps: readonly TourStep[] = TOUR_STEPS): number {
   const s = steps[index];
   if (!s) return 0;
   const hard = s.hardMs ?? s.seconds * 1000;
-  const room = TOUR_BUDGET_MS - Math.max(0, elapsedMs) - plannedAfterMs(index, steps);
+  const room = TOUR_BUDGET_MS - TOUR_OVERHEAD_MS - Math.max(0, elapsedMs) - plannedAfterMs(index, steps);
   return Math.max(s.seconds * 1000, Math.min(hard, room));
 }
 
