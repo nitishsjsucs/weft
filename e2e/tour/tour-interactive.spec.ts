@@ -12,7 +12,7 @@ async function openStep(page: import("@playwright/test").Page, id: string): Prom
   await expect(readyCard(page, id)).toBeVisible({ timeout: 30_000 });
 }
 
-test("the reader right-clicks the ringed row, types their own question, and the step completes", async ({ page, weft, world }) => {
+test("the reader copies the question, right-clicks the ringed row, pastes it and sends it, and the step completes", async ({ page, weft, world }) => {
   test.skip(!world.rich, "Flora Quinn's row is on the rich world's draft");
   const runsBefore = (await weft.agentRuns()).length;
   await openStep(page, "cursor-ask");
@@ -24,8 +24,19 @@ test("the reader right-clicks the ringed row, types their own question, and the 
   await page.waitForTimeout(2_000);
   await expect(page.locator("html[data-agent-mode]")).toHaveCount(0);
   expect((await weft.agentRuns()).length, "the tour asked nothing by itself").toBe(runsBefore);
-  // A right-click on the row opens agent mode there, as on any day.
-  await askAsPerson(page, step("cursor-ask"));
+  // The question copies with a click, and a right-click on the row opens agent mode there, as on any day; the reader
+  // pastes the question and sends it with Enter.
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await c.locator("[data-tour-suggest]").click();
+  await expect(c.locator("[data-tour-suggest]")).toHaveAttribute("data-copied", "true");
+  const row = page.locator('[data-tour~="paycheck-row"][data-worker-id="wrk_0048"]');
+  await row.click({ button: "right", position: { x: 140, y: 14 } });
+  await expect(page.locator("html[data-agent-mode]")).toHaveCount(1);
+  const input = page.locator('[data-tour~="assist-input"]');
+  await input.focus();
+  await page.keyboard.press("ControlOrMeta+V");
+  await expect(input).toHaveValue(step("cursor-ask").ask!.prompt);
+  await page.keyboard.press("Enter");
   await expect(c.locator('[data-tour-status="done"]')).toHaveText(step("cursor-ask").ask!.doneLine, { timeout: 20_000 });
   await expect(c.locator("[data-tour-primary]")).toHaveText(/Next/);
 });
