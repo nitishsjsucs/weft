@@ -76,9 +76,9 @@ test("GP19: the top bar fits, lines up and reads as one strip at four widths", a
     await expect(menu).toContainText("Viewing as");
     await expect(menu).toContainText("Reset workspace data");
     await expect(menu).not.toContainText(/demo/i);
-    await expect(menu.getByRole("menuitemradio")).toHaveCount(4);   // Vic, Theo and Sam, then Imani under Managers
+    await expect(menu.getByRole("menuitemradio")).toHaveCount(4);   // Nitish, Theo and Sam, then Imani under Managers
     await expect(menu).toContainText("Managers");
-    await expect(menu.getByRole("menuitemradio", { name: /Vic/ })).toHaveAttribute("aria-checked", "true");
+    await expect(menu.getByRole("menuitemradio", { name: /Nitish/ })).toHaveAttribute("aria-checked", "true");
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden();
     await viewAs(page, "theo");
@@ -132,7 +132,7 @@ test("GP19: the top bar fits, lines up and reads as one strip at four widths", a
 
   await test.step("detail breadcrumbs show names, not wrk_ or pay_ ids", async () => {
     const crumb = header(page).getByRole("navigation", { name: "Breadcrumb" });
-    await expect(crumb).toContainText("Vic Akisole");
+    await expect(crumb).toContainText("Nitish C");
     await expect(crumb).not.toContainText("wrk_");
     await openApp(page, "/app/payroll/pay_2026_09_15");
     await expect(crumb).toContainText("Sep 1 to Sep 15");
@@ -162,10 +162,10 @@ test("GP19: the tiers, the keyboard and both drawers behave on every layout", as
   const toggleAgent = page.getByTestId(S.agentToggle);
   const panel = page.locator(`#${DOM.agentPanel}`);
 
-  await test.step("1440 docked is Full: 'Viewing as Vic', the long clock, and no close X on the docked panel", async () => {
+  await test.step("1440 docked is Full: 'Viewing as Nitish', the long clock, and no close X on the docked panel", async () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await openApp(page, "/app/inbox");
-    await expect(persona).toHaveText(/Viewing as\s*Vic/, shown);
+    await expect(persona).toHaveText(/Viewing as\s*Nitish/, shown);
     await expect(clock).toHaveText(/Mon, Oct 26, 8:30\sAM/, shown);
     await expect(page.getByTestId(TID.providerBadge)).toHaveCount(0);
     await expect(panel).toBeVisible();
@@ -175,7 +175,7 @@ test("GP19: the tiers, the keyboard and both drawers behave on every layout", as
   await test.step("1280 docked is Compact: the first name only and the short clock", async () => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await expect(persona).not.toHaveText(/Viewing as/, shown);
-    await expect(persona).toHaveText(/Vic/, shown);
+    await expect(persona).toHaveText(/Nitish/, shown);
     await expect(clock).toHaveText(/^Mon 8:30\sAM$/, shown);
   });
 
@@ -191,7 +191,7 @@ test("GP19: the tiers, the keyboard and both drawers behave on every layout", as
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden();
     await expect(persona).toBeFocused();
-    await expect(persona).toHaveAttribute("aria-label", /Vic Akisole/);
+    await expect(persona).toHaveAttribute("aria-label", /Nitish C/);
   });
 
   await test.step("keyboard: Enter opens the clock popover and Esc returns focus to the clock", async () => {

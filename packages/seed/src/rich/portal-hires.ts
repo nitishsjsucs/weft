@@ -134,7 +134,7 @@ export async function seedPortalHires(L: PortalHiresApi): Promise<string[]> {
   const hire = PORTAL_HIRES[0]!;
   const exp = await newId(tx, "exp_");
   // The receipt is on file (equipment over $75 needs one). It was bought before the start date, so the policy engine
-  // blocks it as outside employment and suggests a decline; the stored checks are the engine's own, and Vic declined it.
+  // blocks it as outside employment and suggests a decline; the stored checks are the engine's own, and Nitish declined it.
   const extract = { merchant: "Deskline Supply", date: "2026-10-20", total_cents: 18_640, source: "simulated extractor (sidecar)" };
   const purpose = "Pre-start equipment stipend: monitor arm and keyboard for the home office";
   const item: policy.PolicyItem = { id: exp, workerId: odette, category: "equipment", merchant: extract.merchant, amountCents: extract.total_cents, transactionDate: extract.date, submittedDate: "2026-10-21",

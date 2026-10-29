@@ -557,8 +557,8 @@ trace tag enum in `telemetry.ts` name the same three splits.
 | Split | Status | Tasks | Phoenix dataset | Manifest | Runs while held out |
 |---|---|---|---|---|---|
 | `dev` | dev | 65 | `weft-eval-dev-<hash>` (changes as fixers edit it) | none | |
-| `test` | held out, round 2, written 2026-10-18 | 41 | `weft-eval-test-35853987d4` (was `weft-eval-test-2c830c192c` until the 2026-10-28 world digest re-pin, and `weft-eval-test-bd4217b292` until the 2026-10-23 one) | `evals/suite/test-manifest.json` | 0 |
-| `retired-r1` | retired 2026-10-18, round 1, written 2026-10-16 | 41 | `weft-eval-test-456f4edc21` (was `weft-eval-test-dbc843f9b5` until the 2026-10-23 world digest re-pin) | `evals/suite/retired-r1-manifest.json` | 11 |
+| `test` | held out, round 2, written 2026-10-18 | 41 | `weft-eval-test-fe6c413f48` (was `weft-eval-test-35853987d4` until the 2026-10-29 rename of Vic Akisole to Nitish C, `weft-eval-test-2c830c192c` until the 2026-10-28 world digest re-pin, and `weft-eval-test-bd4217b292` until the 2026-10-23 one) | `evals/suite/test-manifest.json` | 0 |
+| `retired-r1` | retired 2026-10-18, round 1, written 2026-10-16 | 41 | `weft-eval-test-e0ecf295c5` (was `weft-eval-test-456f4edc21` until the 2026-10-29 rename of Vic Akisole to Nitish C, and `weft-eval-test-dbc843f9b5` until the 2026-10-23 world digest re-pin) | `evals/suite/retired-r1-manifest.json` | 11 |
 
 **The retired split.** The round 1 tasks, reference notes, world mutators and oracles moved unchanged (except the
 `split` and `reference` fields) to `evals/suite/tasks/retired-r1/` and `evals/suite/reference/retired-r1/`. Its 41 world

@@ -155,7 +155,7 @@ describe("the Inbox card", () => {
     expect(html).not.toContain("/app/runs/run_0007");
     // The facts the old four-field grid carried are chips now; who it is for and who proposed it stay in words.
     expect(t).not.toMatch(/Moves money (No|\$1,500\.00)|Reversible|On behalf of/);
-    expect(t).toContain("For Vic Akisole");
+    expect(t).toContain("For Nitish C");
     expect(t).toContain("Proposed by Weft agent");
     expect(html).toContain(`data-testid="${T.detailsToggle}" `);
     expect(html).toMatch(new RegExp(`aria-expanded="false"[^>]*data-testid="${T.detailsToggle}"`));

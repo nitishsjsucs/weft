@@ -18,7 +18,7 @@
     "mutators": [
       "r2TexasRateMidyear"
     ],
-    "digest": "sha256:871865d9a7050076012fe9f1672db6dd5c0f2faf908832a245b7e62b376694d4"
+    "digest": "sha256:13702262f6e3bf791135e6dd7edc8d6503c02366662486a025786e0a72d8d05a"
   },
   "input": {
     "chat": "Which Texas unemployment rate are we paying at the moment, and since what date has it applied?"

@@ -6,7 +6,7 @@ import { formatCents, money, TOTALS_FIELDS, type AgentRunRow, type Paycheck, typ
 
 export const SEED_NOW = "2026-10-26T15:30:00.000Z";
 export const PRINCIPALS = [
-  { id: "usr_dana", name: "Vic Akisole", title: "Head of People", role: "admin" },
+  { id: "usr_dana", name: "Nitish C", title: "Head of People", role: "admin" },
   { id: "usr_theo", name: "Theo Marsh", title: "Payroll Lead", role: "payroll_admin" },
   { id: "usr_sam", name: "Sam Okafor", title: "HR Generalist", role: "hr_manager" },
   { id: "usr_imani", name: "Imani Ferreira", title: "Hardware Lead", role: "manager" },
@@ -49,7 +49,7 @@ export function buildWorkers(): MockWorker[] {
   }
   // Named fixtures matching the seed's planted anomalies (SPEC 5.2, 5.5).
   const set = (id: string, patch: Partial<MockWorker>) => Object.assign(out.find((w) => w.id === id)!, patch);
-  set("wrk_0001", { firstName: "Vic", lastName: "Akisole", displayName: "Vic Akisole", title: "Head of People", departmentId: "dpt_people", workEmail: "vic.akisole@larkspur.example" });
+  set("wrk_0001", { firstName: "Nitish", lastName: "C", displayName: "Nitish C", title: "Head of People", departmentId: "dpt_people", workEmail: "nitish.c@larkspur.example" });
   set("wrk_0002", { firstName: "Imani", lastName: "Ferreira", displayName: "Imani Ferreira", title: "Hardware Lead", departmentId: "dpt_hardware", workEmail: "imani.ferreira@larkspur.example" });
   set("wrk_0020", { startDate: "2026-10-01", annualCents: 9_600_000 });
   set("wrk_0021", { startDate: "2026-10-01", annualCents: 8_800_000 });
@@ -107,7 +107,7 @@ function flagsFor(w: MockWorker): Flag[] {
 }
 
 const EXPLANATIONS: Record<string, { text: string; source: "agent" | "template" }> = {
-  wrk_0024: { text: "The 18% raise Vic entered on Oct 9 takes effect Oct 16, so this paycheck is the first at the new rate. Gross moves from $6,041.67 to $7,129.17, which matches the new annual rate divided by 24.", source: "agent" },
+  wrk_0024: { text: "The 18% raise Nitish entered on Oct 9 takes effect Oct 16, so this paycheck is the first at the new rate. Gross moves from $6,041.67 to $7,129.17, which matches the new annual rate divided by 24.", source: "agent" },
   wrk_0048: { text: "Logged 120.00 hours against an 86.67 hour average. Overtime above 86.67 hours is paid at 1.5x, which explains the gross change.", source: "agent" },
   wrk_0022: { text: "New hire starting Oct 19 with no bank account on file. Exclude from this run or collect direct deposit details before the deadline.", source: "template" },
   wrk_0036: { text: "Last day is Oct 23, so the salary is prorated by working days for the period.", source: "agent" },

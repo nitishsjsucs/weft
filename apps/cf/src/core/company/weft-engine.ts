@@ -29,7 +29,7 @@ import { bundledSnapshotFiles } from "./snapshot-assets";
 
 type Session = { principalId: string; companyId: string; via: "ui"; keyScope: null };
 
-/** The admin session the hosted settings run as: the persona the visitor is viewing as, Vic by default. */
+/** The admin session the hosted settings run as: the persona the visitor is viewing as, Nitish by default. */
 async function adminSession(db: Db, principalId: string | null): Promise<Session> {
   const id = principalId ?? "usr_dana";
   const [p] = await db.select().from(principals).where(eq(principals.id, id)).limit(1);

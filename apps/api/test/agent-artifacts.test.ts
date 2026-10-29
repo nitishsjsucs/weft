@@ -239,7 +239,7 @@ describe("approval card from the stored preview", () => {
     const [row] = await weft.db.select().from(proposals).where(eq(proposals.id, o.proposalId));
     const card = await approvalCardOf(weft.db, row!);
     const diff = JSON.parse(row!.diffJson) as Proposal["diff"];
-    expect(card).toMatchObject({ proposalId: row!.id, headline: row!.headline, risk: "R4", moneyCents: row!.moneyCents, subjectName: "Hollis Grey", approverName: "Theo Marsh or Vic Akisole", routineName: null, status: "pending" });
+    expect(card).toMatchObject({ proposalId: row!.id, headline: row!.headline, risk: "R4", moneyCents: row!.moneyCents, subjectName: "Hollis Grey", approverName: "Theo Marsh or Nitish C", routineName: null, status: "pending" });
     expect(card.fields.map((f) => f.label)).toEqual(diff.map((d) => d.label));
     expect(card.fields.map((f) => f.value)).toEqual(diff.map((d) => d.after));
     expect(card.fields.find((f) => f.label.includes("Bonus"))?.value).toBe("$1,500.00");

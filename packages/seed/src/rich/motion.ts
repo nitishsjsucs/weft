@@ -482,7 +482,7 @@ async function seedItAndContractors(L: MotionApi, ws: W[], hireId: string | null
   void contractorTaxForms;
 }
 
-/** The October expense decisions already on the planted claims, as Vic's decisions on the action log. */
+/** The October expense decisions already on the planted claims, as Nitish's decisions on the action log. */
 async function seedExpenseDecisions(L: MotionApi, ws: W[]): Promise<void> {
   const decided = (await L.tx.select().from(expenses).orderBy(asc(expenses.id))).filter((e) => (e.status === "approved" || e.status === "declined") && e.decidedAt && e.id <= "exp_0014");
   for (const e of decided) {

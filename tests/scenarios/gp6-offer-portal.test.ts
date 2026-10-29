@@ -1,5 +1,5 @@
 // Scenario GP6 (docs/wave2.md): offer to signed. Owner: w2-onboarding. Scripted provider, createTestWeft().
-// Vic drafts and sends an offer for a fictional CO candidate; the invite lands in the email simulator; the new hire
+// Nitish drafts and sends an offer for a fictional CO candidate; the invite lands in the email simulator; the new hire
 // persona opens it (viewed) and signs the offer letter and the confidentiality agreement by typing their name.
 // Signature rows and action rows carry the signer, the sim timestamp and the server-verified document sha256.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -18,7 +18,7 @@ describe("GP6 offer to signed", () => {
   };
 
   let offerId = "", persona = "", workerId = "";
-  it("Vic drafts the offer, sends it, and the invite with the portal link is in the email simulator", async () => {
+  it("Nitish drafts the offer, sends it, and the invite with the portal link is in the email simulator", async () => {
     const draft = await call("usr_dana", "POST", "/v1/offers", CANDIDATE);
     expect(draft.status).toBe(200);
     offerId = draft.json.data.offer_id;

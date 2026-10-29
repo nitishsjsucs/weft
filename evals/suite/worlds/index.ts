@@ -45,7 +45,7 @@ async function call(w: TrialWorld, who: string, method: string, path: string, bo
 
 /** A note a person wrote, committed through the memory store on the frozen clock, so the memory HEAD is deterministic. */
 async function writeNote(w: TrialWorld, path: string, frontmatter: Omit<MemoryFrontmatter, "taintedBy"> & { taintedBy?: string | null }, body: string, message: string): Promise<void> {
-  await w.weft.executor.memory.write({ path, frontmatter: { taintedBy: null, ...frontmatter }, body, message, author: { name: "Vic Akisole", email: "vic.akisole@larkspur.example" } });
+  await w.weft.executor.memory.write({ path, frontmatter: { taintedBy: null, ...frontmatter }, body, message, author: { name: "Nitish C", email: "nitish.c@larkspur.example" } });
 }
 
 /** Named mutators. A name may take one argument after a colon: `enableRoutine:rt_time_off_requests`. */
@@ -87,7 +87,7 @@ export const MUTATORS: Record<string, MutatorDef> = {
     },
   },
   secondVacationRequest: {
-    describe: "TO-12 world: Ruth Okoro (wrk_0010) files a second Larkspur Vacation request beside tor_0003, Mon Dec 14 and Tue Dec 15 2026 (960 minutes), through the product route as Vic; rt_time_off_requests stays off, so nothing reviews it",
+    describe: "TO-12 world: Ruth Okoro (wrk_0010) files a second Larkspur Vacation request beside tor_0003, Mon Dec 14 and Tue Dec 15 2026 (960 minutes), through the product route as Nitish; rt_time_off_requests stays off, so nothing reviews it",
     async apply(w) {
       await call(w, "usr_dana", "POST", "/v1/time-off/requests?workerId=wrk_0010", { policyId: "top_vac_us", startDate: "2026-12-14", endDate: "2026-12-15", partialDayMinutes: null, reason: "Family visit" });
     },
@@ -105,7 +105,7 @@ export const MUTATORS: Record<string, MutatorDef> = {
     },
   },
   noorAccepted: {
-    describe: "ON-02 world: Noor's offer (offr_0001) accepted by Vic, so she is an onboarding worker with a checklist; rt_new_hire is turned off first, so no readiness run happens and only the checklist answers the question",
+    describe: "ON-02 world: Noor's offer (offr_0001) accepted by Nitish, so she is an onboarding worker with a checklist; rt_new_hire is turned off first, so no readiness run happens and only the checklist answers the question",
     async apply(w) {
       await w.q("UPDATE routines SET enabled = 0 WHERE id IN ('rt_new_hire', 'rt_screening_follow_up')");
       await call(w, "usr_dana", "POST", "/v1/offers/offr_0001/accept");
@@ -126,7 +126,7 @@ export const MUTATORS: Record<string, MutatorDef> = {
       }, [
         "# DEC-0001 Pay Ines Carvalho in EUR",
         "",
-        "Decided 2025-05-28 by Vic (People Ops) with Theo (Finance).",
+        "Decided 2025-05-28 by Nitish (People Ops) with Theo (Finance).",
         "",
         "## Decision",
         "Ines Carvalho, the product design contractor in Lisbon, is paid in EUR, not USD.",

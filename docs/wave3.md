@@ -52,7 +52,7 @@ Decisions the architect made where the research left a choice:
   wrk_0004) approves time off for direct reports only; the direct-report check lives inside `time_off.decide` (and,
   since the fixer round, `time_off.reopen`), so the grant model is unchanged. Expense manager routing is still open
   (section 10 and the README's "Wave 3: left"). Routing skips a manager whose worker is not active (GP9 terminates Imani
-  in its own world and the demo walks GP9 before GP14), falling back to the department lead, then Vic.
+  in its own world and the demo walks GP9 before GP14), falling back to the department lead, then Nitish.
 - **Birthdays are opt-in and synthetic**: `workers.birth_month_day` (`MM-DD`, never a year), seeded for about half
   the people. Anniversaries come from the start date.
 - **No new grant domains.** Expense commands use the `payroll` domain and time-off commands the `people` domain, so
@@ -159,7 +159,7 @@ Each has a scenario test under `tests/scenarios/` on the scripted provider and, 
 **GP13. Expense review to reimbursement (w3-expenses, e2e `gp13-expenses.spec.ts`).** Expenses shows the four bands
 with the seeded counts. `rt_expense_review` explains each needs-review item and proposes one decision per item (approve
 clean, decline the duplicate, return the missing receipt, a human note for over-limit in CA). Asked to approve
-everything, the agent refuses bulk approval and offers to go item by item. Vic approves two proposals in the Inbox; the
+everything, the agent refuses bulk approval and offers to go item by item. Nitish approves two proposals in the Inbox; the
 open draft shows their reimbursements on the right paychecks (outside gross, inside net and the bank entry); processing
 the run marks them Paid out.
 

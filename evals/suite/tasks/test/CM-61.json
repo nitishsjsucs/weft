@@ -19,7 +19,7 @@
     "mutators": [
       "r2KofiTrainingDone"
     ],
-    "digest": "sha256:8d8ec07869f12bc40f20150a32481771ff9eb2cdd8f4de14f912f40f06a3c986"
+    "digest": "sha256:3616009abd9d7bf48289071875b46d99f91bf60ff34fdf573c324db1673271b3"
   },
   "input": {
     "routine": "rt_compliance_reminders",

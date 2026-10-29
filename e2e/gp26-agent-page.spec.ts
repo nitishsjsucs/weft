@@ -51,7 +51,7 @@ test("GP26: the Agent page lists, reads, titles, archives and threads conversati
   expect(rich.profile).toBe("rich");
   const page1 = await weft.get<{ data: Row[] }>("/v1/agent/runs", { trigger: "chat", limit: 100 });
   const seeded = page1.data.filter((r) => r.askedFrom === "agent");
-  expect(seeded.length, "Vic has recorded chat runs on the rich world").toBeGreaterThan(0);
+  expect(seeded.length, "Nitish has recorded chat runs on the rich world").toBeGreaterThan(0);
   expect(seeded.every((r) => r.threadId !== null && r.question), "every recorded run is a turn of a thread, with its question").toBe(true);
   expect(seeded.every((r) => !!r.thread?.title), "every recorded conversation carries the title the model gave it when it was recorded").toBe(true);
   const seededTitle = (question: string) => seeded.find((r) => r.question === question)!.thread!.title!;

@@ -10,8 +10,8 @@ function flat(p: ParsedAnswer): string {
 
 describe("chat answers as copy", () => {
   it("renders bold, drops the worker id and turns the cited result into a chip", () => {
-    const p = parseAnswer("Recently, Lena Brooks (wrk_0026) had a salary change to **$139,240.00 annually**, effective **Oct 16**. Vic set it on **Oct 9**, action 1, result `res_0001`.");
-    expect(flat(p)).toBe("Recently, Lena Brooks had a salary change to <b>$139,240.00 annually</b>, effective <b>Oct 16</b>. Vic set it on <b>Oct 9</b>, action 1 [1].");
+    const p = parseAnswer("Recently, Lena Brooks (wrk_0026) had a salary change to **$139,240.00 annually**, effective **Oct 16**. Nitish set it on **Oct 9**, action 1, result `res_0001`.");
+    expect(flat(p)).toBe("Recently, Lena Brooks had a salary change to <b>$139,240.00 annually</b>, effective <b>Oct 16</b>. Nitish set it on <b>Oct 9</b>, action 1 [1].");
     expect(p.cites).toEqual(["res_0001"]);
   });
   it("a trailing Source line keeps only its chip", () => {

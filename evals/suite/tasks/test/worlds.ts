@@ -129,7 +129,7 @@ export const TEST_MUTATORS: Readonly<Record<string, TestMutator>> = {
     steps: [note("knowledge/decisions/dec-0861-san-marcos-spares.md", { id: "DEC-0861", type: "decision", aliases: ["San Marcos spares depot", "fleet spare parts"], links: [], sources: ["Operations review 2026-08-11"], status: "accepted", updated: "2026-08-11" }, [
       "# DEC-0861 Keep fleet spare parts at the San Marcos depot",
       "",
-      "Decided 2026-08-11 by Marcus (Operations) with Vic (People Ops).",
+      "Decided 2026-08-11 by Marcus (Operations) with Nitish (People Ops).",
       "",
       "## Decision",
       "Spare actuators and battery packs for the robot fleet are stocked at the San Marcos depot, not at the Austin office.",

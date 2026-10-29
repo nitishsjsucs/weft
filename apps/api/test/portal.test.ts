@@ -41,7 +41,7 @@ describe("the new hire persona", () => {
   it("a person who is not a new hire has no portal", async () => {
     const r = await call("usr_dana", "GET", "/v1/portal/me");
     expect(r.status).toBe(403);
-    expect((await call("usr_dana", "POST", "/v1/portal/w4", { filingStatus: "single", step2Checkbox: false, step3Cents: 0, step4aCents: 0, step4bCents: 0, step4cCents: 0, typedName: "Vic Akisole" })).json.code).toBe("DOMAIN_NOT_NEW_HIRE");
+    expect((await call("usr_dana", "POST", "/v1/portal/w4", { filingStatus: "single", step2Checkbox: false, step3Cents: 0, step4aCents: 0, step4bCents: 0, step4cCents: 0, typedName: "Nitish C" })).json.code).toBe("DOMAIN_NOT_NEW_HIRE");
   });
 
   it("the state certificate appears for CA, NY and CO and not for TX", async () => {

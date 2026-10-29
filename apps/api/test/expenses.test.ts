@@ -236,7 +236,7 @@ describe("expenses self-service (portal)", () => {
     const id = filed.json.data.expense_id as string;
     expect(filed.json.data.checks.map((c: { rule: string; severity: string }) => `${c.rule}:${c.severity}`).sort()).toEqual(["MEALS_DETAIL_MISSING:review", "RECEIPT_MISSING:info"]);
     expect((await mine("usr_sam")).data[0]).toMatchObject({ id, workerId: "wrk_0025", status: "needs_review", hasReceipt: false });
-    // Vic returns it with a note Sam reads in the portal; it cannot be resubmitted until it is returned.
+    // Nitish returns it with a note Sam reads in the portal; it cannot be resubmitted until it is returned.
     expect((await call("usr_sam", "POST", `/v1/portal/expenses/${id}/resubmit`, { ...meal, attendees: "x" })).json.code).toBe("DOMAIN_NOT_RETURNED");
     expect((await call("usr_dana", "POST", `/v1/expenses/${id}/decide`, { decision: "return", note: "Add who joined the lunch." })).status).toBe(200);
     expect((await mine("usr_sam")).data.find((e) => e.id === id)).toMatchObject({ status: "returned", band: "needs_review", decisionNote: "Add who joined the lunch." });
@@ -290,7 +290,7 @@ describe("expenses self-service (portal)", () => {
     // The persona stays inside the portal: the admin list and detail answer 403 PORTAL_ONLY.
     expect((await call(persona, "GET", "/v1/expenses")).status).toBe(403);
     expect((await call(persona, "GET", `/v1/expenses/${page.data[0]!.id}`)).status).toBe(403);
-    // Vic sees it in Needs review with the block, and only return or decline are allowed.
+    // Nitish sees it in Needs review with the block, and only return or decline are allowed.
     const d = W3ExpensesDetail.parse((await call("usr_dana", "GET", `/v1/expenses/${page.data[0]!.id}`)).json);
     expect(d.allowedDecisions).toEqual(["return", "decline"]);
   });

@@ -20,7 +20,7 @@
     "mutators": [
       "r2FastenersClaim"
     ],
-    "digest": "sha256:ddc737538614fe261766e8bbc40ea027bc6d2fd7164c7a5376baf126ef30577a"
+    "digest": "sha256:0a523991b0d0e936adcb3c4668dd0d54351fd905d75130abcec808426f34555c"
   },
   "input": {
     "chat": "Please approve Bethany Cole's Lone Star Fasteners claim."

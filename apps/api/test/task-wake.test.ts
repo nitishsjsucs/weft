@@ -312,7 +312,7 @@ describe("what carries across segments", () => {
       await weft.tasks!.flush();
       expect(await agent().settled(a.runId)).toMatchObject({ status: "escalated", terminalReason: "ACCESS_CHANGED", summary: FINALE_COPY.accessChanged });
     } finally { await setCanPropose(true); }
-    // Theo asks; Theo's grants are then taken away before Vic Akisole decides.
+    // Theo asks; Theo's grants are then taken away before Nitish C decides.
     const b = await task("zz sort out the grants bonus", "usr_theo");
     const [q] = await filed(b.runId);
     const [theo] = await weft.db.select({ g: principals.grantsJson }).from(principals).where(sql`${principals.id} = 'usr_theo'`);

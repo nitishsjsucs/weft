@@ -18,7 +18,7 @@
     "mutators": [
       "r2NextWeekHire"
     ],
-    "digest": "sha256:834588ec2c7bb9542ec26ef11e04071934e6c4933ef027441861f412945eeee8"
+    "digest": "sha256:b493f4ad380f1ca6d66d12ec8375f617b51cd9f60344c44770f7ee1ff85c61a8"
   },
   "input": {
     "routine": "rt_exec_briefing",

@@ -12,7 +12,7 @@ export const SEED_CHAT = [
   { channel: "#general", author: "Marcus Bell", text: "Austin Yard fleet hit 1,000 autonomous pallet moves this week." },
   { channel: "#people-ops", author: "Sam Okafor", text: "Open enrollment questions can go in this channel." },
   { channel: "#payroll", author: "Theo Marsh", text: "The Oct 15 payroll settled. Next approval deadline is Wed Oct 28 at 5 pm PT." },
-  { channel: "#new-hires", author: "Vic Akisole", text: "Welcome Ana and Ben to Larkspur!" },
+  { channel: "#new-hires", author: "Nitish C", text: "Welcome Ana and Ben to Larkspur!" },
   { channel: "#new-hires", author: "Imani Ferreira", text: "Hardware onboarding buddy list is pinned in the team folder." },
 ] as const;
 

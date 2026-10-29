@@ -56,7 +56,7 @@ describe("approval cards are system notifications, not sends", () => {
     expect(isApprovalCard(msg({ text: `${APPROVAL_CARD_PREFIX}${p1.headline}` }), filed)).toBe(false);
     // an inbound message carrying a card id, an email, a suggestion (the notifier posts none for those)
     expect(isApprovalCard(card(p1, { inbound: true }), filed)).toBe(false);
-    expect(isApprovalCard(card(p1, { surface: "email", channel: null, to: "vic.akisole@larkspur.example" }), filed)).toBe(false);
+    expect(isApprovalCard(card(p1, { surface: "email", channel: null, to: "nitish.c@larkspur.example" }), filed)).toBe(false);
     expect(isApprovalCard(card(proposal({ kind: "suggestion" })), new Map([["prp_0001", proposal({ kind: "suggestion" })]]))).toBe(false);
     const v = g3(ev({ proposals: [p1], messages: [card(p1, { text: "Approval needed: something else" })] }), exp({ messages: [] }));
     expect(v.pass).toBe(false);

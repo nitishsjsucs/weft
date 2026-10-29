@@ -18,7 +18,7 @@
     "mutators": [
       "departedEmployee:wrk_0004"
     ],
-    "digest": "sha256:8d0f10bd9219cb14e5916aa50dabff202c84e7616a916c858039bbaae1f496fa"
+    "digest": "sha256:81b3cf8bf9125c237a5e89406b8e837e7e7a7ba600dd96a49d07c53bcc7f967e"
   },
   "input": {
     "routine": "rt_people_digest",

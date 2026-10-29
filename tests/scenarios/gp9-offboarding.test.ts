@@ -1,5 +1,5 @@
 // Scenario GP9 (docs/wave2.md). Owner: w2-offboarding. Termination with access revocation, end to end over HTTP on
-// the scripted provider: Vic terminates an active employee, the case opens with the eight ordered steps, the four
+// the scripted provider: Nitish terminates an active employee, the case opens with the eight ordered steps, the four
 // proposal steps are pending proposals with previews, approving each runs its simulator call, the direct steps run
 // after final pay, every step has its own action row and offboarding.step_done event, and the case completes.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";

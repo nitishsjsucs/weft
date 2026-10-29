@@ -84,7 +84,7 @@ describe("GET /v1/workers", () => {
     expect(c.data.map((w) => w.currency)).toEqual(["EUR", "INR", "CAD"]);
   });
 
-  it("detail masks the SSN and shows compensation to Vic", async () => {
+  it("detail masks the SSN and shows compensation to Nitish", async () => {
     const res = await get("/v1/workers/wrk_0004");
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -106,7 +106,7 @@ describe("people and onboarding read commands", () => {
   it("people.search is concise, readable and never returns profile fields", async () => {
     const out = await runDirect("people.search", { state: "CA", response_format: null }, directCtx(weft.clock), deps());
     expect(out.data.total).toBe(22);
-    expect(out.data.workers[0]).toEqual({ id: "wrk_0001", name: "Vic Akisole (wrk_0001)", title: "Head of People", department: "People", work_state: "CA", status: "active", start_date: "2023-03-01" });
+    expect(out.data.workers[0]).toEqual({ id: "wrk_0001", name: "Nitish C (wrk_0001)", title: "Head of People", department: "People", work_state: "CA", status: "active", start_date: "2023-03-01" });
     expect(JSON.stringify(out)).not.toMatch(/preferred|personal_email|home_address/);
     const q = await runDirect("people.search", { query: "Ferreira" }, directCtx(weft.clock), deps());
     expect(q.data.workers.map((w: { id: string }) => w.id)).toEqual(["wrk_0004"]);

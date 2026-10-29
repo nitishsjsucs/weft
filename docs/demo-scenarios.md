@@ -21,7 +21,7 @@ WEFT_SECRETS_FILE=$HOME/Developer/projects/.weft.secrets.env pnpm dev --fresh
 ```
 
 3. Before each scenario (or once before a short demo): `pnpm demo:scenario <name>`. It first prints the target, `target API http://127.0.0.1:4070, data dir <checkout>/.data`, and asks `[y/N]` before it resets, because a reset wipes everything done in that world; from a script or any shell without a terminal pass `--yes`, or it refuses without calling the API. Then it resets the running world to its own seed profile (rich under `pnpm dev`, the world the tour shows; `--profile base` or `--profile rich` picks one), checks the clock is back at Mon Oct 26 8:30 AM PT and that no pending proposal is newer than the seed, warns if the clock is running, and prints the click path and the prompts. The rich seed starts with 8 pending items: the 6 approvals the recorded showcase runs left (the Oct 30 submit from the pre-payroll review, the two required training cards, the cost-by-state email, Kofi Mensah's off-cycle bonus from a chat and the time-off review's approval of Ruth Okoro's vacation) and 2 suggestions (turn on Expense review, nudge the open enrollment stragglers). It calls no model and costs nothing. `pnpm demo:scenario list` names the scenarios and prints the start command above. On other ports add `--api-port` and `--web-port`. The data dir is `WEFT_DATA_DIR` (default `.data`) in the checkout you run it from, and its proxy secret must belong to the API on the target port, so check both printed values before you answer y.
-4. Open http://127.0.0.1:3070/app, Viewing as Vic. A 1440 wide window with the agent panel docked works on every screen.
+4. Open http://127.0.0.1:3070/app, Viewing as Nitish. A 1440 wide window with the agent panel docked works on every screen.
 
 Other resets: `curl -s -X POST http://127.0.0.1:3070/api/v1/sim/reset -H 'x-weft-principal: usr_dana' -H 'content-type: application/json' -d '{}'` (about 0.6 s), or Ctrl+C and `pnpm dev --fresh`.
 
@@ -169,7 +169,7 @@ The server reads the mcp key from the file, so the config holds no key, and PATH
 | # | Tool | Arguments | Result |
 |---|---|---|---|
 | 1 | tools/list | none | 123 tools (122 read and propose tools plus agent_ask); no approve, deny, rollback, vault or settings tool |
-| 2 | `actions__list` | `{"limit":3,"before_seq":null,"run_id":null,"command":null,"response_format":null}` | the newest audit rows: notices.draft_response by the notice routine, then sim.deliver_notice by Vic |
+| 2 | `actions__list` | `{"limit":3,"before_seq":null,"run_id":null,"command":null,"response_format":null}` | the newest audit rows: notices.draft_response by the notice routine, then sim.deliver_notice by Nitish |
 | 3 | `notices__list` | `{"status":"in_review","limit":null,"response_format":null}` | the DE 2088 notice: ntc_0005, listed after DE 428T (ntc_0004; base world ntc_0002). Use this id below |
 | 4 | `notices__get` | `{"notice_id":"ntc_0005","response_format":null}` | the extracted fields: account txa_0002, sui 0.034 to 0.015, effective 2026-01-01, and the pending proposals |
 | 5 | `tax__update_rate` | `{"tax_account_id":"txa_0002","code":"sui","rate":"0.015","effective_from":"2026-01-01","source_notice_id":"ntc_0005"}` | `pending_approval` with `existing: true` and the routine's tax.update_rate proposal id, the one `notices__get` lists under proposals (prp_0014 or prp_0015, by the order the routine filed them; base prp_0001): the same change is already waiting, so no new proposal is filed and no new card appears |

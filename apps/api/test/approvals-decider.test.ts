@@ -1,5 +1,5 @@
 // Who decides a proposal and who its card names (packages/contracts/src/ext/fx-approvals.ts). The audit found every
-// pending card naming the routine owner (Vic) as its approver while the time-off request it decides was routed to the
+// pending card naming the routine owner (Nitish) as its approver while the time-off request it decides was routed to the
 // worker's manager, and that manager (people: view) could not decide it from the Inbox although time_off.decide lets
 // her decide a direct report's request. Now the card names the routed approver, the routed manager decides it with
 // people: view, and nothing else widens. Base world; the requests are found by their routing, not by seeded ids.
@@ -18,7 +18,7 @@ beforeAll(async () => { weft = await createTestWeft(); r = await routing(); });
 afterAll(async () => { await weft.close(); });
 
 let n = 0;
-/** What Vic's chat run files: the agent's call is a proposal on behalf of Vic. */
+/** What Nitish's chat run files: the agent's call is a proposal on behalf of Nitish. */
 async function propose(command: string, args: unknown): Promise<string> {
   const handle = await weft.executor.runs.openChatRun(session("usr_dana"), { threadId: null, surface: "human_ui" });   // no allowlist: a test handle
   const out: ToolOutcome = await weft.executor.agent.exec(handle, { callId: `d${++n}`, command, args });

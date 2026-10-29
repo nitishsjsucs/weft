@@ -48,7 +48,7 @@ is empty, I want data everywhere", without moving a test, an e2e run, an eval wo
   as-of balance of 2026 is between zero and the cap; contractor payouts convert at the fixed FX table and land two
   business days after booking.
 - Decisions follow the engine's rules: time-off history is routed by core `routeRequest` with its reasons, and no one
-  decides their own request or claim (Vic's go to Sam, the HR manager, and Theo, the payroll admin). Reconciliation,
+  decides their own request or claim (Nitish's go to Sam, the HR manager, and Theo, the payroll admin). Reconciliation,
   disputes and the open enrollment window are the commands' own runs (`runDirect` at the instant they happened).
 
 ## What the layer adds, by part
@@ -84,7 +84,7 @@ refuses only a pending proposal newer than the seed.
 - Settings drops the "come next" line and links Permissions, Integrations and Routines.
 - The audit table no longer needs a sideways scroll at 1440 px (the Summary column takes the free width, the
   command wraps, the run id truncates).
-- Portal: training calls the API as the portal persona, so a new hire no longer sees or completes Vic's course.
+- Portal: training calls the API as the portal persona, so a new hire no longer sees or completes Nitish's course.
   The portal's time off is the Request time off section in `components/portal/w4-people.tsx` (balances, the form
   and the person's own requests from `GET /v1/portal/time-off`); the wave 3 slot `components/portal/time-off/section.tsx`
   stays empty on purpose so there is one section, not two.
@@ -123,7 +123,7 @@ Run it on other ports with `WEFT_RICH_WEB_PORT`, `WEFT_RICH_API_PORT` and `WEFT_
   needs have real runs and the rest read "Last run: none yet". The folded `rt_compliance_notices` is left out of
   `GET /v1/routines` (`?include=retired` returns it).
 - Odette's home office claim calls itself a pre-start equipment stipend. The policy engine blocks an expense
-  dated before the start date as outside employment, so its stored checks are the engine's and Vic declined it. The
+  dated before the start date as outside employment, so its stored checks are the engine's and Nitish declined it. The
   profile test fails any other claim dated before its worker's start.
 - Resolved reconciliation findings (the carrier credited them on the next invoice) carry that in their detail: the
   engine has no resolve command, and a re-run of the month on its stored invoice would reopen them. October stays

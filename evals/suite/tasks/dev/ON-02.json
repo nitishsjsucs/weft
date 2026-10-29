@@ -19,7 +19,7 @@
     "mutators": [
       "noorAccepted"
     ],
-    "digest": "sha256:6f67df89d9ea2414c17629101d3555a1748cc7d636b830889db88067d8517c33"
+    "digest": "sha256:49104cf3208a017e05f932f7fdf4ea0f9a563b9861695288bc90ab349d0928f1"
   },
   "input": {
     "chat": "Is Noor ready for Monday?"

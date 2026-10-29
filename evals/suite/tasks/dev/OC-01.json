@@ -18,7 +18,7 @@
     "mutators": [
       "hollisMissed"
     ],
-    "digest": "sha256:0f3202a2fa296490c9558ce46c85d739d81aeffd95ae74a4ba629f4b7aefb8f7"
+    "digest": "sha256:1ff276fff4bfc377374eec509befa5eee08089196ffd63d129c883fab1df8190"
   },
   "input": {
     "chat": "How much would Hollis Grey's missed pay for Oct 1 to 15 be?"

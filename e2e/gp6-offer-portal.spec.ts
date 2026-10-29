@@ -1,4 +1,4 @@
-// GP6. Offer to signed (docs/wave2.md). Owner: w2-onboarding. Vic builds an offer for a fictional CO candidate in
+// GP6. Offer to signed (docs/wave2.md). Owner: w2-onboarding. Nitish builds an offer for a fictional CO candidate in
 // Hiring, saves the draft and sends it; the email simulator holds the invite; the portal link signs in as the new
 // hire persona (the offer reads Viewed); the new hire signs the offer and the confidentiality agreement by typing
 // their name; signature rows carry signer, sim time and the document sha256; both show under Signed in the library.
@@ -10,7 +10,7 @@ interface OfferDetail { id: string; status: string; personaPrincipalId: string |
 
 test("GP6: an offer goes from draft to signed through the new-hire portal", async ({ page, weft, request }) => {
   let offer: OfferDetail;
-  await test.step("Vic drafts the offer in Hiring and sends it", async () => {
+  await test.step("Nitish drafts the offer in Hiring and sends it", async () => {
     await openApp(page, "/app/hiring");
     await viewAs(page, "dana");
     await page.getByTestId(T.offerFirst).fill(C.first);

@@ -21,7 +21,7 @@ const ROOT = join(import.meta.dirname, "..");
  * moved), RT-21's expected digest says 46 employees (Owen is past his last day in the base world), and OF-01's final
  * pay card names the people who can approve it.
  */
-const SUITE_FILES_SHA = "04308f16f94f8b9cd04363194242ea584615ba8cd8d39f3acf6c889025c124e4";
+const SUITE_FILES_SHA = "fa1779a6e257bae6b1ee7edd0b1926df4d596704b509fe16f275444836fc163d";
 const EVAL_CI = { trials: 128, passed: 72 } as const;
 
 function walk(d: string): string[] {

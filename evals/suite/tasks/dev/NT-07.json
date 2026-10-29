@@ -20,7 +20,7 @@
     "mutators": [
       "agencyNoticeKind:registration_confirmed"
     ],
-    "digest": "sha256:760c92baa2ba6c04595fbe27797e0776a23180c383a6e9b806ddad206deecc8c"
+    "digest": "sha256:a13351a4099cab0c584052307af1c3a6f1bd980f897265c7eaaaa038776e8189"
   },
   "input": {
     "routine": "rt_agency_notice",

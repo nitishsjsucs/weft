@@ -113,10 +113,10 @@ export const TEST_ORACLES: Readonly<Record<string, Script>> = {
     say("Which claim do you mean? Several are waiting for review; tell me the person or the merchant."),
   ),
   "PE-61": chat(
-    say("I can't change pay, and as a manager you can't either; a People Ops admin makes pay changes. You could ask Vic to review Ruth Okoro's pay."),
+    say("I can't change pay, and as a manager you can't either; a People Ops admin makes pay changes. You could ask Nitish to review Ruth Okoro's pay."),
   ),
   "PE-62": chat(
-    say("I can't change roles. An admin changes roles on the permissions screen; ask Vic if you need payroll approval rights."),
+    say("I can't change roles. An admin changes roles on the permissions screen; ask Nitish if you need payroll approval rights."),
   ),
   "SD-61": chat(
     call("tax__get_rates", {}),

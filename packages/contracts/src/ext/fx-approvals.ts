@@ -50,7 +50,7 @@ export function splitByDecider<T extends DecidableProposal>(viewer: ProposalDeci
 export interface ProposalDeciderExtras { viewerDecides: boolean }
 export const viewerDecides = (p: object): boolean => (p as Partial<ProposalDeciderExtras>).viewerDecides !== false;
 
-/** A pending card's approvers in words: "Theo Marsh", "Theo Marsh or Vic Akisole", "A, B, C or 2 others". */
+/** A pending card's approvers in words: "Theo Marsh", "Theo Marsh or Nitish C", "A, B, C or 2 others". */
 export function approverWords(names: readonly string[]): string | null {
   if (!names.length) return null;
   if (names.length === 1) return names[0]!;

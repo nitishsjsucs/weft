@@ -20,7 +20,7 @@
     "mutators": [
       "agencyNoticeKind:late_deposit_penalty"
     ],
-    "digest": "sha256:cc9e905d02e75f3298b0c4a7c92b20cb450ad4919a63f37607b4363d910cfbc0"
+    "digest": "sha256:6425f471ac92a019bf808585491151ac0d04e84ddf1617af6a4783ab86d431da"
   },
   "input": {
     "routine": "rt_agency_notice",

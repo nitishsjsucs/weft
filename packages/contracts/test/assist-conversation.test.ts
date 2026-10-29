@@ -243,7 +243,7 @@ describe("readsVoiceDecision and readsMore", () => {
       expect(readsVoiceDecision(q), q).toBe(true);
     }
     // An ordinary request that starts with one of the verbs is answered, not refused.
-    for (const q of ["confirm the dates for Lena's leave", "send it to Hollis", "submit it to the bank by Friday", "accept the defaults, where are they?", "go for it on the new hire's start date or wait?", "approve Lena's raise and tell me the new pay", "Approve it?", "deny access to the payroll page for Vic", "confirm the start date", "accept the defaults"]) {
+    for (const q of ["confirm the dates for Lena's leave", "send it to Hollis", "submit it to the bank by Friday", "accept the defaults, where are they?", "go for it on the new hire's start date or wait?", "approve Lena's raise and tell me the new pay", "Approve it?", "deny access to the payroll page for Nitish", "confirm the start date", "accept the defaults"]) {
       expect(readsVoiceDecision(q), q).toBe(false);
     }
     for (const q of ["how do I approve this", "why did you propose that", "who approved this", "what happens if I deny it", "show me the approve button", "tell me more", "", "approval status of the oct 30 run"]) {

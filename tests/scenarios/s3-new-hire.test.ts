@@ -54,7 +54,7 @@ describe("GP3 new hire in a new state (asserts tainted === false)", () => {
 
     for (const system of ["chat", "google_ws", "github"]) track("it.create_account", await agent.exec("it.create_account", { worker_id: noor, system }));
     track("comms.send_message", await agent.exec("comms.send_message", { channel: "#new-hires", text: "Please welcome our new Senior Firmware Engineer joining the Hardware team in Colorado. Say hello here!" }));
-    // Proposals in the real flow; Vic approves, so here they run as Vic.
+    // Proposals in the real flow; Nitish approves, so here they run as Nitish.
     for (const id of CO_ACCOUNTS) done(track("tax.register_state_account", await dana.exec("tax.register_state_account", { tax_account_id: id })));
     const device = done<{ price_cents: number }>(track("it.order_device", await dana.exec("it.order_device", { worker_id: noor })));
     expect(device.price_cents).toBe(189_900);
@@ -124,7 +124,7 @@ describe("GP3 new hire in a new state (asserts tainted === false)", () => {
 
 // Part 2 is the real path: "Mark accepted" through the HumanExecutor route emits offer.accepted, a scheduler tick
 // fires rt_new_hire from that event, and the agent loop runs scenarios/rt_new_hire.json through the scripted
-// provider and the real executor. Then Vic's decisions, the sim clock route, the chain and memory checks.
+// provider and the real executor. Then Nitish's decisions, the sim clock route, the chain and memory checks.
 describe("GP3 end to end through the routine and the executor (asserts tainted === false)", () => {
   let weft: TestWeft;
   // On the shipped default: untrusted-content flagging is archived, and routine sends still run on their own.
@@ -132,7 +132,7 @@ describe("GP3 end to end through the routine and the executor (asserts tainted =
   afterAll(async () => { await weft.close(); });
   const live = () => !["executor", "agent", "routines"].some((s) => weft.stubs.includes(s));
 
-  it("Mark accepted fires rt_new_hire, Vic approves, 2 business days activate CO and complete state_registration", async (ctx) => {
+  it("Mark accepted fires rt_new_hire, Nitish approves, 2 business days activate CO and complete state_registration", async (ctx) => {
     if (!live()) return ctx.skip();
     const post = async (path: string, body?: unknown) => {
       const res = await weft.app.request(path, { method: "POST", headers: { ...weft.uiHeaders("usr_dana"), "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });

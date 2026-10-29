@@ -1,7 +1,7 @@
 // GP17. Greenhouse hire to a Weft offer (docs/wave3.md 5). Owner: w3-integrations-hr. On Integrations, five cards
 // read Sandbox with secret names and no values; "Send a test hire" makes the Greenhouse simulator deliver a signed
 // hire_candidate; Weft creates one draft offer, the unmapped Boulder office shows as a sync item, rt_ats_hire files
-// the send proposal and Vic approves it in the Inbox. A changed start date then shows as a conflict Vic resolves.
+// the send proposal and Nitish approves it in the Inbox. A changed start date then shows as a conflict Nitish resolves.
 // The Workday half: Sync now hands ownership to Workday, a promotion waits as a pay conflict, and two days approved in
 // Workday show as read-only time off.
 import { W3_INTEGRATIONS_HR_TID as H, W3_INTEGRATIONS_TID as T } from "../packages/contracts/src/w3/testids-integrations";
@@ -34,7 +34,7 @@ test("GP17: a Greenhouse hire becomes a Weft draft offer, a proposal and a resol
     await expect(page.getByTestId(H.importedOffers)).toContainText("Marisol Quint");
   });
 
-  await test.step("rt_ats_hire proposes sending the offer and Vic approves it in the Inbox", async () => {
+  await test.step("rt_ats_hire proposes sending the offer and Nitish approves it in the Inbox", async () => {
     const send = await eventually(() => weft.get<{ data: Prop[] }>("/v1/proposals", { limit: 100 }), (p) => p.data.find((x) => x.command === "documents.send_offer" && x.args.offer_id === offer.id && x.status === "pending"), "the send proposal is filed");
     await openApp(page, `/app/inbox?proposal=${send.id}`);
     await approveCard(page, weft, send.id);

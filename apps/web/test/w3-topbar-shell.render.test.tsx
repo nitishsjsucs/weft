@@ -1,6 +1,6 @@
 // The top bar, sidebar head and agent panel header as they render (research/wave3/topbar-design.md 5.3 to 5.8 and 7;
 // owner w3-topbar-shell). A static render with the data hooks stubbed: the scripted provider, the seeded clock
-// (Monday 8:30 AM PT, paused) and Vic as the signed-in human. The e2e spec (GP19) measures the same bar in a browser.
+// (Monday 8:30 AM PT, paused) and Nitish as the signed-in human. The e2e spec (GP19) measures the same bar in a browser.
 // The pill holds the clock and Viewing as; the model segment (TID.providerBadge) is no longer in the bar.
 import { describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -101,7 +101,7 @@ describe("the top bar", () => {
     const html = bar();
     const label = (testid: string) => attrOf(tagsWith(html, "data-testid").find((t) => attrOf(t, "data-testid") === testid)!, "aria-label");
     expect(label(TID.simClock)?.replace(/[  ]/g, " ")).toBe("Clock: Monday, October 26, 8:30 AM Pacific");
-    expect(label(TID.viewingAs)).toBe("Viewing as Vic Akisole. Switches the signed-in person, dev auth only");
+    expect(label(TID.viewingAs)).toBe("Viewing as Nitish C. Switches the signed-in person, dev auth only");
     expect(html).not.toMatch(/\stitle="/);
     // One polite live region, for persona switches.
     expect(html.match(/aria-live="polite"/g)).toHaveLength(1);

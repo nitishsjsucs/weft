@@ -79,7 +79,7 @@ function advanceScripted(entry: { run: AgentRunRow; steps: RunStepRow[] } & { sc
   } else if (entry.steps.length === entry.script.length) {
     entry.run.status = "done"; entry.run.terminalReason = "DONE"; entry.run.endedAt = world.now;
     entry.run.summary = /raise|flag/i.test(entry.text ?? "")
-      ? "Mireille Osterhout is flagged GROSS_CHANGE because Vic's 18% raise (action 3) took effect Oct 16; gross moves from $6,041.67 to $7,129.17."
+      ? "Mireille Osterhout is flagged GROSS_CHANGE because Nitish's 18% raise (action 3) took effect Oct 16; gross moves from $6,041.67 to $7,129.17."
       : "Mock mode answer: the scripted run read the page context and finished. Connect the API for real answers.";
   }
 }

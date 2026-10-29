@@ -1,6 +1,6 @@
 // Scenario GP10 (docs/wave2.md). Owner: w2-offboarding. Off-cycle pay on the scripted provider: an MCP agent proposes
 // payroll.propose_off_cycle for one employee whose raise took effect mid-period plus a bonus; the preview lists every
-// earning line in cents; Vic approves; the off_cycle run goes to the bank simulator like a regular run.
+// earning line in cents; Nitish approves; the off_cycle run goes to the bank simulator like a regular run.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";

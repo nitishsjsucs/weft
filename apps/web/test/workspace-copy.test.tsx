@@ -31,7 +31,7 @@ describe("connector modes", () => {
 
 describe("names of record", () => {
   it("avatars read the initials of the plain name", () => {
-    expect(initials("Vic Akisole")).toBe("VA");
+    expect(initials("Nitish C")).toBe("NC");
     expect(initials("Noor Castellanos")).toBe("NC");
   });
 });

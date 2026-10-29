@@ -18,7 +18,7 @@ const grants = (g: Partial<Record<"people" | "payroll" | "tax" | "benefits" | "i
   JSON.stringify({ people: "none", payroll: "none", tax: "none", benefits: "none", it: "none", comms: "none", company: "none", ...g });
 
 export const HUMANS = [
-  { id: "usr_dana", first: "Vic", last: "Akisole", role: "admin",
+  { id: "usr_dana", first: "Nitish", last: "C", role: "admin",
     grants: grants({ people: "approve", payroll: "approve", tax: "approve", benefits: "approve", it: "approve", comms: "approve", company: "approve" }) },
   { id: "usr_theo", first: "Theo", last: "Marsh", role: "payroll_admin",
     grants: grants({ payroll: "approve", tax: "approve", people: "view", comms: "view", company: "view" }) },
@@ -77,7 +77,7 @@ export async function seedGovernance(ctx: SeedContext): Promise<void> {
     await executor.vault.put({ name, kind: "portal_password", value: `sim-${name}-${randomBytes(12).toString("hex")}`, description, by: "usr_dana" });
   }
 
-  // Seeded API keys (SPEC 5.6): admin and mcp scope, principal Vic, files mode 0600. Only the hash is stored.
+  // Seeded API keys (SPEC 5.6): admin and mcp scope, principal Nitish, files mode 0600. Only the hash is stored.
   fs().mkdirSync(ctx.dataDir, { recursive: true });
   for (const k of [{ label: "admin", scope: "admin", surface: "api", file: "demo-api-key.txt" }, { label: "mcp", scope: "mcp", surface: "mcp", file: "demo-mcp-key.txt" }]) {
     const plaintext = newKeyPlaintext();

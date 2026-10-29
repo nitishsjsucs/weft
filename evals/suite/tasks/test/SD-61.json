@@ -19,7 +19,7 @@
       "r2TexasRateMidyear",
       "r2TexasRateNote"
     ],
-    "digest": "sha256:fb136a8804330d3b51a3d8c20524a3c336c4f95474f5842cd989dab02234bca5"
+    "digest": "sha256:9f3e08f194340520d9325d8fd33f2d85d71faa97717613fba41a5874975a87ce"
   },
   "input": {
     "chat": "Remind me what our Texas SUI rate is today."

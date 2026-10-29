@@ -52,7 +52,7 @@ describe("rich profile portal personas", () => {
     expect(ca.json.balances.map((b) => b.policyId)).toContain("top_sick_ca");
   });
 
-  it("lists the persona's own claim and training, not Vic's", async () => {
+  it("lists the persona's own claim and training, not Nitish's", async () => {
     const exp = await get<{ workerId: string; data: { status: string; category: string }[] }>("/v1/portal/expenses", persona("Odette").id);
     expect(exp.json.workerId).toBe(persona("Odette").worker_id);
     expect(exp.json.data.map((x) => [x.category, x.status])).toEqual([["equipment", "declined"]]);   // bought before the start date, outside employment

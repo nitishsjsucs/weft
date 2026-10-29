@@ -85,7 +85,7 @@ const newJobId = () => `obx_${String(++ids).padStart(4, "0")}`;
 const JPEG = jpegOf(640, 480);
 async function fileClaim(amountCents: number, bytes = JPEG) {
   const f = new FormData();
-  for (const [k, v] of Object.entries({ category: "meals", merchant: "Harbor Noodle", amountCents: String(amountCents), transactionDate: "2026-10-22", businessPurpose: "Team lunch", attendees: "Sam Okafor, Vic" })) f.set(k, v);
+  for (const [k, v] of Object.entries({ category: "meals", merchant: "Harbor Noodle", amountCents: String(amountCents), transactionDate: "2026-10-22", businessPurpose: "Team lunch", attendees: "Sam Okafor, Nitish" })) f.set(k, v);
   f.set("receipt", new Blob([bytes], { type: "image/jpeg" }), "lunch.jpg");
   const res = await w.app.request("/v1/portal/expenses", { method: "POST", headers: w.uiHeaders("usr_sam"), body: f });
   const body = (await res.json()) as { data: { expense_id: string } };

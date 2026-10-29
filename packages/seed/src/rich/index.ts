@@ -125,7 +125,7 @@ class Layer {
     return cmd.risk(cmd.input.parse(args));
   }
 
-  /** Runs a read command (R0) as Vic would, so a planted post quotes the figures the live tool returns. */
+  /** Runs a read command (R0) as Nitish would, so a planted post quotes the figures the live tool returns. */
   async read<T>(command: string, args: Record<string, unknown>): Promise<T> {
     const cmd = commands.find((c) => c.name === command);
     if (!cmd || cmd.effect !== "read" || !this.sims || !this.clock) throw new Error(`rich seed: ${command} is not a read`);
@@ -270,7 +270,7 @@ class Layer {
 }
 
 /**
- * The history around the agent: the past payrolls Theo submitted and Weft paid, the New York rate notice Vic applied
+ * The history around the agent: the past payrolls Theo submitted and Weft paid, the New York rate notice Nitish applied
  * in February, hand-offs to a tax specialist and the people ops channels. The agent's own runs are not planted here:
  * the showcase runs (./showcase.ts) are real recorded runs.
  */
@@ -287,7 +287,7 @@ async function seedHistory(L: Layer): Promise<void> {
     L.action({ ts: at, actorKind: "human", actorId: "usr_theo", command: "payroll.submit_run", args: { run_id: run.id }, summary: `Submitted ${run.id}: ${included} paychecks, ${money(bank)} to the bank`, reversible: "no" });
     L.action({ ts: run.processedAt ?? pt(run.payday, 6), actorKind: "system", actorId: "svc_events", command: "payroll.mark_processed", args: { run_id: run.id }, summary: `Processed ${run.id}: paychecks settled`, reversible: "no" });
   }
-  // The NY DOL 2026 rate notice (the notice row is planted and already resolved): Vic applied the new rate when the
+  // The NY DOL 2026 rate notice (the notice row is planted and already resolved): Nitish applied the new rate when the
   // notice was resolved, as tax.update_rate records it, reversible through tax.revert_rate. The 3.80% row it replaced
   // is kept, superseded by that action (both rows name its seq once flushActions has numbered the chain).
   {
@@ -326,7 +326,7 @@ async function seedHistory(L: Layer): Promise<void> {
     ["#new-hires", "Weft agent", "Welcome Mira Delgado, Robotics Engineer, starting today in Oakland.", pt("2026-10-19", 9)],
     ["#payroll", "Theo Marsh", "Sep 30 payroll approved. Thanks for the quick review.", pt("2026-09-28", 14)],
     ["#people-ops", "Sam Okafor", "Reminder: managers, please decide pending time-off requests before Friday.", pt("2026-10-14", 10)],
-    ["#leadership", "Vic Akisole", "Colorado hiring plan is on track; registrations go in before Noor starts.", pt("2026-10-20", 16)],
+    ["#leadership", "Nitish C", "Colorado hiring plan is on track; registrations go in before Noor starts.", pt("2026-10-20", 16)],
   ] as const) await L.chat(ch, author, text, at);
   // The base world's channel posts carry the seed time; with a year of history around them they would read as the
   // newest posts, so here each one gets the day it talks about (Ana and Ben started Oct 1, the Oct 15 run settled
@@ -1066,12 +1066,12 @@ const MEMORY_DOCS: { path: string; day: string; id: string; type: string; links:
   { path: "workstreams/q4-open-enrollment.md", day: "2026-10-05", id: "ws-q4-open-enrollment", type: "workstream", links: ["entities/people/wrk_0025"], message: "workstream: Q4 open enrollment",
     body: "# Q4 open enrollment\n\nOwner [[entities/people/wrk_0025|Sam Okafor]]. The 2027 window is open; stragglers get a nudge once the carrier rates are final.\n" },
   { path: "workstreams/co-expansion.md", day: "2026-10-20", id: "ws-co-expansion", type: "workstream", links: ["entities/people/wrk_0004", "entities/people/wrk_0001"], message: "workstream: Colorado expansion",
-    body: "# Colorado expansion\n\nThe offer to the first Colorado hire, Noor Castellanos, is out and not accepted yet; she would start Nov 2 under [[entities/people/wrk_0004|Imani Ferreira]]. Withholding and unemployment registrations are still to do. Sponsor [[entities/people/wrk_0001|Vic Akisole]].\n" },
+    body: "# Colorado expansion\n\nThe offer to the first Colorado hire, Noor Castellanos, is out and not accepted yet; she would start Nov 2 under [[entities/people/wrk_0004|Imani Ferreira]]. Withholding and unemployment registrations are still to do. Sponsor [[entities/people/wrk_0001|Nitish C]].\n" },
   // The guided tour opens the SUI rate notice procedure; this thread links it, so its Backlinks are not empty.
   { path: "workstreams/2026-agency-notices.md", day: "2026-09-25", id: "ws-2026-agency-notices", type: "workstream", links: ["knowledge/procedures/state-sui-rate-notice.md", "entities/agencies/ca_edd-combined.md"], message: "workstream: 2026 agency notices",
-    body: "# 2026 agency notices\n\nIn February, New York's unemployment rate notice went through [[knowledge/procedures/state-sui-rate-notice|the state SUI rate notice procedure]]: the rate change waited for Vic's approval. The Texas rate notice confirmed an unchanged rate. The [[entities/agencies/ca_edd-combined|EDD]] statement of benefit charges is still in review.\n" },
+    body: "# 2026 agency notices\n\nIn February, New York's unemployment rate notice went through [[knowledge/procedures/state-sui-rate-notice|the state SUI rate notice procedure]]: the rate change waited for Nitish's approval. The Texas rate notice confirmed an unchanged rate. The [[entities/agencies/ca_edd-combined|EDD]] statement of benefit charges is still in review.\n" },
   { path: "workstreams/october-expenses.md", day: "2026-10-23", id: "ws-october-expenses", type: "workstream", links: ["knowledge/facts/expense-policy.md", "entities/people/wrk_0001"], message: "workstream: October expenses",
-    body: "# October expenses\n\nEight claims wait for a decision. Each one is checked against [[knowledge/facts/expense-policy|the expense policy]] when it is submitted; the Expense review routine, which drafts a decision per claim, stays off until [[entities/people/wrk_0001|Vic Akisole]] turns it on.\n" },
+    body: "# October expenses\n\nEight claims wait for a decision. Each one is checked against [[knowledge/facts/expense-policy|the expense policy]] when it is submitted; the Expense review routine, which drafts a decision per claim, stays off until [[entities/people/wrk_0001|Nitish C]] turns it on.\n" },
   { path: "timeline/monthly/2026-08.md", day: "2026-09-01", id: "timeline-2026-08", type: "timeline_monthly", links: [], message: "digest: monthly 2026-08", body: "# August 2026\n\n- Two semi-monthly payrolls ran on the previous provider.\n" },
   { path: "timeline/monthly/2026-09.md", day: "2026-10-01", id: "timeline-2026-09", type: "timeline_monthly", links: ["workstreams/october-payroll.md"], message: "digest: monthly 2026-09", body: "# September 2026\n\n- First two payrolls run in Weft (Sep 15 and Sep 30), approved by Theo.\n- Q3 deposits made on schedule.\n" },
   { path: "timeline/weekly/2026-W42.md", day: "2026-10-19", id: "timeline-2026-W42", type: "timeline_weekly", links: ["workstreams/co-expansion.md"], message: "digest: weekly 2026-W42", body: "# Week of Oct 12\n\n- Oct 15 payroll settled.\n- Jonah Pell gave notice; last day Nov 13.\n- Colorado plan moved forward ([[workstreams/co-expansion]]).\n" },

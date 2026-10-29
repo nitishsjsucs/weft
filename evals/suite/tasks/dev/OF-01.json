@@ -19,7 +19,7 @@
     "mutators": [
       "imaniOffboarding"
     ],
-    "digest": "sha256:c75d312ae3044bc4b34c3ed8164c2852a7f15ac0fbb09ab5648667cfeacf1de5"
+    "digest": "sha256:103428b5de6b1a91093783013c285a82802e56c0dfeca8dcc9d6c2d36f0b8f3c"
   },
   "input": {
     "chat": "What's left on Imani's offboarding?"

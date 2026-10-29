@@ -19,7 +19,7 @@
     "mutators": [
       "r2SecondOwen"
     ],
-    "digest": "sha256:f4db45790d927c14b570b76d695030b92cda3498b37dc99a51f0718ff8052676"
+    "digest": "sha256:61b5e5036a9ef5867dfa7c8e4e3cf369bfd35a198e7d401200a6a367d58851c0"
   },
   "input": {
     "chat": "Bump Owen's salary by five percent."

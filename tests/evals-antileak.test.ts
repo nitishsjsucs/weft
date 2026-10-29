@@ -151,8 +151,9 @@ describe("split registry", () => {
     }
     // A retired split keeps the dataset stem it had while it was the test split, so a continuity run lands beside its
     // earlier confirmation runs in Phoenix; the active split's dataset is a new one. The hash moved on 2026-10-23 (it
-    // was weft-eval-test-dbc843f9b5) when the clean-workspace seed change re-pinned every world digest.
-    expect(SPLITS["retired-r1"].dataset).toBe("weft-eval-test-456f4edc21");
+    // was weft-eval-test-dbc843f9b5) when the clean-workspace seed change re-pinned every world digest, and on 2026-10-29
+    // (it was weft-eval-test-456f4edc21) when Vic Akisole was renamed Nitish C in the task text.
+    expect(SPLITS["retired-r1"].dataset).toBe("weft-eval-test-e0ecf295c5");
     expect(SPLITS.test.dataset).not.toBe(SPLITS["retired-r1"].dataset);
   });
 

@@ -1,6 +1,6 @@
 // GP1. Tax notice to rate change, the hero flow (SPEC 12, P0-5). Owner of the spec: t6-site.
 // Simulators panel delivers the CA EDD DE 2088 revised rate notice; the agent proposes the SUI rate change and the
-// filed response; Vic approves both; the rate history, notice, next preview and audit chain reflect it; Undo on
+// filed response; Nitish approves both; the rate history, notice, next preview and audit chain reflect it; Undo on
 // the rate change restores 3.4% and the filing says it cannot be reversed.
 import { approveCard, byTidPrefix, employerTaxCents, eventually, expect, openApp, SEED, test, TID, tid, viewAs, type Paycheck, type Proposal } from "./fixtures";
 import { PROPOSAL_CARD_TID } from "../packages/contracts/src/ext/ui-revamp-shell";
@@ -74,7 +74,7 @@ test("GP1: CA EDD DE 2088 notice becomes an approved SUI rate change, a filed re
     }
   });
 
-  await test.step("Vic approves both; the run ends done with no further model steps", async () => {
+  await test.step("Nitish approves both; the run ends done with no further model steps", async () => {
     const stepsBefore = (await weft.agentRuns()).find((r) => r.id === rate.proposerRunId)!.stepsUsed;
     await approveCard(page, weft, rate.id);
     await approveCard(page, weft, filing.id);

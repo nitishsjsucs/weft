@@ -1,6 +1,6 @@
 // Scenario (wave 4, w4-parity-people): life-event elections reach the carrier simulator as a proposal and come back
 // with a receipt. Scripted provider (scenarios/rt_life_event_window.json). The employee elects in the window, the
-// routine proposes benefits.submit_elections (R3, never executed by the agent), Vic approves, the scheduler hands
+// routine proposes benefits.submit_elections (R3, never executed by the agent), Nitish approves, the scheduler hands
 // the filing to the simulated carrier and records the receipt with carrier.submission_confirmed.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, eq, sql } from "drizzle-orm";

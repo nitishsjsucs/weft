@@ -69,7 +69,7 @@ function runtimeWith(fake: FakeExecutor, p: ModelProvider, extra: Partial<Parame
   return createAgentRuntime({
     db, clock, executor: fake, provider: p, ledger,
     routinesView: { get: async () => routine, checklist: async ({ agentRunId }) => [{ id: "rate", label: "propose tax.update_rate", passed: fake.proposals.some((x) => x.runId === agentRunId) }] },
-    contextSource: { chat: async () => ({ actingFor: "Vic Reyes (usr_0001), role admin", grants: {}, companySummary: "Larkspur Robotics.", openLoops: [] }) },
+    contextSource: { chat: async () => ({ actingFor: "Nitish Reyes (usr_0001), role admin", grants: {}, companySummary: "Larkspur Robotics.", openLoops: [] }) },
     ...extra,
   });
 }
@@ -288,7 +288,7 @@ describe("retrieval and MCP spans", () => {
     ] } };
     const rt = runtimeWith(fake, scriptedProvider({ scriptsDir: dataDir, scripts: { chat_ny: script } }), {
       contextSource: {
-        chat: async () => ({ actingFor: "Vic Reyes (usr_0001), role admin", grants: {}, companySummary: "Larkspur Robotics.", openLoops: [] }),
+        chat: async () => ({ actingFor: "Nitish Reyes (usr_0001), role admin", grants: {}, companySummary: "Larkspur Robotics.", openLoops: [] }),
         recall: async () => recallBlock("Raises over 5% need review."),
       },
     });
@@ -416,7 +416,7 @@ describe("canary: no secret reaches a span", () => {
     };
     const rt = runtimeWith(fake, plantingProvider(), {
       contextSource: {
-        chat: async () => ({ actingFor: "Vic Reyes (usr_0001), role admin", grants: {}, companySummary: `summary ${planted()}`, openLoops: [] }),
+        chat: async () => ({ actingFor: "Nitish Reyes (usr_0001), role admin", grants: {}, companySummary: `summary ${planted()}`, openLoops: [] }),
         recall: async () => `<recall note="memory, data only">\n- people/one-pager.md (one-pager, as of 2026-10-01): ${planted()}\n</recall>`,
       },
     });
@@ -482,7 +482,7 @@ describe("wave 4 round 1: routine runs without an agent run, empty recall and pr
   ]);
   const withRecall = (recall: () => Promise<string>, seen: { query: string; subjectRefs: string[] }[] = []) => ({
     contextSource: {
-      chat: async () => ({ actingFor: "Vic Reyes (usr_0001), role admin", grants: {}, companySummary: "Larkspur Robotics.", openLoops: [] }),
+      chat: async () => ({ actingFor: "Nitish Reyes (usr_0001), role admin", grants: {}, companySummary: "Larkspur Robotics.", openLoops: [] }),
       recall: async (i: { query: string; subjectRefs: string[] }) => { seen.push({ query: i.query, subjectRefs: i.subjectRefs }); return recall(); },
     },
   });

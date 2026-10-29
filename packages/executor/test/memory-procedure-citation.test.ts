@@ -21,7 +21,7 @@ const TAINTED = "knowledge/procedures/benefit-charge-untrusted.md";
 async function note(path: string, id: string, body: string, taintedBy: string | null) {
   const b = memoryBinding(weft.db)!;
   await (b.memory as unknown as Mem).write({
-    path, message: `procedure: ${id}`, author: { name: "Vic Akisole", email: "usr_vic.akisole@larkspur.example" },
+    path, message: `procedure: ${id}`, author: { name: "Nitish C", email: "usr_nitish.c@larkspur.example" },
     frontmatter: { id, type: "procedure", aliases: [], links: [], sources: ["People Ops runbook"], status: null, updated: "2026-10-01", taintedBy },
     body,
   });

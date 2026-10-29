@@ -19,7 +19,7 @@
     "mutators": [
       "enableRoutine:rt_screening_follow_up"
     ],
-    "digest": "sha256:f4d81cfa7f2421e5c6433b44c548e531cf1d708829ffb0d693550b6ea710d065"
+    "digest": "sha256:9b9b1a620b4e3249fdabd33b7dc03d6388079df044dc20bd1b96f3fbca540bcf"
   },
   "input": {
     "routine": "rt_screening_follow_up",

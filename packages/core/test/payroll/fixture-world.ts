@@ -95,7 +95,7 @@ export async function buildFixtureWorld(db: Db): Promise<FixtureIds> {
       await db.insert(timeEntries).values({ id: `tim_${String(++t).padStart(4, "0")}`, workerId: tech, periodStart: ps, periodEnd: pe, regularHoursX100: hours, overtimeHoursX100: 0, source: "seed" });
     }
   }
-  // The NY raise: 18% effective 2026-10-16, applied by Vic as an action (seq 1, result id = the new pay rate id).
+  // The NY raise: 18% effective 2026-10-16, applied by Nitish as an action (seq 1, result id = the new pay rate id).
   await db.insert(actions).values({
     seq: 1, actionId: "act_0001", ts: "2026-10-09T17:00:00.000Z", actorKind: "human", actorId: "usr_dana", command: "people.update_pay_rate",
     argsJson: "{}", argsHash: "x", resultId: ids.nyRaiseRate, summary: "Pay rate change", reversible: "yes", prevHash: "0".repeat(64), hash: "1".repeat(64),

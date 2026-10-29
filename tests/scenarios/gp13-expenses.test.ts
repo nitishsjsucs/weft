@@ -1,6 +1,6 @@
 // Scenario GP13 (docs/wave3.md 5): expense review to reimbursement. Owner: w3-expenses. Scripted provider
 // (scenarios/rt_expense_review.json). The routine explains each needs-review item and proposes exactly one decision per
-// item; nothing is decided until a person approves. Vic approves two proposals in the Inbox; the open draft carries
+// item; nothing is decided until a person approves. Nitish approves two proposals in the Inbox; the open draft carries
 // their reimbursements on Mateo's paycheck outside gross, and processing the run marks them Paid out.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq, sql } from "drizzle-orm";
@@ -80,7 +80,7 @@ describe("GP13 expense review to reimbursement", () => {
     expect(pack[0]?.result_json).toContain(JSON.stringify(reviewBatchPlan(8)).slice(1, -1));
   });
 
-  it("Vic approves two proposals; the draft carries them outside gross; processing marks them paid", async () => {
+  it("Nitish approves two proposals; the draft carries them outside gross; processing marks them paid", async () => {
     const before = PayrollRun.parse((await call("GET", `/v1/payrolls/${RUN}`)).json).totals!;
     const mateo0 = (await weft.db.select().from(paychecks).where(eq(paychecks.payrollRunId, RUN))).find((p) => p.workerId === "wrk_0005")!;
     for (const id of ["exp_0001", "exp_0006"]) {

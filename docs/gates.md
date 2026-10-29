@@ -165,7 +165,7 @@ Screenshots were retaken with the new `pnpm screenshots` (`e2e/screens/capture.s
 1440 by 900 with the agent panel docked unless noted. They are in [screenshots/](screenshots):
 
 - `01-landing`, `01b-landing-full` (full page) and `12-landing-mobile` (390 by 844).
-- `02-app-home` (Home as Vic: 48 active employees, 0 onboarding) and `03-simulators`.
+- `02-app-home` (Home as Nitish: 48 active employees, 0 onboarding) and `03-simulators`.
 - `04-agent-run`: the agency notice run after the DE 2088 notice, waiting for approval.
 - `05-inbox`: the SUI rate change and the filed response, waiting.
 - `06-payroll` and `07-payroll-draft`: the Oct 16 to 31 draft after the pre-payroll review (4 need review, 1 blocked),

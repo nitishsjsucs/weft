@@ -20,7 +20,7 @@ test.describe("static export on Workers assets", () => {
     expect(csp.match(/default-src 'self'/g)).toHaveLength(2);
     expect(csp).toContain("frame-ancestors 'none'");
     expect(res?.headers()["x-content-type-options"]).toBe("nosniff");
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("Vic Akisole");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Nitish C");
     expect(h.api.some((r) => r.path === "/api/v1/workers/wrk_0001")).toBe(true);
     expect(h.api.some((r) => r.path.startsWith("/api/v1/workers/_"))).toBe(false);
     expect(await cspViolations(page)).toEqual([]);
@@ -48,7 +48,7 @@ test.describe("static export on Workers assets", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Page not found");
     await page.goto("/app/people/wrk_0001");
     await expect(page).toHaveURL(/\/app\/people\/wrk_0001\/$/);
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("Vic Akisole");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Nitish C");
   });
 
   test("every other record section serves its shell", async ({ page }) => {

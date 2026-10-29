@@ -157,7 +157,7 @@ describe("other reads a manager reaches", () => {
     expect(one.summary).toMatch(/^Withheld/);
     const dana = await (await weft.app.request(`/v1/actions/${rows[0]!.seq}`, { headers: weft.uiHeaders("usr_dana") })).json() as { summary: string };
     expect(dana.summary).toMatch(/\$250,000/);
-    // An agent's pay change for Priya is a proposal: Vic sees it, Imani's list and detail do not.
+    // An agent's pay change for Priya is a proposal: Nitish sees it, Imani's list and detail do not.
     const handle = await weft.executor.runs.openChatRun(session("usr_dana"), { threadId: null, surface: "human_ui" });   // no allowlist: a test handle
     const filed = await weft.executor.agent.exec(handle, { callId: "pay1", command: "people.set_pay_rate", args: { worker_id: PRIYA, amount_cents: 26_000_000, effective_from: "2026-12-01" } });
     expect(filed.ok && filed.status, JSON.stringify(filed).slice(0, 300)).toBe("pending_approval");

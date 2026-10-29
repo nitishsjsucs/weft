@@ -25,7 +25,7 @@ const input = (x: Partial<AssistInput["screen"]> = {}, cursor = EMPTY_CURSOR): A
 describe("the assist context pack", () => {
   it("holds the element table, the intents, the cursor, records and trail, and the request, under the nonce", () => {
     const text = assistPack({
-      nonce: "abcdef0123456789", now: clock.now(), actingFor: "Vic Akisole (usr_dana), role admin", grants: { payroll: "approve" }, request: "Where is the needs review section?",
+      nonce: "abcdef0123456789", now: clock.now(), actingFor: "Nitish C (usr_dana), role admin", grants: { payroll: "approve" }, request: "Where is the needs review section?",
       assist: {
         screen: { route: "/app/payroll/pay_2026_10_30", title: "Payroll", tab: null, items: [item(1, { kind: "section", label: "Needs review (4)", anchor: "payroll-needs-review" }), item(2, { kind: "row", label: "Lena Brooks", entity: "pay_2026_10_30:wrk_0026" })], intents: ["tab.select", "no.such"], truncated: false, viewport: [1440, 900] },
         cursor: { ...EMPTY_CURSOR, under: { entity: "pay_2026_10_30:wrk_0026", kind: "paycheck", label: "Lena Brooks", n: 2 } },
@@ -272,7 +272,7 @@ function runtime(fake: FakeExecutor, scripts: Record<string, Script>, contextSou
 function handoffSource() {
   const asked: { question: string; fromRunId: string }[] = [];
   const source: ChatContextSource = {
-    chat: async () => ({ actingFor: "Vic Akisole (usr_dana)", grants: {}, companySummary: "x", openLoops: [] }),
+    chat: async () => ({ actingFor: "Nitish C (usr_dana)", grants: {}, companySummary: "x", openLoops: [] }),
     handoff: async (i) => { asked.push({ question: i.question, fromRunId: i.fromRunId }); return "run_9999"; },
   };
   return { source, asked };
@@ -738,7 +738,7 @@ describe("assist runs", () => {
   it("a question its reads cannot list is handed off by the resolver with no model step, and the handoff names the page it was asked on", async () => {
     const got: { question: string; route: string | null | undefined; forced: boolean | undefined }[] = [];
     const source: ChatContextSource = {
-      chat: async () => ({ actingFor: "Vic Akisole (usr_dana)", grants: {}, companySummary: "x", openLoops: [] }),
+      chat: async () => ({ actingFor: "Nitish C (usr_dana)", grants: {}, companySummary: "x", openLoops: [] }),
       handoff: async (i) => { got.push({ question: i.question, route: i.route, forced: i.forced }); return "run_9999"; },
     };
     const rt = runtime(executor(), SCRIPTS, source);
@@ -784,7 +784,7 @@ describe("assist runs", () => {
     const cancels: string[] = [];
     let when: "before_start" | "after_start" = "before_start";
     const source: ChatContextSource = {
-      chat: async () => ({ actingFor: "Vic Akisole (usr_dana)", grants: {}, companySummary: "x", openLoops: [] }),
+      chat: async () => ({ actingFor: "Nitish C (usr_dana)", grants: {}, companySummary: "x", openLoops: [] }),
       handoff: async (i, start) => {
         const chat = handle();
         opened.push(chat.runId);

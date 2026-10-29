@@ -79,6 +79,6 @@ export function buildSim(): { faults: ArmedFault[]; chat: ChatMessageDto[]; regi
     ],
     registrations: [{ id: "simr_0001", agency: "ca_edd", account_type: "combined", status: "active", account_number: "000-4817-2", completed_at: "2023-03-17T17:00:00.000Z" }],
     bankBatches: [{ id: "simb_2026_10_15", payroll_run_id: "pay_2026_10_15", total_cents: 18_212_440, status: "settled", settle_at: "2026-10-15T13:00:00.000Z", entryCount: 47 }],
-    idpAccounts: [{ ref: "idp_0001", worker: "Vic Akisole", system: "google_ws", handle: "vic.akisole@larkspur.example", status: "active" }, { ref: "idp_0002", worker: "Vic Akisole", system: "chat", handle: "@vic", status: "active" }, { ref: "idp_0003", worker: "Imani Ferreira", system: "github", handle: "imani-ferreira", status: "active" }],
+    idpAccounts: [{ ref: "idp_0001", worker: "Nitish C", system: "google_ws", handle: "nitish.c@larkspur.example", status: "active" }, { ref: "idp_0002", worker: "Nitish C", system: "chat", handle: "@nitish", status: "active" }, { ref: "idp_0003", worker: "Imani Ferreira", system: "github", handle: "imani-ferreira", status: "active" }],
   };
 }

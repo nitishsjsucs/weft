@@ -73,7 +73,7 @@ export function relative(targetIso: string, nowIso: string): string {
 export const cents = (c: number | null | undefined) => (c === null || c === undefined ? "-" : formatCents(c));
 export const hours = (x100: number | null) => (x100 === null ? "-" : (x100 / 100).toFixed(2));
 export const usd = (micros: number) => `$${(micros / 1_000_000).toFixed(micros < 10_000 ? 4 : 2)}`;
-/** "VA" from "Vic Akisole": first letters of the first two words. */
+/** "NC" from "Nitish C": first letters of the first two words. */
 export function initials(name: string): string {
   return name.trim().split(/\s+/).slice(0, 2).map((p) => p[0]?.toUpperCase() ?? "").join("");
 }

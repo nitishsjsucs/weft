@@ -5,7 +5,7 @@
 // becomes use rows and the calendar marks the days approved. The TX vacation day is a pto line on the open draft with
 // gross unchanged. ("Viewing as" Imani joins the persona menu with w3-topbar-shell; until then her call goes through
 // the API here.) Both tests view as Sam: the UI rate limit is per principal per minute, the app shell polls several
-// endpoints a second, and the rest of the suite runs as Vic, so these specs stay out of Vic's budget.
+// endpoints a second, and the rest of the suite runs as Nitish, so these specs stay out of Nitish's budget.
 import { W3_TIMEOFF_TID as T } from "../packages/contracts/src/index";
 import { eventually, expect, openApp, SEED, test, viewAs, WeftApi } from "./fixtures";
 
@@ -82,7 +82,7 @@ test("GP14b: an HR manager decides on the Requests tab; balances, policies, holi
   await test.step("Sam approves Kenji's request, routed to the People admin, on the Requests tab", async () => {
     await openApp(page, "/app/time-off");
     const kenji = page.getByTestId(T.requestRow("tor_0004"));
-    await expect(kenji).toContainText("Routed to Vic Akisole");
+    await expect(kenji).toContainText("Routed to Nitish C");
     await kenji.getByTestId(T.decide("approve")).click();
     await expect(page.getByRole("status")).toContainText("Approved Kenji Watanabe's sick leave");
     const r = await eventually(() => sam.get<Req>("/v1/time-off/requests/tor_0004"), (x) => x.status === "approved" && x, "Kenji's request is approved");

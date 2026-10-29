@@ -42,7 +42,7 @@ channel posts, the paycheck explanations and the memory commits. The rich seed r
 no model call, so two seeds give the same digest, and it stops with a clear message if the rich layer ever changes
 under the recording (every row it adds must be new and the action chain must continue from the recorded head).
 
-- Eight conversations as Vic, each titled by its first question: payroll cost by month with the chart and why October
+- Eight conversations as Nitish, each titled by its first question: payroll cost by month with the chart and why October
   is lower; the flagged paychecks on the Oct 30 draft and why Lena Brooks is flagged; Owen Mercer's and Jonah Pell's
   offboarding; filing and deposit deadlines and the expense policy, both answered from memory with citations; headcount
   by department with hires and departures by month; who is out next month and Ruth Okoro's balance (a turn that read
@@ -499,7 +499,7 @@ Things to try in the demo:
     becomes a linked draft offer), sync Workday (people, pay and approved time off), and on Hiring order a background
     check after an offer is accepted; the hire authorizes it in the portal and it completes on the simulated clock.
 
-The "Viewing as" segment of the header's environment pill is a development control (dev auth only) for acting as Vic, Theo, Sam or Imani
+The "Viewing as" segment of the header's environment pill is a development control (dev auth only) for acting as Nitish, Theo, Sam or Imani
 (a manager who decides time off for her direct reports only and reads private records, leave, offboarding and offer
 pay only for her reporting chain; Payroll, Benefits, IT and contractor pay are closed to her role, and the compliance
 calendar and hand-offs show only rows about her chain or the company); new hires whose offer
@@ -659,7 +659,7 @@ the re-baseline on `cf/integration`.
 ### Clean workspace (2026-10-23, branch `cf/clean-ui`)
 
 Names of record lost their `(demo)` suffix, simulated systems lost `(sim)`, the admin persona Dana Whitfield is now
-Vic Akisole (they/them; the id stays `usr_dana`), documents, notices and mail no longer carry demo or simulated
+Nitish C (they/them; the id stays `usr_dana`), documents, notices and mail no longer carry demo or simulated
 headers, and the hosted app shows no session countdown or limits (docs/cloudflare/design.md section 0). The seed
 changed, so every digest was re-pinned on purpose: the base world digest moved from `950933e7ed6a...10d9` to
 `dca6930b3d5e...c6c4`, and the eval suite's two held-out datasets were re-registered.
@@ -831,12 +831,12 @@ All in [docs/screenshots/](docs/screenshots), at 1440 by 900 with the agent pane
 the capture moves focus and the pointer off the control it last clicked, so the images show the resting state.
 
 On the rich profile (retaken on 2026-10-23 with the recorded showcase runs and on 2026-10-26 for the UI revamp, with `pnpm screenshots:rich`,
-`e2e/screens/rich.screens.ts`: a fresh rich world, as Vic), every main route. `pnpm screenshots` still writes base versions of the shared names, so run
+`e2e/screens/rich.screens.ts`: a fresh rich world, as Nitish), every main route. `pnpm screenshots` still writes base versions of the shared names, so run
 `pnpm screenshots:rich` after it:
 
 - `01-landing`, `01b-landing-full` (full page) and `12-landing-mobile` (390 by 844).
 - `02-app-home` (approvals waiting, time off, your team, headcount), `26-inbox`, `06-payroll` (January to October,
-  imported and Weft runs), `38-payroll-imported-run`, `08-people`, `27-person` (Vic's record), `28-hiring-offers`
+  imported and Weft runs), `38-payroll-imported-run`, `08-people`, `27-person` (Nitish's record), `28-hiring-offers`
   (offers in every state), `29-offboarding`, `30-benefits`, `31-it`, `32-contractors`, `22-expenses`, `33-time-off`,
   `11-compliance`, `34-reports` (payroll cost by month, January to October), `09-routines`, `35-routine-detail` (the
   pre-payroll review with its runs), `10-audit`, `17-memory`, `24-integrations`, `03-simulators`, `36-settings`,
@@ -1123,7 +1123,7 @@ Spend is capped per run, per day and in total. See [docs/models.md](docs/models.
 | `pnpm screenshots` | Retakes `docs/screenshots/` (or `SHOTS_DIR`) through the e2e dev runner at 1440 by 900; same ports and world reset as `pnpm e2e`, never part of it |
 | `pnpm e2e:rich` | Seeds the rich profile fresh into `.data-rich/` (ports 3270 and 4270; `WEFT_RICH_WEB_PORT`, `WEFT_RICH_API_PORT` and `WEFT_RICH_DATA_DIR` move them) and crawls every audited screen and tab for empty states |
 | `pnpm e2e:tour` | The guided tour specs (`e2e/tour/`: the whole tour read at its pace with every question asked the way a person asks it, asking as a person (other questions, Skip, Escape, the panel's toggle), autoplay, the controls, accessibility and the card's geometry) on ports 5640 and 5641 (`WEFT_TOUR_WEB_PORT`, `WEFT_TOUR_API_PORT`) and `.data-e2e-tour/`, scripted, each test on a freshly reset rich world. `WEFT_TOUR_LIVE=1 pnpm e2e:tour tour-autoplay` plays it on live `gpt-5.6-luna` with a $0.05 cap; `TOUR_SHOTS=1 pnpm e2e:tour tour-complete` also saves every step to `docs/screenshots/tour/` |
-| `pnpm screenshots:rich` | Retakes the plain route shots in `docs/screenshots/` on a fresh rich world (the `pnpm e2e:rich` runner and ports), as Vic at 1440 by 900 |
+| `pnpm screenshots:rich` | Retakes the plain route shots in `docs/screenshots/` on a fresh rich world (the `pnpm e2e:rich` runner and ports), as Nitish at 1440 by 900 |
 | `pnpm lint:prose` | No em or en dashes in tracked text (`pnpm lint:prose --commits main..HEAD` also checks commit messages) |
 | `pnpm lint:brand` | No reference-site names, domains, denylisted phrases or copied reference files outside `research/`, `SPEC.md` and `NOTICE`; the phrase and hash checks need the local, gitignored reference folder |
 | `pnpm brand:overlap` | Fails on any run of 8 or more consecutive words shared between the visible text of the saved reference pages and the text in `apps/`, `packages/`, `docs/`, `research/`, `README.md` or `SPEC.md`, outside the (empty) allowlist `scripts/brand-overlap.allow.txt`; skips with a message when the gitignored reference folder is absent, as in CI |

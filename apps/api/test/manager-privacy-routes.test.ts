@@ -5,7 +5,7 @@
 // Ferreira's reports. A manager (payroll: none, tax: none, it: none) reads no pay run, paycheck, registration,
 // notice, filing or hand-off at all, and for anyone outside her reporting chain no leave reason or balance, no
 // offboarding case, no background check, no onboarding task, no document and no offer pay. A domain grant holds for
-// every role: Theo (payroll admin, benefits: none, it: none) reads no benefits or IT route. Vic (admin) still reads
+// every role: Theo (payroll admin, benefits: none, it: none) reads no benefits or IT route. Nitish (admin) still reads
 // everything. Scripted provider only.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
@@ -226,7 +226,7 @@ describe("offboarding, background checks, onboarding, documents, training, IT an
     for (const a of [...listed.assignments, ...listed.needs_assignment]) expect(mine.has(a.worker_id)).toBe(true);
   });
 
-  it("IT accounts and devices: closed by her grants (it: none), open to Vic", async () => {
+  it("IT accounts and devices: closed by her grants (it: none), open to Nitish", async () => {
     for (const path of ["/v1/it/accounts?limit=100", "/v1/it/devices?limit=100"]) {
       expect((await get(IMANI, path)).status, path).toBe(403);
       expect((await get("usr_dana", path)).status, path).toBe(200);
@@ -245,7 +245,7 @@ describe("offboarding, background checks, onboarding, documents, training, IT an
     }
   });
 
-  it("agent runs: a manager reads only the runs that acted for her, never Vic's chat answers or traces", async () => {
+  it("agent runs: a manager reads only the runs that acted for her, never Nitish's chat answers or traces", async () => {
     const started = await weft.app.request("/v1/agent/runs", { method: "POST", headers: { ...weft.uiHeaders(IMANI), "content-type": "application/json" }, body: JSON.stringify({ text: "Who is out next week?" }) });
     expect(started.status).toBe(202);
     const all = rowsOf<{ id: string; summary: string | null }>(await json("usr_dana", "/v1/agent/runs?limit=100"));
@@ -269,13 +269,13 @@ describe("offboarding, background checks, onboarding, documents, training, IT an
       expect((await get("usr_dana", path)).status, path).toBe(200);
     }
     expect(rowsOf(await json(IMANI, "/v1/benefits/plans")).length).toBeGreaterThan(0);
-    // Vic's reads hold rows about people outside Imani's chain, so the 403 is what keeps them from her.
+    // Nitish's reads hold rows about people outside Imani's chain, so the 403 is what keeps them from her.
     const findings = rowsOf<{ workerId: string | null }>(await json("usr_dana", "/v1/benefits/reconciliation"));
     expect(findings.some((f) => f.workerId && !mine.has(f.workerId))).toBe(true);
     expect(rowsOf<{ workerId: string }>(await json("usr_dana", "/v1/benefits/open-enrollment")).some((r) => !mine.has(r.workerId))).toBe(true);
   });
 
-  it("contractor payouts: closed by her grants (payroll: none), open to Vic and Theo", async () => {
+  it("contractor payouts: closed by her grants (payroll: none), open to Nitish and Theo", async () => {
     const res = await get(IMANI, "/v1/contractors/payouts?limit=100");
     expect(res.status).toBe(403);
     const body = await res.text();
@@ -340,7 +340,7 @@ describe("offboarding, background checks, onboarding, documents, training, IT an
     expect((await get("usr_dana", `/v1/handoffs/${foreign[0]!.id}`)).status).toBe(200);
   }));
 
-  it("a domain grant holds for every role: Theo (payroll admin, benefits: none, it: none) reads no benefits or IT route, as benefits.* and it.* refuse him; Sam and Vic do", async () => {
+  it("a domain grant holds for every role: Theo (payroll admin, benefits: none, it: none) reads no benefits or IT route, as benefits.* and it.* refuse him; Sam and Nitish do", async () => {
     const paths = ["/v1/benefits/enrollments?limit=100", "/v1/benefits/reconciliation", "/v1/benefits/open-enrollment", "/v1/it/accounts?limit=100", "/v1/it/devices?limit=100"];
     for (const path of paths) {
       const res = await get("usr_theo", path);

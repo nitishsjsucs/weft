@@ -35,7 +35,7 @@ export const SEED = {
  * WEFT_E2E_PRINCIPAL_<NAME> if the governance seed names them differently.
  */
 export const PEOPLE = {
-  dana: { id: process.env.WEFT_E2E_PRINCIPAL_DANA ?? "usr_dana", name: "Vic Akisole", first: "Vic" },
+  dana: { id: process.env.WEFT_E2E_PRINCIPAL_DANA ?? "usr_dana", name: "Nitish C", first: "Nitish" },
   theo: { id: process.env.WEFT_E2E_PRINCIPAL_THEO ?? "usr_theo", name: "Theo Marsh", first: "Theo" },
   sam: { id: process.env.WEFT_E2E_PRINCIPAL_SAM ?? "usr_sam", name: "Sam Okafor", first: "Sam" },
 } as const;

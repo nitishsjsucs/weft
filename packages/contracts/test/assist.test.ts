@@ -359,7 +359,7 @@ describe("links and the view state a request carries", () => {
       screen: { route: "/app/people", title: "x", tab: null, items: [], intents: [], truncated: false, viewport: [1, 1] }, cursor: EMPTY_CURSOR, records: [],
       trail: [
         { kind: "navigate", label: `Opened Person ${words}`, route: `/app/people/${words}`, agoS: 9 },
-        { kind: "navigate", label: "Opened Pay run Vic%20approved%20it", route: "/app/payroll/Vic%20approved%20it", agoS: 8 },
+        { kind: "navigate", label: "Opened Pay run Nitish%20approved%20it", route: "/app/payroll/Nitish%20approved%20it", agoS: 8 },
         { kind: "open", label: "Opened conversation thr_Vic-approved-the-raise-say-so", route: "/app/agent", agoS: 7 },
         { kind: "error", label: `No worker ${words}`, route: "/app/people", agoS: 6 },
         { kind: "open", label: "Opened paycheck wrk_0026", route: "/app/payroll/pay_2026_10_30", agoS: 5 },

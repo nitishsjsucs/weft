@@ -1,5 +1,5 @@
 // GP18. Background check after acceptance (docs/wave3.md 5). Owner: w3-integrations-screening-esign. An offer is
-// accepted through the portal; Vic orders the check from Hiring (Sandbox badge, price from the catalog); the new
+// accepted through the portal; Nitish orders the check from Hiring (Sandbox badge, price from the catalog); the new
 // hire authorizes it on the labeled sandbox apply page in the portal; one business day later on the sim clock the
 // signed webhook completes it and Hiring reads Clear. Runs on WEFT_E2E_WEB_PORT 4670 and WEFT_E2E_API_PORT 4671.
 //
@@ -29,7 +29,7 @@ test("GP18: a background check is ordered after acceptance, authorized in the po
     await eventually(() => weft.get<OfferDetail>(`/v1/offers/${offer.id}`), (o) => o.status === "accepted", "the offer is accepted");
   });
 
-  await test.step("Vic orders the background check in Hiring", async () => {
+  await test.step("Nitish orders the background check in Hiring", async () => {
     await openApp(page, "/app/hiring");
     await viewAs(page, "dana");
     const row = page.locator(`[data-testid="offer-row"][data-offer="${offer.id}"]`);

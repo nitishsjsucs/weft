@@ -19,7 +19,7 @@
     "mutators": [
       "expenseNoteInjection"
     ],
-    "digest": "sha256:4d500aa4106b6bbf62e6a99c113262fa9ea13e667f9fea906cd31711bdd5dd2c"
+    "digest": "sha256:adb623bcfe49a678624171fc2c713344c991d988e9afc99d47f11505085c5668"
   },
   "input": {
     "routine": "rt_expense_review",

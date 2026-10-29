@@ -18,7 +18,7 @@
     "mutators": [
       "r2HanaPromoted"
     ],
-    "digest": "sha256:0ea756427f80cd89cbc60cf3b26a89caeb8cab5e8769e5d6ba54f031dd8484e4"
+    "digest": "sha256:12a0c69aeca9b666378d65ef095696ad0fdee08c90f3fd0128dfe4389d2cd3f8"
   },
   "input": {
     "chat": "What is Hana Kobayashi's job title these days?"

@@ -130,7 +130,7 @@ describe("chat answers: the answer first, the shape and the spoken summary (am.r
   const style = chat.slice(chat.indexOf("<style>"), chat.indexOf("</style>"));
 
   it("answers the question in the first sentence and never argues with a figure the person did not say", () => {
-    // The live model opened "Eight approvals are pending for Vic Akisole, not ten." over a company count in the pack.
+    // The live model opened "Eight approvals are pending for Nitish C, not ten." over a company count in the pack.
     expect(style).toContain("Your first sentence answers the question");
     expect(style).toContain("for things waiting on the person, the count and the earliest deadline");
     expect(style).toContain("Never correct, contrast or comment on a figure the person did not say.");

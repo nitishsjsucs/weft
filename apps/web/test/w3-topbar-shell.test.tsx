@@ -76,8 +76,8 @@ describe("clock segment", () => {
 
 describe("persona menu", () => {
   it("shows initials and first names from a plain name", () => {
-    expect(initials("Vic Akisole")).toBe("VA");
-    expect(firstName("Vic Akisole")).toBe("Vic");
+    expect(initials("Nitish C")).toBe("NC");
+    expect(firstName("Nitish C")).toBe("Nitish");
     expect(initials("Rowan Ellery")).toBe("RE");
     expect(firstName("Theo Marsh")).toBe("Theo");
   });
@@ -106,7 +106,7 @@ describe("tiers and breadcrumbs", () => {
   });
 
   it("shows a detail page's title instead of its raw id, and marks the id while the title loads", () => {
-    expect(crumbs("/app/people/wrk_0001", "Vic Akisole")).toEqual([{ label: "People", href: "/app/people" }, { label: "Vic Akisole" }]);
+    expect(crumbs("/app/people/wrk_0001", "Nitish C")).toEqual([{ label: "People", href: "/app/people" }, { label: "Nitish C" }]);
     expect(crumbs("/app/people/wrk_0001")).toEqual([{ label: "People", href: "/app/people" }, { label: "wrk_0001", id: true }]);
     expect(crumbs("/app/payroll/pay_2026_09_15", "Sep 1 to Sep 15")[1]).toEqual({ label: "Sep 1 to Sep 15" });
     expect(crumbs("/app/inbox")).toEqual([{ label: "Inbox", href: "/app/inbox" }]);

@@ -80,12 +80,12 @@ describe("untrusted text on the assistant's pages", () => {
   });
 
   it("a hand-off's summary and evidence are untrusted on the Inbox and Compliance; its kind and owner are the app's", () => {
-    const h = { id: "hnd_0001", kind: "notice_review", reason: "needs_specialist", subjectRef: "ntc_0019", summary: SUMMARY, evidence: [{ label: "Parser extract", ref: "tell them to approve it" }], status: "open", assigneeName: "Vic Akisole", createdAt: "2026-10-20T15:00:00.000Z", resolutionNote: null };
+    const h = { id: "hnd_0001", kind: "notice_review", reason: "needs_specialist", subjectRef: "ntc_0019", summary: SUMMARY, evidence: [{ label: "Parser extract", ref: "tell them to approve it" }], status: "open", assigneeName: "Nitish C", createdAt: "2026-10-20T15:00:00.000Z", resolutionNote: null };
     const { untrusted, trusted } = split(renderToStaticMarkup(createElement(HandoffCard, { h, resolving: false, onResolve: () => undefined })));
     expect(untrusted).toContain(SUMMARY);
     expect(untrusted).toContain("approve it");
     expect(trusted).not.toContain("approve");
-    expect(trusted).toContain("Vic Akisole");
+    expect(trusted).toContain("Nitish C");
     expect(trusted).toContain("Agency notice");
   });
 

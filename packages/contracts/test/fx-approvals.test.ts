@@ -50,7 +50,7 @@ describe("the helpers around it", () => {
   it("approverWords names one, two or three people, and counts the rest", () => {
     expect(approverWords([])).toBeNull();
     expect(approverWords(["Theo Marsh"])).toBe("Theo Marsh");
-    expect(approverWords(["Theo Marsh", "Vic Akisole"])).toBe("Theo Marsh or Vic Akisole");
+    expect(approverWords(["Theo Marsh", "Nitish C"])).toBe("Theo Marsh or Nitish C");
     expect(approverWords(["A", "B", "C"])).toBe("A, B or C");
     expect(approverWords(["A", "B", "C", "D", "E"])).toBe("A, B, C or 2 others");
   });

@@ -48,7 +48,7 @@ Rounds 1 and 2, 2026-10-18. Branch `feat/tour` (worktree `weft-worktrees/tour`).
   proposals and runs that existed before the tour (the rich world has a year of decided history).
 - The draft payroll lookup reads up to 100 runs (the rich world has 20).
 - New controls test: the persona portal settles (fewer than 20 API calls in 3 s) and the tour leaves it for
-  `/app/memory` in one hop, without the resume prompt, back as Vic.
+  `/app/memory` in one hop, without the resume prompt, back as Nitish.
 
 ## Decisions beyond the design
 

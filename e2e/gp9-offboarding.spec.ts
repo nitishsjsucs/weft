@@ -1,5 +1,5 @@
 // GP9. Termination with access revocation (docs/wave2.md). Owner of the spec: w2-offboarding.
-// From Imani's person header Vic terminates her (voluntary, last day Oct 30). The case opens with the eight
+// From Imani's person header Nitish terminates her (voluntary, last day Oct 30). The case opens with the eight
 // ordered steps; final pay, directory suspend, SSO deactivation and device lock wait as proposals with previews.
 // Approving them in the case view runs the bank, IdP and device simulators; "Run remaining steps" removes groups
 // and apps, sends the COBRA notice and ends benefits. Every step has an action row and the case reads Complete.

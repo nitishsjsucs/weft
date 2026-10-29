@@ -1,6 +1,6 @@
 // The chat context's approvals count (answers, Nitish 2026-10-27): the company line said "pending approvals: 10", a
 // count that took in the Inbox's suggestions, while proposals.list for the same person read 8, and the live model
-// opened "Eight approvals are pending for Vic Akisole, not ten." The line now counts the approvals waiting on the
+// opened "Eight approvals are pending for Nitish C, not ten." The line now counts the approvals waiting on the
 // person the run acts for: the cards of their own proposals.list and Inbox Pending tab that they can decide (the data
 // audit found a manager told of approvals "for you" she could not approve); the rest are counted as waiting on others.
 // The open-loops board marks its suggestions so its rows and the counts add up, and the payroll drafts and notices
@@ -43,7 +43,7 @@ describe("the chat context's approvals count", () => {
     expect(listed.more).toBe(false);
     expect(listed.count).toBe(pending.length - suggestions);
     const c = await createChatContextSource(weft.db).chat({ companyId: "cmp_larkspur", runId });
-    expect(c.actingFor).toContain("Vic Akisole");
+    expect(c.actingFor).toContain("Nitish C");
     expect(c.companySummary).toContain(`pending approvals for you: ${listed.count}\n`);
     expect(c.companySummary).not.toMatch(/pending approvals: \d/);
     // The board still shows every open loop, and says which are suggestions, so its rows and the count add up.
@@ -51,7 +51,7 @@ describe("the chat context's approvals count", () => {
     expect(c.openLoops.filter((l) => l.title.startsWith("Suggestion: "))).toHaveLength(suggestions);
     expect(c.openLoops.filter((l) => !l.title.startsWith("Suggestion: "))).toHaveLength(listed.count);
     // Each row names who decides it, as its approval card does, never the person it was filed on behalf of: a time-off
-    // card routed to Imani Ferreira is hers to decide, though it was filed for Vic.
+    // card routed to Imani Ferreira is hers to decide, though it was filed for Nitish.
     const rows = await weft.db.select().from(proposals).where(and(eq(proposals.companyId, "cmp_larkspur"), eq(proposals.status, "pending")));
     for (const l of c.openLoops) expect(l.owner).toBe((await approvalCardOf(weft.db, rows.find((r) => r.id === l.id)!)).approverName ?? "people ops");
     const routedToImani = (await weft.db.select({ id: timeOffRequests.id }).from(timeOffRequests).where(eq(timeOffRequests.approverPrincipalId, "usr_imani"))).map((r) => r.id);

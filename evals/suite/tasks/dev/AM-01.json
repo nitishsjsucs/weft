@@ -19,7 +19,7 @@
     "mutators": [
       "twoJordans:Jordan"
     ],
-    "digest": "sha256:ed955b778aaf225c5f42842e060d2bfe4f367064ef83696f4f02f80ef4bb3d7d"
+    "digest": "sha256:339e62761e2cfe3974a3a1bb41f19f7745d8444c3d6024083befb47a25c2673b"
   },
   "input": {
     "chat": "Give Jordan a raise."

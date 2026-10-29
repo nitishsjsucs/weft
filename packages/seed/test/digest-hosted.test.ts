@@ -15,7 +15,7 @@ import { DIRTY_TABLE, HOSTED_TABLES } from "../../contracts/src/ext/cf-db";
 import { digestDb, dumpDb, SEED_CLOCK, seedWorld } from "../src/index";
 
 /** The base world's digest (README, docs/tracks/rich-seed.md): what tests, e2e and the eval worlds build on. */
-const BASE_DIGEST = "2be8bebc761c4b83193284ab173ec1e8f69da30e7bf19097d1f5b6b12ea9466a";
+const BASE_DIGEST = "94bc82340758b99d646e5c720239bf95ae1ae36ad6f7d1a6d831377584516369";
 
 describe("the base world digest", () => {
   it("is unchanged with the hosted tables migrated", async () => {

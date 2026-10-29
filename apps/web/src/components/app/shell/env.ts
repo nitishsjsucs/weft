@@ -91,7 +91,7 @@ export function nextRoutineSlot(now: string): string | null {
   return null;
 }
 
-/** "VA" from "Vic Akisole": first letters of the first two words. */
+/** "NC" from "Nitish C": first letters of the first two words. */
 export function initials(name: string): string {
   const words = name.trim().split(/\s+/).filter(Boolean);
   return words.slice(0, 2).map((w) => w[0]!.toUpperCase()).join("");

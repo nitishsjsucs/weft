@@ -1,5 +1,5 @@
 // Scenario GP18 (docs/wave3.md 5). Owner: w3-integrations-screening-esign. Scripted provider, createTestWeft().
-// After acceptance the agent proposes screening.order (R4, priced from the package row); Vic approves; the candidate
+// After acceptance the agent proposes screening.order (R4, priced from the package row); Nitish approves; the candidate
 // consents on the simulated apply page; the report completes clear on the sim clock through a signed webhook that goes
 // through verification and dedupe, and the background_check task completes. A consider result opens a human-only review
 // with no record text on any agent read; adverse steps are human only and the final step waits out the notice period.
