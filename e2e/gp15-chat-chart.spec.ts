@@ -55,8 +55,8 @@ test("GP15: a chart answer, a read-only answer with proposals off, and an approv
     await setCanPropose(request, false);
     const before = (await weft.proposals()).length;
     await askAgent(page, OFF_CYCLE);
-    // The refused call is a failed step: the work line says so in its words, and its steps hold the refusal.
-    await expect(page.getByTestId(TID.agentStatus)).toContainText("1 step failed");
+    // The refused call is a failed step the run recovered from: the work line leaves it out, and its steps hold it.
+    await expect(page.getByTestId(TID.agentStatus)).not.toContainText("failed");
     const turn = page.locator("[data-agent-panel] article").last();
     await openWorkLine(turn);
     // A tool step, or a task's caption line for the refusal.

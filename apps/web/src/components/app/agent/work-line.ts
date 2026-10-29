@@ -2,7 +2,9 @@
 // and counts ("Worked for 4s · read 1 record"), or, while it works, the step it is on in the present tense with a
 // timer ("Checking Caleb's time-off request… 3s"). The time and the counts are the server's (ext/chat-turn.ts
 // turnWork on the trace); the live title is a code caption from the step's trusted fields (ext/present.ts
-// captionFor), never model text. Success is silent: only a failed step or a failed run gives the line an error state.
+// captionFor), never model text. Success is silent: only a run that did not finish gives the line an error state. A
+// step that failed and was recovered from stays off the chat line (the full run's trace shows it), so a good answer
+// never reads as resting on a failure.
 import type { RunStepRow } from "@weft/contracts";
 import { isPresentationTool, turnWork, type TurnWork } from "../../../../../../packages/contracts/src/ext/chat-turn";
 import { captionFor, ERRORS_CAPTION } from "../../../../../../packages/contracts/src/ext/present";
@@ -18,7 +20,6 @@ export const WORK_COPY = {
   starting: "Starting",
   continuing: "Continuing",
   pending: (n: number) => `${n} ${n === 1 ? "change needs" : "changes need"} you`,
-  failed: (n: number) => `${n} ${n === 1 ? "step" : "steps"} failed`,
   changes: (n: number) => `made ${n} ${n === 1 ? "change" : "changes"}`,
   reads: (n: number) => `read ${n} ${n === 1 ? "record" : "records"}`,
   unfinished: "it did not finish",
@@ -44,13 +45,12 @@ const FAILED_RUN = new Set(["failed", "refused", "expired", "escalated"]);
 
 /**
  * The settled line: the time, then at most two counts in the order a person acts on them (what needs them, what
- * failed, what changed, what was read). `error` is the line's error state: a failed step or a run that ended without
- * finishing. A narrated task that waits on a reply or a pause says so in place of the counts after the first.
+ * changed, what was read). `error` is the line's error state: a run that ended without finishing. Failed steps the
+ * run recovered from are left to the full run's trace. A narrated task that waits on a reply or a pause says so in place of the counts after the first.
  */
 export function workSummary(work: TurnWork, x: { status: string | undefined; taskState?: string | null }): { title: string; error: boolean } {
   const parts: string[] = [];
   if (work.pending > 0) parts.push(WORK_COPY.pending(work.pending));
-  if (work.failed > 0) parts.push(WORK_COPY.failed(work.failed));
   if (work.changes > 0) parts.push(WORK_COPY.changes(work.changes));
   if (work.reads > 0) parts.push(WORK_COPY.reads(work.reads));
   const counts = parts.slice(0, 2);
@@ -61,7 +61,7 @@ export function workSummary(work: TurnWork, x: { status: string | undefined; tas
   else if (x.status === "cancelled") counts.splice(1, 1, WORK_COPY.stopped);
   const tail = counts.filter(Boolean);
   const title = work.ms !== null ? [WORK_COPY.worked(durationWords(work.ms)), ...tail].join(SEP) : tail.length ? sentence(tail.join(SEP)) : WORK_COPY.worked("a moment");
-  return { title, error: failedRun || work.failed > 0 };
+  return { title, error: failedRun };
 }
 
 const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -122,6 +122,36 @@ export function elapsedWords(startMs: number | null, nowMs: number): string | nu
   if (startMs === null) return null;
   const s = Math.max(0, Math.floor((nowMs - startMs) / 1000));
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+}
+
+// ---- a payroll review's flagged paychecks ---------------------------------------------------------------------------
+
+export interface FlaggedLine { name: string; text: string; heldBack: boolean }
+
+/**
+ * What a payroll review found, one line per flagged paycheck, from the run's own steps: the saved explanation from
+ * payroll.explain_flags, named by the worker on the payroll.get_run row it read. A blocked paycheck is held back from
+ * the submission it proposed (exclude_blocked), so its line says so. Empty when the run explained nothing.
+ */
+export function flaggedPaycheckLines(steps: readonly RunStepRow[]): FlaggedLine[] {
+  type Row = { paycheck_id?: string; worker?: string; status?: string };
+  type Item = { paycheck_id?: string; explanation?: string | null; status?: string };
+  const rows = new Map<string, Row>();
+  const items: Item[] = [];
+  for (const s of [...steps].sort((a, b) => a.n - b.n)) {
+    if (s.kind !== "tool_call" || s.outcome !== "ok") continue;
+    const tool = toolLabel(s.toolName);
+    const data = outcomeData(s) as { flagged?: Row[]; items?: Item[] } | null;
+    if (tool === "payroll.get_run") for (const r of data?.flagged ?? []) if (r.paycheck_id) rows.set(r.paycheck_id, r);
+    if (tool === "payroll.explain_flags") items.push(...(data?.items ?? []));
+  }
+  const seen = new Set<string>();
+  return items.filter((i) => i.paycheck_id && i.explanation && i.status === "saved" && !seen.has(i.paycheck_id) && seen.add(i.paycheck_id)).map((i) => {
+    const row = rows.get(i.paycheck_id!);
+    const heldBack = row?.status === "blocked";
+    const text = i.explanation!.trim().replace(/\.?$/, ".");
+    return { name: (row?.worker ?? "A flagged paycheck").replace(/\s*\((?:wrk|ctr)_[A-Za-z0-9]+\)\s*$/, ""), text: heldBack ? `${text} Held back from the submission until this is fixed.` : text, heldBack };
+  });
 }
 
 // ---- citation chips ------------------------------------------------------------------------------------------------

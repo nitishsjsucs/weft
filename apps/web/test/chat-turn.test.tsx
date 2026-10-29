@@ -10,7 +10,7 @@ import type { RunStepRow } from "@weft/contracts";
 import { CHAT_TURN_TID } from "../../../packages/contracts/src/ext/chat-turn";
 import { CONVERSATION_TID } from "../../../packages/contracts/src/ext/assist";
 import { CONVERSATION_COPY as C } from "../src/components/assist/copy";
-import { answerCopyText, citeInfo, durationWords, elapsedWords, liveTitle, roundStartMs, WORK_COPY, workSummary } from "../src/components/app/agent/work-line";
+import { answerCopyText, citeInfo, durationWords, elapsedWords, flaggedPaycheckLines, liveTitle, roundStartMs, WORK_COPY, workSummary } from "../src/components/app/agent/work-line";
 import { parseAnswer } from "../src/components/app/agent/answer";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/app", useRouter: () => ({ push: () => {}, replace: () => {}, prefetch: () => {} }), useSearchParams: () => new URLSearchParams() }));
@@ -30,7 +30,7 @@ describe("the work line's words", () => {
   it("settled: the time, then at most two counts, in the order a person acts on them", () => {
     expect(workSummary(work({ reads: 1 }), { status: "done" })).toEqual({ title: "Worked for 4s · read 1 record", error: false });
     expect(workSummary(work({ reads: 3, pending: 2 }), { status: "waiting" }).title).toBe("Worked for 4s · 2 changes need you · read 3 records");
-    expect(workSummary(work({ reads: 3, failed: 1, pending: 1, changes: 2 }), { status: "waiting" }).title).toBe("Worked for 4s · 1 change needs you · 1 step failed");
+    expect(workSummary(work({ reads: 3, failed: 1, pending: 1, changes: 2 }), { status: "waiting" }).title).toBe("Worked for 4s · 1 change needs you · made 2 changes");
     expect(workSummary(work({ changes: 1 }), { status: "done" }).title).toBe("Worked for 4s · made 1 change");
     expect(workSummary(work(), { status: "done" }).title).toBe("Worked for 4s");
   });
@@ -38,7 +38,8 @@ describe("the work line's words", () => {
   it("success is silent: only a failed step or a run that did not finish gives it an error state", () => {
     expect(workSummary(work({ reads: 2 }), { status: "done" }).error).toBe(false);
     expect(workSummary(work({ pending: 2 }), { status: "waiting" }).error).toBe(false);
-    expect(workSummary(work({ reads: 1, failed: 1 }), { status: "done" })).toEqual({ title: "Worked for 4s · 1 step failed · read 1 record", error: true });
+    // A step the run recovered from stays off the chat line and does not turn it red; the full run shows it.
+    expect(workSummary(work({ reads: 1, failed: 1 }), { status: "done" })).toEqual({ title: "Worked for 4s · read 1 record", error: false });
     expect(workSummary(work({ reads: 1 }), { status: "failed" })).toEqual({ title: "Worked for 4s · read 1 record · it did not finish", error: true });
     expect(workSummary(work({ reads: 1 }), { status: "cancelled" })).toEqual({ title: "Worked for 4s · read 1 record · stopped", error: false });
   });
@@ -272,7 +273,7 @@ describe("the turn's parts", () => {
     const done = renderToStaticMarkup(<WorkLine title="Worked for 4s · read 1 record" running={false} error={false} status="done"><span>steps</span></WorkLine>);
     expect(done).not.toMatch(/data-status="(?:running|error)"/);
     expect(done).not.toContain("…");
-    const bad = renderToStaticMarkup(<WorkLine title="Worked for 4s · 1 step failed" running={false} error status="done"><span /></WorkLine>);
+    const bad = renderToStaticMarkup(<WorkLine title="Worked for 4s · it did not finish" running={false} error status="failed"><span /></WorkLine>);
     expect(bad).toContain('data-status="error"');
   });
 
@@ -327,5 +328,24 @@ describe("the turn's parts", () => {
     const wait = renderToStaticMarkup(<SendStopButton stop={false} waiting waitTitle="Wait" onSend={() => undefined} onStop={() => undefined} />);
     expect(wait).toContain('aria-disabled="true"');
     expect(wait).toContain('title="Wait"');
+  });
+});
+
+describe("a payroll review's flagged paychecks", () => {
+  it("names each explained paycheck by its worker and marks the blocked one held back", () => {
+    const ok = (n: number, toolName: string, data: unknown) => row({ n, kind: "tool_call", toolName, outcome: "ok", result: { outcome: { ok: true, data } } });
+    const steps = [
+      ok(5, "payroll__get_run", { flagged: [{ paycheck_id: "pyc_1", worker: "Mira Delgado (wrk_0022)", status: "blocked" }, { paycheck_id: "pyc_2", worker: "Flora Quinn (wrk_0030)", status: "draft" }] }),
+      ok(10, "payroll__explain_flags", { items: [
+        { paycheck_id: "pyc_1", status: "saved", explanation: "No active bank account for direct deposit." },
+        { paycheck_id: "pyc_2", status: "saved", explanation: "Gross pay increased 57.7%" },
+        { paycheck_id: "pyc_3", status: "refused", explanation: null },
+      ] }),
+    ];
+    expect(flaggedPaycheckLines(steps)).toEqual([
+      { name: "Mira Delgado", text: "No active bank account for direct deposit. Held back from the submission until this is fixed.", heldBack: true },
+      { name: "Flora Quinn", text: "Gross pay increased 57.7%.", heldBack: false },
+    ]);
+    expect(flaggedPaycheckLines([])).toEqual([]);
   });
 });

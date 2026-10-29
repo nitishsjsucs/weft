@@ -25,7 +25,7 @@ import { parseAnswer, recordNames } from "./answer";
 import { routineIdOf } from "./follow";
 import { taintText } from "./untrusted";
 import { AnswerFooter, TurnActions, TurnNote, WorkLine, type TurnAction } from "./turn";
-import { answerCopyText, citeInfo, elapsedWords, roundStartMs, runLiveTitle, WORK_COPY, workSummary } from "./work-line";
+import { answerCopyText, citeInfo, elapsedWords, flaggedPaycheckLines, roundStartMs, runLiveTitle, WORK_COPY, workSummary } from "./work-line";
 import { shownTaint, useUntrustedFlagging } from "@/lib/untrusted-flag";
 import { useAnswerActions } from "@/lib/answer-actions";
 import { routineSummaryText } from "../copy";
@@ -143,6 +143,7 @@ export function RunFeed({ runId, label, latest = true, background = false, ownTa
     return () => clearInterval(t);
   }, [working]);
   const settled = workSummary(settledWork, { status, taskState: w.task?.state ?? null });
+  const flagged = w.run?.routineRunId ? flaggedPaycheckLines(w.steps) : [];
   const liveCaption = runLiveTitle({ steps: w.steps, captions: lines.map((l) => l.caption), woken });
   const title = !known ? WORK_COPY.loading : working ? liveCaption : settled.title;
   const timer = working ? elapsedWords(roundStartMs(w.steps, trace?.work) ?? mountedAt.current, now) : null;
@@ -152,6 +153,12 @@ export function RunFeed({ runId, label, latest = true, background = false, ownTa
   const ended = !working && !background && !w.run?.routineRunId ? endedRow(status) : null;
   const retry = onRetry !== undefined ? onRetry : question ? () => void assist.ask(question, { source: "panel" }) : null;
   const answer = w.run?.summary && !working ? w.run.summary : null;
+  const listed = flagged.length > 0 && !background;
+  const review = (() => {
+    const t = answer && w.run?.routineRunId ? routineSummaryText(answer) : "";
+    const at = t.indexOf("Proposed: ");
+    return at < 0 ? { found: t, proposed: null } : { found: t.slice(0, at).trim(), proposed: t.slice(at).trim() };
+  })();
   const odd = !working && status && !["done", "waiting", "cancelled"].includes(status) ? `${status}${w.run?.terminalReason ? `: ${w.run.terminalReason}` : ""}` : null;
 
   // ---- the action buttons: a task's controls; archived (actionsOn): the choices, "Show me" chips, "Take me there" ---
@@ -240,7 +247,19 @@ export function RunFeed({ runId, label, latest = true, background = false, ownTa
           keeps the ids for the graders. */}
       {answer ? (
         w.run!.routineRunId
-          ? <p data-testid={background ? "agent-background-answer" : TID.agentAnswer} data-assist-untrusted={w.run!.tainted ? "" : undefined} className={cn("max-w-[68ch] whitespace-pre-wrap text-gray-12", reading ? "text-[15px]" : "text-2", "leading-[1.5]", fresh && "animate-fade-in")}>{routineSummaryText(answer)}</p>
+          ? <div className={cn("flex max-w-[68ch] flex-col gap-2 text-gray-12", reading ? "text-[15px]" : "text-2", "leading-[1.5]", fresh && "animate-fade-in")}>
+              <p data-testid={background ? "agent-background-answer" : TID.agentAnswer} data-assist-untrusted={w.run!.tainted ? "" : undefined} className="whitespace-pre-wrap">{listed ? review.found : routineSummaryText(answer)}</p>
+              {/* A payroll review names each flagged paycheck and why, from the explanations it saved, then what it
+                  proposed, so it reads in order: what it found, then what waits for a person. */}
+              {listed ? (
+                <>
+                  <ul data-testid="agent-flagged-paychecks" className="flex list-disc flex-col gap-1 pl-5">
+                    {flagged.map((f) => <li key={f.name} data-held-back={f.heldBack ? "" : undefined}><span className="font-medium">{f.name}:</span> {f.text}</li>)}
+                  </ul>
+                  {review.proposed ? <p className="whitespace-pre-wrap">{review.proposed}</p> : null}
+                </>
+              ) : null}
+            </div>
           : <AnswerView testId={TID.agentAnswer} text={answer} runId={runId} untrusted={!!w.run!.tainted} sources={trace?.sources} citeOf={(id) => citeInfo(w.steps, id)} names={names} reading={reading} animate={fresh} />
       ) : ended ? <EndedRow ended={ended} reason={w.run?.terminalReason ?? null} onRetry={retry} /> : null}
       {reports.map((r) => <StepReport key={r.stepN} runId={runId} item={r} />)}
@@ -255,7 +274,7 @@ export function RunFeed({ runId, label, latest = true, background = false, ownTa
       {!actionsOn && picks.length ? <p data-testid={AGENT_MODE_TID.chooseLine} className="text-2 text-gray-11">{AGENT_MODE_COPY.which(picks.map((c) => chipLabel(c)))}</p> : null}
       <TurnActions actions={actions} animate={fresh} label={actionsOn && closing?.choose ? ASSIST_COPY.choose : undefined} />
       {notes.length ? <ul role="status" className="flex flex-col gap-1">{notes.map((n) => <li key={n} data-testid={ASSIST_TID.note} className="text-1 text-gray-11">{n}</li>)}</ul> : null}
-      {answer && !background ? <AnswerFooter text={w.run!.routineRunId ? routineSummaryText(answer) : answerCopyText(parseAnswer(answer, names).blocks)} onRetry={question || onRetry ? retry : null} quiet={quietFooter} /> : null}
+      {answer && !background ? <AnswerFooter text={w.run!.routineRunId ? (listed ? [review.found, ...flagged.map((f) => `- ${f.name}: ${f.text}`), review.proposed].filter(Boolean).join("\n") : routineSummaryText(answer)) : answerCopyText(parseAnswer(answer, names).blocks)} onRetry={question || onRetry ? retry : null} quiet={quietFooter} /> : null}
     </div>
   );
 }
