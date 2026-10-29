@@ -79,6 +79,8 @@ export function PaycheckTable({ data, onOpen }: { data: Paycheck[]; onOpen: (p: 
                     data-testid={tid.payrollRow(pc.workerId)}
                     data-entity={`${pc.payrollRunId}:${pc.workerId}`}
                     data-entity-kind="paycheck"
+                    data-tour="paycheck-row"
+                    data-worker-id={pc.workerId}
                     data-status={pc.status}
                     tabIndex={0}
                     onClick={() => onOpen(pc)}

@@ -26,7 +26,7 @@ export function TotalsStrip({ totals, count, blockedNames = [] }: { totals: Tota
   const [open, setOpen] = useState(false);
   return (
     <div className="@container mb-6">
-    <div data-testid={TID.payrollTotals} className="grid grid-cols-2 overflow-hidden rounded-xl border border-[var(--app-border)] bg-card shadow-xs @min-[820px]:grid-cols-[repeat(4,minmax(0,1fr))_auto]">
+    <div data-testid={TID.payrollTotals} data-tour="payroll-totals" className="grid grid-cols-2 overflow-hidden rounded-xl border border-[var(--app-border)] bg-card shadow-xs @min-[820px]:grid-cols-[repeat(4,minmax(0,1fr))_auto]">
       {STRIP.map((k, i) => (
         <div key={k} data-total={k} data-amount={totals?.[k].amount ?? ""} className={`flex min-w-0 flex-col gap-0.5 px-4 py-3 ${i % 2 ? "border-l" : ""} ${i >= 2 ? "border-t @min-[820px]:border-t-0" : ""} border-[var(--app-border)] @min-[820px]:border-l @min-[820px]:first:border-l-0`}>
           <span className="truncate text-1 text-gray-10">{TOTAL_LABEL[k]}</span>

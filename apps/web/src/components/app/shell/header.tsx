@@ -73,6 +73,7 @@ export function Header({ sidebarVisible, sidebarExpanded, onToggleSidebar, onOpe
           variant="ghost"
           size="icon"
           data-testid={W3_SHELL_TID.agentToggle}
+          data-tour="agent-toggle"
           className={cn(barIconClass, "relative")}
           onClick={() => agent.setOpen((o) => !o)}
           aria-label="Toggle agent panel"
