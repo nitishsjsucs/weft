@@ -2,7 +2,7 @@
 // object, so vitest drives it with fakes. tour-provider.tsx wires it to the router, the API and the shell bridge.
 //
 // idle > preflight > (reset dialog) > running{step, phase} > done. A reload mid-tour comes back as "resume".
-import { TOUR_BONUS_WORKER, TOUR_STEPS, TOUR_STATE_KEY, TOUR_SEEN_KEY, stepIndex, type TourMemo } from "./steps";
+import { isTourBonus, TOUR_STEPS, TOUR_STATE_KEY, TOUR_SEEN_KEY, stepIndex, type TourMemo } from "./steps";
 
 export type TourPhase = "navigating" | "locating" | "ready" | "acting" | "waiting";
 export type TourStatus = "idle" | "preflight" | "reset" | "resume" | "running" | "done";
@@ -177,7 +177,7 @@ export function preflightReasons(f: PreflightFacts): string[] {
   const out: string[] = [];
   if (f.seedProfile !== "rich") out.push("This workspace has the smaller base data set, not the fuller one the tour uses.");
   if (f.clockNow && Date.parse(f.clockNow) !== Date.parse(SEED_NOW)) out.push("The clock has moved since the data was seeded.");
-  if (f.pending.some((p) => p.command === "payroll.propose_off_cycle" && JSON.stringify(p.args ?? null).includes(TOUR_BONUS_WORKER))) out.push("A bonus for Elise Navarro from an earlier tour is already waiting in the Inbox.");
+  if (f.pending.some(isTourBonus)) out.push("A Hardware bonus from an earlier tour is already waiting in the Inbox.");
   return out;
 }
 

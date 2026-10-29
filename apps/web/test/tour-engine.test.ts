@@ -27,10 +27,10 @@ describe("preflight", () => {
     expect(preflightReasons({ ...rich, seedProfile: "base" })).toHaveLength(1);
     expect(preflightReasons({ ...rich, seedProfile: null })).toHaveLength(1);
     expect(preflightReasons({ ...rich, clockNow: "2026-10-27T15:30:00.000Z" })[0]).toMatch(/clock/);
-    const bonus = { command: "payroll.propose_off_cycle", args: { worker_ids: ["wrk_0017"], bonuses: [{ worker_id: "wrk_0017", cents: 100000 }] } };
-    expect(preflightReasons({ ...rich, pending: [{ command: null, args: null }, bonus] })[0]).toMatch(/Elise Navarro/);
-    // Someone else's off-cycle run (the rich world's own bonus for Kofi Mensah), or another change, is the workspace's own business.
-    expect(preflightReasons({ ...rich, pending: [{ ...bonus, args: { worker_ids: ["wrk_0018"] } }, { command: "tax.update_rate", args: {} }] })).toEqual([]);
+    const bonus = { command: "payroll.propose_off_cycle", args: { worker_ids: ["wrk_0004", "wrk_0018"], bonuses: [{ worker_id: "wrk_0004", cents: 50000 }, { worker_id: "wrk_0018", cents: 50000 }] } };
+    expect(preflightReasons({ ...rich, pending: [{ command: null, args: null }, bonus] })[0]).toMatch(/Hardware bonus from an earlier tour/);
+    // Someone else's off-cycle run (the rich world's own $1,500 bonus for Kofi Mensah), or another change, is the workspace's own business.
+    expect(preflightReasons({ ...rich, pending: [{ ...bonus, args: { worker_ids: ["wrk_0018"], bonuses: [{ worker_id: "wrk_0018", cents: 150000 }] } }, { command: "tax.update_rate", args: {} }] })).toEqual([]);
   });
   it("reads the facts through the API and treats a failed call as missing", async () => {
     const api: Record<string, unknown> = {
@@ -40,7 +40,7 @@ describe("preflight", () => {
     const facts = await readPreflight(async (p) => { if (!(p in api)) throw new Error("500"); return api[p]; });
     expect(facts).toEqual({ seedProfile: "rich", clockNow: SEED_NOW, pending: [] });
     expect(preflightReasons(facts)).toEqual([]);
-    api["/v1/proposals?status=pending&limit=100"] = { data: [{ command: "payroll.propose_off_cycle", args: { worker_ids: ["wrk_0017"] } }] };
+    api["/v1/proposals?status=pending&limit=100"] = { data: [{ command: "payroll.propose_off_cycle", args: { worker_ids: ["wrk_0010"], bonuses: [{ worker_id: "wrk_0010", cents: 50000 }] } }] };
     expect(preflightReasons(await readPreflight(async (p) => api[p]))).toHaveLength(1);
   });
 });

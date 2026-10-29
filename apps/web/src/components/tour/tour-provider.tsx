@@ -1,21 +1,24 @@
 "use client";
 // The guided tour (owner: tour). Lives in the root layout so it survives every route change, and renders nothing
 // unless a tour is active. engine.ts holds the state machine; this file runs each step: navigate, locate the target,
-// ring it, then wait for Next or, on an ask step, for the agent's answer (soft and budget-capped hard timeouts with
-// fallback copy). An ask step types its question where the agent is asked (at the cursor through the assistant's tour
-// seam, or in the panel's composer), sends it once, and waits for what the step names: the answer card, the turn in
-// the panel, a proposal card. The tour never approves, denies or undoes anything, and never moves the clock. The one
-// thing it changes is the agent setting chatCanPropose, switched on for the proposal step and put back at the end.
+// ring it, then wait for Next or, on an ask step, for the agent's answer (soft and hard timeouts with fallback copy,
+// counted from the question). On an ask step the person asks the agent themselves (a right-click on the ringed target,
+// or the agent panel): the card offers a question to copy, and the step watches for a new run the person starts there,
+// whatever they asked, then waits for what the step names: the answer, the turn in the panel, a proposal card. Under
+// autoplay nobody is there to ask, so the tour types and sends the suggested question itself (at the cursor through
+// the assistant's tour seam, or in the panel's composer). The tour never approves, denies or undoes anything, and never
+// moves the clock. The one thing it changes is the agent setting chatCanPropose, switched on for the proposal step and
+// put back at the end.
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { currentPathname, useAppPathname } from "@/lib/pathname";
 import { getPrincipal, invalidate, rawFetch, setPrincipal } from "@/lib/api/hooks";
 import { ApiError } from "@/lib/api/client";
 import { getBridge } from "./bridge";
-import { activate, findFirst, isTypingTarget, reducedMotion, scrollToView, sleep, typeInto, waitForAny } from "./dom";
+import { activate, agentHoldsEscape, copyText, findFirst, isTypingTarget, reducedMotion, scrollToView, sleep, typeInto, waitForAny } from "./dom";
 import { clearNavigation, clearTour, hasSeen, IDLE, loadTour, markNavigation, markSeen, preflightReasons, readPreflight, reduce, resetErrorText, restorePlan, saveTour, takeOwnNavigation } from "./engine";
 import {
-  askedAlready, budgetHardMs, budgetSoftMs, fill, lingerMs, resultSelectors, stepIndex, targetCandidates, TOUR_COPY, TOUR_PRINCIPAL, TOUR_RESET_COPY, TOUR_STEPS,
+  askedAlready, askedHere, budgetHardMs, budgetSoftMs, fill, lingerMs, resultSelectors, stepIndex, targetCandidates, TOUR_COPY, TOUR_PANEL_TOGGLE, TOUR_PRINCIPAL, TOUR_RESET_COPY, TOUR_STEPS,
   type TourAsk, type TourMemo, type TourStep,
 } from "./steps";
 import { TourCard, type CardView, type StatusTone } from "./tour-card";
@@ -63,7 +66,8 @@ async function apiPut<T>(path: string, body: unknown): Promise<T> {
   return json as T;
 }
 
-type Mode = "next" | "proxy" | "finish";
+/** "skip": an ask step nobody has asked on yet (the primary reads Skip and moves on). */
+type Mode = "next" | "skip" | "finish";
 interface Ui {
   stepId: string;
   ready: boolean;
@@ -81,12 +85,17 @@ interface Ui {
   mode: Mode;
   extra: { label: string; onClick: () => void; testid?: string }[];
   offPage: boolean;
+  /** An ask step's question to copy, until the person asks; `copied` once it went to the clipboard. */
+  suggest: { text: string; copied: boolean } | null;
 }
-const freshUi = (stepId: string): Ui => ({ stepId, ready: false, target: null, found: false, match: null, secondary: [], avoid: [], status: null, note: null, body: null, nextEnabled: false, mode: "next", extra: [], offPage: false });
+const freshUi = (stepId: string): Ui => ({ stepId, ready: false, target: null, found: false, match: null, secondary: [], avoid: [], status: null, note: null, body: null, nextEnabled: false, mode: "next", extra: [], offPage: false, suggest: null });
 
 const RUN_TERMINAL_BAD = new Set(["failed", "refused", "escalated", "expired", "cancelled"]);
-/** A sent question shows its run in the thread within a second or two; past this, the send failed. */
+const SETTLED = new Set(["done", "waiting"]);
+/** A sent question shows its run in the thread within a second or two; past this, autoplay's send failed. */
 const NO_RUN_MS = 8_000;
+/** The panel's composer, where a panel ask step's question is typed. */
+const PANEL_FIELD = '[data-tour~="agent-composer"] textarea';
 
 function useMedia(q: string): boolean {
   const [m, setM] = useState(false);
@@ -320,7 +329,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
     const dwell = () => Math.max(0, step.seconds * 1000 - (Date.now() - enteredAt));
     /** The agent did not get there: the step's own words, and Next. */
     const fallBack = (ask: TourAsk, status: { text: string; tone: StatusTone } | null = null) => {
-      setUi({ note: ask.fallback, status, mode: "next", nextEnabled: true });
+      setUi({ note: ask.fallback, status, mode: "next", nextEnabled: true, suggest: null });
       setAnnounce(ask.fallback);
       primaryRef.current = advance;
       void autoplayAfter(Math.min(2_000, dwell()), advance);
@@ -332,8 +341,8 @@ export function TourProvider({ children }: { children: ReactNode }) {
       await scrollToView(el, "nearest", motion);
       if (signal.aborted) return;
       ring(el);
-      setUi({ target: el, found: true, match: "primary", nextEnabled: true, mode: "next" });
-      if (done) statusLine(TOUR_COPY.agentDone, "done", "The agent answered");
+      setUi({ target: el, found: true, match: "primary", nextEnabled: true, mode: "next", note: null, suggest: null });
+      if (done) statusLine(step.ask?.doneLine ?? TOUR_COPY.agentDone, "done", "The agent answered");
       primaryRef.current = advance;
       void autoplayAfter(lingerMs(index, elapsed(), dwell(), 4_000), advance);
     };
@@ -354,9 +363,11 @@ export function TourProvider({ children }: { children: ReactNode }) {
       if (signal.aborted) return;
       clearNavigation(session());
 
-      // 2. The agent panel, as the step wants it (a phone keeps it closed unless the step is about it).
+      // 2. The agent panel, as the step wants it (a phone keeps it closed unless the step is about it). A panel ask step
+      // leaves opening it to the person; autoplay opens it for them.
       const b = getBridge();
-      if (step.panel === "open") b?.setAgentOpen(true);
+      const personAsks = step.ask?.via === "panel" && !autoplayRef.current;
+      if (step.panel === "open" && !personAsks) b?.setAgentOpen(true);
       else if (b && (step.panel === "closed" || !b.desktop())) b.setAgentOpen(false);
 
       // 3. The controls the step clicks first (a file in a tree).
@@ -366,8 +377,9 @@ export function TourProvider({ children }: { children: ReactNode }) {
         if (hit) { await scrollToView(hit.el, "center", "auto"); activate(hit.el); await sleep(300, signal); }
       }
 
-      // 4. Locate the target (5 s), then ring it.
-      const cands = targetCandidates(step, memo());
+      // 4. Locate the target (5 s), then ring it. A panel ask step rings the panel's toggle while the panel is closed.
+      const panelClosed = step.ask?.via === "panel" && !askedAlready(step, memo()) && !(getBridge()?.agentOpen() ?? true);
+      const cands = panelClosed ? [TOUR_PANEL_TOGGLE] : targetCandidates(step, memo());
       // At most 5 s, and never longer than the step's own seconds less what routing took: then the fallback card.
       const hit = step.target ? await waitForAny(cands, Math.max(1_000, Math.min(5_000, step.seconds * 1000 - (Date.now() - enteredAt))), signal) : null;
       if (signal.aborted) return;
@@ -384,7 +396,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
       }
       const avoid = [...(step.avoid ?? []).map((sel) => fill(sel, memo())).filter((x): x is string => !!x), ...(step.ask?.via === "cursor" ? ['[data-tour~="assist-card"]'] : [])];
       const missing = !!step.target && !hit;
-      setUi({ ready: true, target: hit?.el ?? null, found: !!hit || step.target === null, match: hit ? (hit.selector === cands[0] ? "primary" : "fallback") : null, secondary, avoid, note: missing ? TOUR_COPY.missing : null, nextEnabled: true, mode: step.action === "finish" ? "finish" : "next" });
+      setUi({ ready: true, target: hit?.el ?? null, found: !!hit || step.target === null, match: hit ? (hit.selector === cands[0] ? "primary" : "fallback") : null, secondary, avoid, note: missing ? TOUR_COPY.missing : panelClosed ? TOUR_COPY.openPanel : null, nextEnabled: true, mode: step.action === "finish" ? "finish" : "next" });
       setAnnounce(`Step ${index + 1} of ${TOUR_STEPS.length}: ${step.title}`);
 
       // 5. The step's action.
@@ -432,7 +444,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
       if (askedAlready(step, memo())) {
         const runId = memo()[ask.memo] ?? null;
         const tracked = runId ? getBridge()?.resolve?.(runId) ?? runId : null;
-        const shown = ask.done === "card" ? null : await waitForAny(resultSelectors(ask, tracked), 3_000, signal);
+        const shown = await waitForAny(resultSelectors(ask, tracked), 3_000, signal);
         if (signal.aborted) return;
         if (shown) await showResult(shown.el, false);
         else { setUi({ note: TOUR_COPY.asked }); void autoplayAfter(dwell(), advance); }
@@ -441,45 +453,56 @@ export function TourProvider({ children }: { children: ReactNode }) {
       if (ask.needs) await ensureSetting(ask.needs);
       if (signal.aborted) return;
 
-      // Where the question is typed: the cursor's composer, opened in agent mode on the target, or the panel's.
-      let field: HTMLTextAreaElement | null = null;
-      if (ask.via === "cursor") {
-        const seam = tourAgent();
-        if (seam) {
-          const r = hit!.el.getBoundingClientRect();
-          seam.openAt({ x: Math.round(r.left + Math.min(180, r.width / 2)), y: Math.round(r.top + Math.min(20, r.height / 2)) });
-          field = (await waitForAny(['[data-tour~="assist-input"]'], 3_000, signal))?.el as HTMLTextAreaElement | null;
-          if (signal.aborted) return;
-        }
-      } else {
-        const box = hit!.el;
-        field = (box.matches("textarea") ? box : box.querySelector("textarea")) as HTMLTextAreaElement | null;
-      }
-      if (!field) { fallBack(ask); return; }
+      // The person asks, where the card says; any question on the step's surface counts. Runs already in the thread,
+      // and runs asked on the other surface, never do. Skip (then Next) moves on at any time.
+      const askedRuns = () => getBridge()?.asked?.() ?? [];
+      const seen = new Set<string>([...(getBridge()?.runIds() ?? []), ...askedRuns().map((r) => r.runId)]);
+      setUi({ mode: "skip", nextEnabled: true, suggest: { text: ask.prompt, copied: false } });
+      primaryRef.current = advance;
       const sendSel = ask.via === "cursor" ? '[data-tour~="assist-send"]' : '[data-tour~="agent-send"]';
-      const before = new Set(getBridge()?.runIds() ?? []);
-      await typeInto(field, ask.prompt, signal);
-      if (signal.aborted) return;
-      // One send per step: once Send is pressed the composer empties, and a later tick must not type or send again.
-      let clickedAt = 0;
-      let typing = false;
-      const box = field;
-      const send = () => {
-        if (typing || (clickedAt && (Date.now() - clickedAt < 4_000 || !box.isConnected || box.value.trim() !== ask.prompt))) return;
-        if (!box.isConnected) return;
-        if (!box.value.trim()) {
-          typing = true;
-          void typeInto(box, ask.prompt, signal).finally(() => { typing = false; });
-          return;
-        }
-        const btn = findFirst([sendSel])?.el;
-        if (btn) { clickedAt = Date.now(); activate(btn); }
-      };
-      primaryRef.current = send;
-      setUi({ mode: "proxy", nextEnabled: false });
       const readyAt = Date.now();
-      let soft = budgetSoftMs(index, elapsed());
-      let hard = budgetHardMs(index, elapsed());
+      /** When autoplay pressed Send (0: it has not; -1: it found nowhere to ask). */
+      let autoSentAt = 0;
+      let autoAsking = false;
+      /** Autoplay asks the suggested question itself: agent mode on the target, or the panel's composer. */
+      const autoAsk = async () => {
+        autoAsking = true;
+        let field: HTMLTextAreaElement | null = null;
+        if (ask.via === "cursor") {
+          const seam = tourAgent();
+          const el = uiRef.current.target ?? hit?.el ?? null;
+          if (seam && el) {
+            const r = el.getBoundingClientRect();
+            seam.openAt({ x: Math.round(r.left + Math.min(180, r.width / 2)), y: Math.round(r.top + Math.min(20, r.height / 2)) });
+            field = (await waitForAny(['[data-tour~="assist-input"]'], 3_000, signal))?.el as HTMLTextAreaElement | null;
+          }
+        } else {
+          getBridge()?.setAgentOpen(true);
+          field = (await waitForAny([PANEL_FIELD], 3_000, signal))?.el as HTMLTextAreaElement | null;
+        }
+        if (signal.aborted) return;
+        if (!field) { autoSentAt = -1; return; }
+        await typeInto(field, ask.prompt, signal);
+        if (signal.aborted) return;
+        const btn = findFirst([sendSel])?.el;
+        if (btn) activate(btn);
+        autoSentAt = Date.now();
+      };
+      /** A panel ask step rings the panel's toggle while the panel is closed, and its composer once it is open. */
+      let panelOpen: boolean | null = ask.via === "panel" ? !panelClosed : null;
+      const followPanel = () => {
+        if (ask.via !== "panel") return;
+        const open = getBridge()?.agentOpen() ?? true;
+        if (open === panelOpen) return;
+        const el = findFirst(open ? targetCandidates(step, memo()) : [TOUR_PANEL_TOGGLE])?.el ?? null;
+        if (!el) return;
+        panelOpen = open;
+        ring(el);
+        setUi({ target: el, found: true, match: "primary", note: open ? null : TOUR_COPY.openPanel });
+      };
+
+      let soft = 0;
+      let hard = 0;
       let runId: string | null = null;
       let sentAt = 0;
       let softShown = false;
@@ -487,30 +510,40 @@ export function TourProvider({ children }: { children: ReactNode }) {
       let settledAt = 0;
       /** When a hand-off step's answer was first seen on the card at the cursor instead of in the panel. */
       let cardAt = 0;
-      /** When the composer went before the tour pressed Send (the person sent, or closed it). */
-      let goneAt = 0;
+      /**
+       * The turn settled without what the step shows (the answer stayed at the cursor, no proposal came): say so gently,
+       * ring what did come, and keep watching for another question. Under autoplay, the step's fallback and Next.
+       */
+      const missed = (el: HTMLElement | null): boolean => {
+        if (autoplayRef.current) { fallBack(ask); return true; }
+        if (el) { ring(el); setUi({ target: el, found: true, match: "primary" }); }
+        setUi({ note: ask.miss ?? null, status: null, suggest: { text: ask.prompt, copied: false } });
+        if (ask.miss) setAnnounce(ask.miss);
+        runId = null; settledAt = 0; cardAt = 0; softShown = false;
+        return false;
+      };
       while (!signal.aborted) {
         await sleep(150, signal);
         if (signal.aborted) return;
         if (!runId) {
-          if (!clickedAt && autoplayRef.current && !paused() && Date.now() - readyAt >= 1_500) send();
-          const fresh = (getBridge()?.runIds() ?? []).find((id) => !before.has(id));
+          followPanel();
+          if (!autoAsking && autoplayRef.current && !paused() && Date.now() - readyAt >= 1_500) void autoAsk();
+          const runs = askedRuns().filter((r) => !seen.has(r.runId));
+          for (const r of runs) seen.add(r.runId);
+          const fresh = runs.find((r) => askedHere(ask, r.source));
           if (fresh) {
-            runId = fresh;
+            runId = fresh.runId;
             sentAt = Date.now();
-            soft = budgetSoftMs(index, elapsed());
-            hard = budgetHardMs(index, elapsed());
-            patchMemo({ [ask.memo]: fresh, asked: [...(memo().asked ?? []), step.id] } as Partial<TourMemo>);
-            setUi({ mode: "next", nextEnabled: false });
+            // A person's question gets the step's own timeouts; autoplay's are capped by the tour's budget.
+            soft = autoplayRef.current ? budgetSoftMs(index, elapsed()) : step.softMs ?? step.seconds * 1000;
+            hard = autoplayRef.current ? budgetHardMs(index, elapsed()) : step.hardMs ?? step.seconds * 1000;
+            const asked = memo().asked ?? [];
+            patchMemo({ [ask.memo]: fresh.runId, asked: asked.includes(step.id) ? asked : [...asked, step.id] } as Partial<TourMemo>);
+            setUi({ mode: "next", nextEnabled: true, note: null, suggest: null });
             primaryRef.current = advance;
             statusLine(TOUR_COPY.agentWorking, "working");
-          } else if (!clickedAt && !box.isConnected) {
-            // The composer went without the tour's Send: the person sent it themselves (its run shows in a moment),
-            // or closed it before asking (Escape at the cursor), and then the step is a plain card.
-            if (!goneAt) { goneAt = Date.now(); setUi({ mode: "next", nextEnabled: true }); primaryRef.current = advance; }
-            else if (Date.now() - goneAt > NO_RUN_MS) { void autoplayAfter(dwell(), advance); return; }
-          } else if (clickedAt && Date.now() - clickedAt > Math.min(hard, NO_RUN_MS)) {
-            // The question was sent and no run came of it (the request failed): say so now, not at the hard timeout.
+          } else if (autoSentAt === -1 || (autoSentAt > 0 && Date.now() - autoSentAt > NO_RUN_MS)) {
+            // Autoplay could not ask (no composer), or its question started no run (the request failed).
             fallBack(ask);
             return;
           }
@@ -521,24 +554,33 @@ export function TourProvider({ children }: { children: ReactNode }) {
         const tracked = getBridge()?.resolve?.(runId) ?? runId;
         const card = document.querySelector<HTMLElement>('[data-tour~="assist-card"]');
         const view = card?.dataset.view ?? null;
-        const turn = document.querySelector<HTMLElement>(`[data-tour~="agent-run"][data-run-id="${tracked}"]`);
+        const turnSel = `[data-tour~="agent-run"][data-run-id="${tracked}"]`;
+        const turn = document.querySelector<HTMLElement>(turnSel);
         const turnStatus = turn?.dataset.terminalReason === "HANDED_OFF" ? "running" : turn?.dataset.status ?? null;
-        const result = findFirst(resultSelectors(ask, tracked));
+        const settled = !!turnStatus && SETTLED.has(turnStatus);
         const keepRun = { key: ask.memo, runId: tracked };
         if (ask.done === "card") {
-          if (result) { await showResult(result.el, true, keepRun); return; }
+          // The answer card at the cursor, or the panel's turn when the answer was too long for the card.
+          const onCard = findFirst([resultSelectors(ask, tracked)[0]!]);
+          if (onCard) { await showResult(onCard.el, true, keepRun); return; }
+          const inPanel = settled ? findFirst([turnSel]) : null;
+          if (inPanel) { await showResult(inPanel.el, true, keepRun); return; }
           if (view === "failed" || view === "error" || view === "stopped") { fallBack(ask, { text: TOUR_COPY.stillWorking, tone: "muted" }); return; }
         } else if (ask.done === "panel") {
           const open = getBridge()?.agentOpen() ?? false;
-          const [chartSel, turnSel] = resultSelectors(ask, tracked);
-          // A short answer that stayed at the cursor: the panel opens on its turn, where every turn is kept.
+          const [chartSel] = resultSelectors(ask, tracked);
+          // A short answer that stayed at the cursor: under autoplay the panel opens on its turn (every turn is kept
+          // there); a person is told the answer fit by the cursor and may ask again.
           if (!open && view === "answer") {
             if (!cardAt) cardAt = Date.now();
-            else if (Date.now() - cardAt > 1_500) getBridge()?.setAgentOpen(true);
+            else if (Date.now() - cardAt > 1_500) {
+              if (autoplayRef.current) getBridge()?.setAgentOpen(true);
+              else { missed(card); continue; }
+            }
           }
           const chart = open ? findFirst([chartSel!]) : null;
           if (chart) { await showResult(chart.el, true, keepRun); return; }
-          const done = open && (turnStatus === "done" || turnStatus === "waiting") ? findFirst([turnSel!]) : null;
+          const done = open && settled ? findFirst([turnSel]) : null;
           // A turn settled with no chart (a chart can land a moment after the turn says it is done).
           if (done) {
             if (!settledAt) settledAt = Date.now();
@@ -546,17 +588,19 @@ export function TourProvider({ children }: { children: ReactNode }) {
           }
           if (turnStatus && RUN_TERMINAL_BAD.has(turnStatus)) { fallBack(ask, { text: TOUR_COPY.stillWorking, tone: "muted" }); return; }
         } else if (ask.done === "proposal") {
+          const result = findFirst(resultSelectors(ask, tracked));
           if (result) { await showResult(result.el, true, keepRun); return; }
-          if (turnStatus === "done" || turnStatus === "waiting") {
+          if (settled) {
             if (!settledAt) settledAt = Date.now();
-            else if (Date.now() - settledAt > 2_500) { fallBack(ask); return; }
+            else if (Date.now() - settledAt > 2_500) { if (missed(turn)) return; continue; }
           }
           if (turnStatus && RUN_TERMINAL_BAD.has(turnStatus)) { fallBack(ask); return; }
         } else {
-          if (result && (turnStatus === "done" || turnStatus === "waiting")) { await showResult(result.el, true, keepRun); return; }
+          const result = findFirst(resultSelectors(ask, tracked));
+          if (result && settled) { await showResult(result.el, true, keepRun); return; }
           if (turnStatus && RUN_TERMINAL_BAD.has(turnStatus)) { fallBack(ask); return; }
         }
-        if (!softShown && waited >= soft) { softShown = true; statusLine(TOUR_COPY.stillWorking, "working"); setUi({ nextEnabled: true }); }
+        if (!softShown && waited >= soft) { softShown = true; statusLine(TOUR_COPY.stillWorking, "working"); }
         if (waited >= hard) { fallBack(ask, { text: TOUR_COPY.stillWorking, tone: "muted" }); return; }
       }
     })();
@@ -588,12 +632,13 @@ export function TourProvider({ children }: { children: ReactNode }) {
       const inCard = !!ae?.closest("[data-tour-card]");
       const onControl = !!ae && !onBody && /^(BUTTON|A|SUMMARY)$/.test(ae.tagName);
       const u = uiRef.current;
-      if (e.key === "Escape") { e.preventDefault(); exit(); return; }
+      // Escape that leaves agent mode or closes the cursor's card is the agent's, never the tour's.
+      if (e.key === "Escape") { if (agentHoldsEscape()) return; e.preventDefault(); exit(); return; }
       if (!u.ready) return;
-      if (e.key === "ArrowRight" && u.nextEnabled) { e.preventDefault(); if (u.offPage) setNonce((n) => n + 1); else if (u.mode === "finish") finish(); else if (u.mode !== "proxy") goNext(); else primaryRef.current?.(); return; }
+      if (e.key === "ArrowRight" && u.nextEnabled) { e.preventDefault(); if (u.offPage) setNonce((n) => n + 1); else if (u.mode === "finish") finish(); else goNext(); return; }
       if (e.key === "ArrowLeft") { e.preventDefault(); dispatch({ type: "back" }); return; }
       if (onControl) return;   // Enter and Space on a button belong to that button
-      if (e.key === "Enter" && (inCard || onBody)) { e.preventDefault(); if (u.offPage) setNonce((n) => n + 1); else if (u.mode === "finish") finish(); else if (u.nextEnabled || u.mode === "proxy") primaryRef.current?.(); return; }
+      if (e.key === "Enter" && (inCard || onBody)) { e.preventDefault(); if (u.offPage) setNonce((n) => n + 1); else if (u.mode === "finish") finish(); else if (u.nextEnabled) primaryRef.current?.(); return; }
       if (e.key === " " && (inCard || onBody)) { e.preventDefault(); dispatch({ type: "autoplay", on: !sRef.current.autoplay }); }
     };
     window.addEventListener("keydown", onKey);
@@ -606,15 +651,20 @@ export function TourProvider({ children }: { children: ReactNode }) {
   const step = TOUR_STEPS[index]!;
   const lowerHalf = (() => { try { const r = ui.target?.getBoundingClientRect(); return !!r && r.top + r.height / 2 > window.innerHeight / 2; } catch { return false; } })();
   const sheet: CardView["sheet"] = phone && step.target !== null ? (step.panel === "open" || lowerHalf ? "top" : "bottom") : null;
-  const primaryLabel = ui.offPage ? "Back to step" : ui.mode === "finish" ? "Finish" : ui.mode === "proxy" ? (step.proxyLabel ?? "Next") : "Next";
+  const primaryLabel = ui.offPage ? "Back to step" : ui.mode === "finish" ? "Finish" : ui.mode === "skip" ? TOUR_COPY.skip : "Next";
   const view: CardView = {
     step, index, ready: ui.ready && ui.stepId === step.id, found: ui.found && !ui.offPage, match: ui.offPage ? null : ui.match, target: ui.offPage ? null : ui.target,
     body: ui.offPage ? "Go back to where the tour was, or exit." : ui.body ?? step.body,
     // A step that just started never shows the last one's status or note, even for the frame before its own reset.
     status: ui.offPage || ui.stepId !== step.id ? null : ui.status, note: ui.offPage || ui.stepId !== step.id ? null : ui.note,
     nextEnabled: ui.offPage || ui.nextEnabled || ui.mode !== "next",
+    suggest: ui.offPage || ui.stepId !== step.id || !ui.suggest ? null : {
+      text: ui.suggest.text, copied: ui.suggest.copied,
+      // The question to the clipboard; when the browser refuses, nothing changes and nothing breaks.
+      onCopy: () => { const text = ui.suggest?.text ?? ""; void copyText(text).then((ok) => { if (ok && uiRef.current.suggest?.text === text) setUi({ suggest: { text, copied: true } }); }); },
+    },
     primary: {
-      label: primaryLabel, kbd: primaryLabel === "Next",
+      label: primaryLabel, kbd: primaryLabel === "Next" || primaryLabel === TOUR_COPY.skip,
       onClick: () => { if (ui.offPage) setNonce((n) => n + 1); else if (ui.mode === "finish") finish(); else primaryRef.current?.(); },
     },
     secondary: ui.offPage ? [] : ui.extra, link: null, offPage: ui.offPage, sheet, avoid: ui.avoid, marks: ui.secondary,

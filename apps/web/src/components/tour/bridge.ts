@@ -7,6 +7,8 @@ export interface ShellBridge {
   clearThread(): void;
   /** Run ids in the agent thread, oldest first. */
   runIds(): string[];
+  /** The runs a person asked in the thread, oldest first, with where each was asked (the pointer or the panel). */
+  asked?(): { runId: string; source: "cursor" | "panel" | null }[];
   /** The run that holds a turn now: after a handoff, the chat run the assist run handed to. */
   resolve?(runId: string): string;
   openNav(): void;

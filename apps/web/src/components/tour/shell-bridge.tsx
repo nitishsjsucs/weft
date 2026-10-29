@@ -13,6 +13,8 @@ export function TourShellBridge({ setMobileNav, laptop, desktop }: { setMobileNa
     setAgentOpen: (open) => live.current.agent.setOpen(open),
     clearThread: () => live.current.agent.clear(),
     runIds: () => live.current.agent.thread.filter((t) => t.kind === "run" && t.runId).map((t) => t.runId!),
+    asked: () => live.current.agent.thread.filter((t) => t.kind === "run" && t.runId && !t.background && !t.woken && !t.rebuilt)
+      .map((t) => ({ runId: t.runId!, source: t.source === "cursor" || t.source === "panel" ? t.source : null })),
     resolve: (runId) => live.current.agent.resolveRun(runId),
     openNav: () => live.current.setMobileNav(true),
     closeNav: () => live.current.setMobileNav(false),

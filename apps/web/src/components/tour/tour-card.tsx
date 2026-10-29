@@ -6,10 +6,11 @@
 import { Dialog, Popover } from "radix-ui";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import Link from "next/link";
-import { Pause, Play, X } from "lucide-react";
+import { Check, Copy, Pause, Play, X } from "lucide-react";
 import { Button, Kbd, ShimmerText } from "@weft/ui/components";
 import { cn } from "@weft/ui";
-import { TOUR_STEPS, type TourStep } from "./steps";
+import { TOUR_COPY, TOUR_STEPS, type TourStep } from "./steps";
+import { agentHoldsEscape } from "./dom";
 import { overlapArea, placeCard, sameRect, sheetEdge, type Rect, type Side } from "./geometry";
 import { appLayerRects, closeAppPopover, contentBounds, occluded, useFrameValue, visibleRect } from "./layout";
 
@@ -30,6 +31,8 @@ export interface CardView {
   primary: { label: string; onClick: () => void; kbd?: boolean; testid?: string } | null;
   secondary: { label: string; onClick: () => void; testid?: string }[];
   link: { href: string; label: string } | null;
+  /** An ask step's question, offered to copy until the person asks. */
+  suggest?: { text: string; copied: boolean; onCopy: () => void } | null;
   offPage: boolean;
   /** Phone layout: dock the sheet at the top (agent steps) or the bottom. */
   sheet: "top" | "bottom" | null;
@@ -116,6 +119,7 @@ function Inner({ v, h }: { v: CardView; h: CardHandlers }) {
       <div className="flex flex-col gap-1">
         <h2 ref={h.titleRef} id={h.titleId} tabIndex={-1} className="text-[14px] leading-5 font-semibold text-gray-12 outline-none">{v.offPage ? "You left the tour's page" : v.step.title}</h2>
         <p id={h.bodyId} className="text-[13px] leading-5 text-gray-11">{v.body}</p>
+        {v.suggest ? <Suggest s={v.suggest} /> : null}
         {v.note ? <p data-tour-note="" className="text-[13px] leading-5 text-gray-10">{v.note}</p> : null}
         {v.status ? (
           <p data-tour-status={v.status.tone} className={cn("text-[13px] leading-5", v.status.tone === "waiting" ? "text-amber-11" : v.status.tone === "done" ? "text-green-11" : v.status.tone === "error" ? "text-red-11" : "text-gray-10")}>
@@ -135,6 +139,24 @@ function Inner({ v, h }: { v: CardView; h: CardHandlers }) {
         ) : null}
       </div>
     </>
+  );
+}
+
+/** The question an ask step offers, in quotes: a click copies it (the person pastes it where they ask, or types their own). */
+function Suggest({ s }: { s: NonNullable<CardView["suggest"]> }) {
+  const Icon = s.copied ? Check : Copy;
+  return (
+    <div className="mt-1 flex flex-col gap-1">
+      <span className="text-[12px] leading-4 text-gray-10">{TOUR_COPY.tryAsking}</span>
+      <button
+        type="button" data-tour-suggest="" data-copied={s.copied ? "true" : "false"} onClick={s.onCopy} title={TOUR_COPY.copy}
+        aria-label={`${s.copied ? TOUR_COPY.copied : TOUR_COPY.copy}: ${s.text}`}
+        className="flex w-full items-start gap-2 rounded-lg border border-[var(--app-border)] bg-gray-2 px-2.5 py-1.5 text-left text-[13px] leading-5 text-gray-12 hover:bg-gray-3 focus-visible:outline-2 focus-visible:outline-[var(--accent-8)]"
+      >
+        <span className="min-w-0 flex-1">{`\u201c${s.text}\u201d`}</span>
+        <Icon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-gray-10" strokeWidth={1.5} />
+      </button>
+    </div>
   );
 }
 
@@ -190,7 +212,7 @@ export function TourCard({ v, h }: { v: CardView; h: CardHandlers }) {
           <Dialog.Content
             {...dataAttrs(v)} {...common}
             aria-describedby={h.bodyId}
-            onEscapeKeyDown={(e) => { e.preventDefault(); h.onExit(); }}
+            onEscapeKeyDown={(e) => { if (agentHoldsEscape()) return; e.preventDefault(); h.onExit(); }}
             onPointerDownOutside={(e) => e.preventDefault()}
             onInteractOutside={(e) => e.preventDefault()}
             onOpenAutoFocus={(e) => { e.preventDefault(); h.titleRef.current?.focus({ preventScroll: true }); }}
@@ -237,7 +259,9 @@ export function TourCard({ v, h }: { v: CardView; h: CardHandlers }) {
           // The card is a Radix layer too: when it mounted after the popover the step opened (the payroll flag), it is the
           // top layer and gets Escape first. Escape closes that popover, as it does any layer opened later; only then
           // does it exit.
-          onEscapeKeyDown={(e) => { e.preventDefault(); if (!closeAppPopover()) h.onExit(); }}
+          // Escape that leaves agent mode (the person asking on an ask step) is the agent's, never the tour's: the key is
+          // left unhandled, so agent mode's own Escape still runs.
+          onEscapeKeyDown={(e) => { if (agentHoldsEscape()) return; e.preventDefault(); if (!closeAppPopover()) h.onExit(); }}
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
           onFocusOutside={(e) => e.preventDefault()}

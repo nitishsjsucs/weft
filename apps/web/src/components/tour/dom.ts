@@ -196,3 +196,21 @@ export function isTypingTarget(el: Element | null): boolean {
   const tag = el.tagName;
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (el as HTMLElement).isContentEditable;
 }
+
+/**
+ * Whether Escape is the agent's right now: agent mode is on, or a card of the cursor assistant is open. On an ask step
+ * the person asks the agent themselves, and leaving agent mode with Escape must not also end the tour.
+ */
+export function agentHoldsEscape(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.documentElement.hasAttribute("data-agent-mode") || !!document.querySelector('[data-tour~="assist-card"]');
+}
+
+/** Copies `text` to the clipboard; resolves false when the browser refuses (no permission, no secure context). */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (!navigator.clipboard?.writeText) return false;
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch { return false; }
+}
