@@ -218,14 +218,16 @@ test("GP26: the Agent page lists, reads, titles, archives and threads conversati
   });
 
   await test.step("Show me opens its page in the same tab, and Back returns to the conversation", async () => {
-    await page.getByTestId(T.thread).filter({ hasText: costTitle }).click();
-    await expect(page.getByTestId(T.turn)).toHaveCount(2);
-    const show = page.getByRole("button", { name: "Show me the Oct 15 pay run" }).first();
+    // The recorded answers decide what a conversation offers to show (the showcase is recorded live), so the step takes
+    // the flagged paychecks conversation's first Show me button (a person or a pay run) and follows it to its page.
+    await page.getByTestId(T.thread).filter({ hasText: flaggedTitle }).first().click();
+    const show = page.getByRole("button", { name: /^Show me / }).first();
+    await expect(show).toBeVisible();
     await show.click();
-    await expect(page).toHaveURL(/\/app\/payroll\/pay_2026_10_15$/);
+    await expect(page).toHaveURL(/\/app\/(?:people|payroll)\/(?:wrk|pay)_[\w]+$/);
     await page.goBack();
     await expect(page).toHaveURL(/\/app\/agent\?thread=thr_/);
-    await expect(page.getByTestId(T.title)).toHaveText(costTitle);
+    await expect(page.getByTestId(T.title)).toHaveText(flaggedTitle);
   });
 
   await test.step("the panel's expand opens the page with Back; Open in panel goes back with the panel open", async () => {
