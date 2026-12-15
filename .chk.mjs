@@ -1,0 +1,11 @@
+import { chromium } from "@playwright/test";
+const b = await chromium.launch({ executablePath: "/Users/nitishcs/Library/Caches/ms-playwright/chromium_headless_shell-1243/chrome-headless-shell-mac-arm64/chrome-headless-shell", args: ["--autoplay-policy=no-user-gesture-required"] }); const p = await b.newPage({ viewport: { width: 1440, height: 900 } });
+await p.addInitScript(() => { try { localStorage.setItem("weft.assist.voice", "on"); } catch {} });
+let speak = 0; p.on("response", (r) => { if (/speak/.test(r.url()) && r.status() === 200) speak++; });
+await p.goto("http://127.0.0.1:3480/app/payroll/pay_2026_10_30"); await p.waitForTimeout(4000);
+console.log("topbar:", (await p.getByRole("button", { name: /Viewing as/ }).first().innerText()).replace(/\s+/g, " "));
+await p.getByText("Flora Quinn").first().click({ button: "right" }); await p.waitForTimeout(1200);
+await p.locator("textarea").first().fill("Why did Flora Quinn's pay jump this run?"); await p.keyboard.press("Enter");
+await p.waitForTimeout(20000);
+console.log("answer:", ((await p.locator("body").innerText()).match(/[^\n]*57\.7%[^\n]*/) || ["(no 57.7% in page)"])[0].slice(0, 200));
+console.log("speech calls:", speak); await b.close();
